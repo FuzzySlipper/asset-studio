@@ -3,7 +3,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync, copyFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sources, maps, bodyMaps, dentalMap } from './sources.mjs';
+import { sources, maps, bodyMaps, dentalMap, speechModel } from './sources.mjs';
 
 const here = import.meta.dirname;
 const root = resolve(here, '../../../..');
@@ -34,6 +34,9 @@ function writeFrame({ name, base, fields }, previous) {
 
 async function prepare() {
   const src = sources();
+  const model = speechModel();
+  if (model) writeFileSync(join(inputs, 'speech-v4.onnx'), model);
+  else console.warn('No local StreamingADA v4 model. The authored performance remains available.');
   writeFileSync(pack('motion'), gzipSync(JSON.stringify(src.motion)));
   const lastMesh = src.meshes.at(-1);
   const restLength = 12 * (lastMesh.offset + lastMesh.count);
@@ -147,6 +150,21 @@ async function page() {
   data.registration = JSON.parse(readFileSync(join(skinDir, 'attachments.json')));
   const text = (name) => readFileSync(join(here, name), 'utf8');
   const script = await build({ entryPoints: [join(here, 'viewer.ts')], minify: true, bundle: true, write: false });
+  const solverFiles = [];
+  let worker = '';
+  if (existsSync(join(inputs, 'speech-v4.onnx'))) {
+    const bundle = await build({
+      entryPoints: [join(here, 'speech-worker.ts')],
+      format: 'esm',
+      bundle: true,
+      minify: true,
+      write: false,
+    });
+    worker = Buffer.from(bundle.outputFiles[0].contents).toString('base64');
+    const wasm = new URL('./ort-wasm-simd-threaded.wasm', import.meta.resolve('onnxruntime-web/wasm'));
+    copyFileSync(wasm, join(inputs, 'speech-ort.wasm'));
+    solverFiles.push('speech-v4.onnx', 'speech-ort.wasm');
+  }
   const blocks = ['topology', 'motion', ...data.names, ...data.names.map((n) => n + '.light')]
     .map(
       (name) =>
@@ -159,12 +177,14 @@ async function page() {
     .join('\n');
   const skinFiles = data.names.flatMap((n) => ['color', 'normal'].map((k) => n + '.' + k + '.jpg'));
   const assets = skinFiles.map((name) => [name, join(skinDir, name)]);
+  for (const file of solverFiles) assets.push([file, join(inputs, file)]);
   for (const frame of frames)
     for (const kind of ['primary', 'physique']) {
       const name = frame + '.' + kind + '.gz';
       assets.push([name, join(bodies, 'inputs', name)]);
     }
   const html = text('viewer.html')
+    .replace('/* worker */', () => worker)
     .replace('/* style */', () => text('style.css'))
     .replace(
       '<!-- mouth -->',
@@ -174,6 +194,7 @@ async function page() {
         '</script>',
     )
     .replace('/* line */', () => readFileSync(join(here, 'test-line.flac'), 'base64'))
+    .replace('/* river */', () => readFileSync(join(here, 'river.flac'), 'base64'))
     .replace('<!-- data -->', () => blocks)
     .replace('/* catalog */', () => JSON.stringify(data))
     .replace('/* script */', () => script.outputFiles[0].text);
@@ -181,6 +202,8 @@ async function page() {
   if (flag('install')) {
     const dest = join(bodies, 'face-study.html');
     mkdirSync(join(bodies, 'skin'), { recursive: true });
+    mkdirSync(join(bodies, 'inputs'), { recursive: true });
+    for (const file of solverFiles) copyFileSync(join(inputs, file), join(bodies, 'inputs', file));
     for (const name of skinFiles) copyFileSync(join(skinDir, name), join(bodies, 'skin', name));
     writeFileSync(dest + '.next', html);
     renameSync(dest + '.next', dest);

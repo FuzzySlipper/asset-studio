@@ -1,4 +1,7 @@
 import { atTime, duration, neutral, poses, script, tracks, type Key, type Pose, type Track } from './sequences';
+import { controlsAt, sampleTake, mouthKeys } from './lip-sync';
+import { recordings } from './recordings';
+import { waveform } from './waveform';
 
 export function performancePanel(refresh: () => void, compare: () => void, prepare: () => void) {
   const get = (id: string) => document.getElementById(id)!;
@@ -20,6 +23,58 @@ export function performancePanel(refresh: () => void, compare: () => void, prepa
     slow = false,
     silent = false;
   let track: Track = 'sequence';
+  const sampleUrl = audio.src;
+  const wave = waveform((fraction) => seek(fraction * length()));
+  let inGallery = false,
+    analyzing = false;
+  function availability() {
+    const waiting = analyzing && track === 'speech';
+    if (inGallery || waiting) pause();
+    play.disabled = inGallery || waiting;
+    get('clips').hidden = analyzing;
+    sync();
+  }
+  let customUrl = '';
+  const recording = recordings(
+    sampleUrl,
+    (clip) => {
+      wave.draw(clip?.take);
+      const sameAudio = !customUrl && !clip?.file;
+      if (!sameAudio) {
+        pause();
+        if (customUrl) URL.revokeObjectURL(customUrl);
+        customUrl = clip?.file ? URL.createObjectURL(clip.file) : '';
+        audio.src = customUrl || sampleUrl;
+        audio.playbackRate = slow ? 0.5 : 1;
+        silent = false;
+        get('sound').textContent = audio.muted ? 'Unmute' : 'Mute';
+      }
+      if (track === 'speech') {
+        time.max = String(length());
+        if (!sameAudio || manualPose) seek(0);
+        else {
+          updatePose();
+          sync();
+          refresh();
+        }
+      }
+      guide();
+    },
+    (busy) => {
+      analyzing = busy;
+      availability();
+    },
+  );
+  const take = () => (track === 'speech' ? recording()?.take : undefined);
+  const length = () => take()?.duration ?? duration(tracks[track]);
+  function activeFrame() {
+    const clip = take();
+    return clip && !manualPose ? sampleTake(clip, elapsed) : undefined;
+  }
+  function updatePose() {
+    const frame = activeFrame();
+    Object.assign(pose, frame ? controlsAt(frame) : atTime(elapsed, tracks[track]));
+  }
   const words = script.map(([t, text]) => {
     if (!text) return;
     const b = document.createElement('button');
@@ -35,6 +90,19 @@ export function performancePanel(refresh: () => void, compare: () => void, prepa
     get('performance').hidden = !open;
   }
   function sync() {
+    const frame = activeFrame();
+    if (frame) wave.cursor(elapsed / length());
+    const cue = get('sync-cues');
+    cue.hidden = !frame;
+    if (frame) {
+      const keys = mouthKeys.filter((k) => frame.mouth[k] > 0.08).sort((a, b) => frame.mouth[b] - frame.mouth[a]);
+      cue.textContent = keys.length
+        ? keys
+            .slice(0, 3)
+            .map((k) => k + ' ' + Math.round(100 * frame.mouth[k]) + '%')
+            .join(' · ')
+        : 'Rest';
+    }
     play.textContent = playing ? 'Ⅱ Pause' : '▶ Play';
     time.valueAsNumber = elapsed;
     get('timecode').textContent = manualPose ? 'Manual' : elapsed.toFixed(2) + ' s';
@@ -69,19 +137,27 @@ export function performancePanel(refresh: () => void, compare: () => void, prepa
     refresh();
   }
   function seek(t: number) {
+    pause();
     elapsed = t;
-    hold(atTime(elapsed, tracks[track]), false);
+    manualPose = false;
+    updatePose();
+    sync();
+    refresh();
   }
   function guide() {
-    get('motion-note').textContent = play.disabled
+    get('clips').textContent = recording() ? 'Animated GLB + lip sync' : 'Animated character GLB';
+    get('motion-note').textContent = inGallery
       ? 'Scrub or choose a pose for all faces. Select a face to play.'
       : track === 'speech'
-        ? 'Press Play or click a word to inspect it. Use Save audio with the Speech clip in the GLB.'
+        ? recording()
+          ? 'Teal shows sound level, amber shows jaw opening. Save audio for the AutoSpeech clip.'
+          : 'Auto analyzes this line. Load audio runs on your device. Press Play or click a word to inspect it.'
         : 'Shared motion · Double-click a slider to zero it. Recipes and standard exports keep the resting face.';
   }
   function select(key: Track, reset = true) {
     track = key;
-    time.max = String(duration(tracks[key]));
+    availability();
+    time.max = String(length());
     for (const b of get('tracks').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.value === key));
     get('dialogue').hidden = get('sounds').hidden = key !== 'speech';
     get('poses').hidden = get('center').hidden = key !== 'sequence';
@@ -99,7 +175,7 @@ export function performancePanel(refresh: () => void, compare: () => void, prepa
       last = performance.now();
       playing = true;
       manualPose = false;
-      if (elapsed >= duration(tracks[track])) elapsed = 0;
+      if (elapsed >= length()) elapsed = 0;
       if (track === 'speech' && !silent) {
         audio.currentTime = elapsed;
         void audio.play().catch((e) => {
@@ -125,7 +201,7 @@ export function performancePanel(refresh: () => void, compare: () => void, prepa
   get('audio-save').onclick = () => {
     const a = document.createElement('a');
     a.href = audio.src;
-    a.download = 'Speech.flac';
+    a.download = recording()?.file?.name ?? 'Speech.flac';
     a.click();
   };
   get('motion').onclick = () => expand(get('performance').hidden);
@@ -177,9 +253,15 @@ export function performancePanel(refresh: () => void, compare: () => void, prepa
     get track() {
       return track;
     },
+    get frame() {
+      return activeFrame();
+    },
+    get recording() {
+      return recording();
+    },
     gallery(gallery: boolean) {
-      if (gallery) pause();
-      play.disabled = gallery;
+      inGallery = gallery;
+      availability();
       get('compare-rest').hidden = gallery;
       guide();
       sync();
@@ -191,10 +273,9 @@ export function performancePanel(refresh: () => void, compare: () => void, prepa
         if (track === 'speech' && !silent) elapsed = audio.currentTime;
         else
           elapsed =
-            (elapsed + Math.min(0.065, (now - last) * 0.001) * (track === 'speech' && slow ? 0.5 : 1)) %
-            duration(tracks[track]);
+            (elapsed + Math.min(0.065, (now - last) * 0.001) * (track === 'speech' && slow ? 0.5 : 1)) % length();
         last = now;
-        Object.assign(pose, atTime(elapsed, tracks[track]));
+        updatePose();
         sync();
       }
       return Object.values(pose).some(Boolean) ? { ...pose } : null;

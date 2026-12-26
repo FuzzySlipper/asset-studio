@@ -35,7 +35,7 @@ func TestOptionalFaceStudy(t *testing.T) {
 	if rec := get("GET"); rec.Code != 200 || rec.Body.String() != "study" {
 		t.Fatal("expected installed face study")
 	}
-	for _, file := range []string{"inputs/m_med_nrw.primary.gz", "inputs/m_med_nrw.physique.gz", "skin/Ada.color.jpg", "skin/Ada.normal.jpg"} {
+	for _, file := range []string{"inputs/m_med_nrw.primary.gz", "inputs/m_med_nrw.physique.gz", "skin/Ada.color.jpg", "skin/Ada.normal.jpg", "inputs/speech-v4.onnx", "inputs/speech-ort.wasm"} {
 		path := filepath.Join(dir, file)
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			t.Fatal(err)

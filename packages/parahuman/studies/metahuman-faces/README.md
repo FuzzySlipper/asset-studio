@@ -30,7 +30,7 @@ Open **Facial motion** or go directly to `/face-study.html?motion=play`. The ten
 1. Start with **Original left**, pick **Open**, then **Play**. Both columns perform the same motion. Compare changes to the lid opening with **Eyes** or inspect the moving right globe under **Section**. Try **Deep set** during the same loop.
 2. **Hold left at rest** shows the same edited shape at rest on the left and in motion on the right. **Show change** now measures the motion alone. Press **Smile** or **Scowl**, then use the sliders to vary intensity, aim the eyes and add a partial blink. Gaze directions are relative to the front view. **Reset** in the motion row clears motion without changing the sculpt.
 3. Choose **All 29** to inspect a held pose across identities. The gallery pauses playback so every tile shows the same instant. Scrub to about 5.7 seconds to see the smiling blink. Select a face to resume in **Single**.
-4. **Animated character GLB** uses A's selected body, edited head and material. It bakes seven clips regardless of preview time. Choose **Face study**, **Blink**, **Gaze**, **Smile**, **Scowl**, **Jaw** or **Speech** in a player that supports glTF morph weights and node animation. Standard exports and saved recipes stay neutral.
+4. **Animated character GLB** uses A's selected body, edited head and material. It bakes seven standard clips regardless of preview time. Choose **Face study**, **Blink**, **Gaze**, **Smile**, **Scowl**, **Jaw** or **Speech** in a player that supports glTF morph weights and node animation. An active automatic recording adds **AutoSpeech**. Standard exports and saved recipes stay neutral.
 
 ### Jaw and speech
 
@@ -41,7 +41,18 @@ Open `/face-study.html?motion=speech` and press **Play**. The same 5.4-second sp
 - Choose **Jaw** or open `/face-study.html?motion=jaw` for the eight-second movement study. The sliders control opening, lateral travel and forward or backward travel. Use the side view to inspect chin motion. The structural controls under **Shared edit → Mouth** still edit the resting anatomy.
 - **Save audio** downloads `Speech.flac`. Start it at time zero of the **Speech** animation. The GLB stores the motion and the FLAC carries the sound. Both hosted and portable pages include the recording.
 
-This is a fixed dialogue test. The bundled `test-line.flac` is an original synthetic reading of “Move the blue vase, please. A little farther. Perfect!” made with Kokoro 82M v1.0, voice `af_heart`, at 24 kHz mono. The timings in `sequences.ts` were authored from the sound durations and waveform. To author another line in this study, replace the FLAC and the `speech` and `script` timelines in seconds, then repack with `--viewer-only`. No speech model runs in Studio or in the exported game asset.
+**Timed** plays the original hand-authored gestures for “Move the blue vase, please. A little farther. Perfect!” The word positions and gesture keys in `sequences.ts` were authored from the sound durations and waveform.
+
+### Automatic lip sync
+
+Open `/face-study.html?motion=sync` to analyze the first voice or choose **Speech → Auto**. Wait for analysis to finish and press **Play**. Switch between **Timed** and **Auto** to compare the same recording at the current playhead. Word buttons are navigation aids for this recording only.
+
+1. Choose **Load audio…** or drop a dialogue file onto the source controls. Use a format your browser can decode, such as WAV, FLAC or MP3. **Try second voice** runs a different recording through the same file analysis path. No transcript is required. For best results use a short, clear recording of one speaker.
+2. The browser converts a copy to 16 kHz mono and runs the installed Unreal StreamingADA v4 model in a WebAssembly worker. Audio stays on your device. You can cancel analysis or continue editing. Both bundled voices are original synthetic readings generated with Kokoro 82M v1.0 at 24 kHz mono. The first uses `af_heart`. The second uses `am_michael` and says “Bring me a paper map. Follow the blue river home.”
+3. Drag the graph to inspect an instant. Teal shows sound level and amber shows jaw opening. The percentages are estimated mouth pose weights, not a transcription. Use **Mouth**, **½ speed**, and **All 29** to check closures, vowels and pauses. A manual pose pauses the preview. Scrubbing restores the solved motion.
+4. Choose **Animated GLB + lip sync** to bake **AutoSpeech** on character A. Start the companion from **Save audio** at time zero of that clip. The GLB keeps the original seven clips and includes no recording or solver. The audio selection is local to the open study. Save the GLB and the audio before switching away from a custom recording. The character JSON stores the resting edit.
+
+The adapter uses selected jaw, tongue, blink and lip predictions from each 20 ms step. It compensates for the model's 80 ms lookahead, blends the fitted mouth gestures and uses local sound level to settle into pauses. The same weights drive the preview and export. Timing and articulation are estimates. Background sounds and overlapping speakers can cause unwanted motion.
 
 ### Inspect socket and lid fit
 
@@ -75,6 +86,8 @@ The default output is `workspace/metahuman-faces`. Both scripts accept a differe
 
 For an earlier face bake, use `node packages/parahuman/studies/metahuman-faces/build.mjs --reuse --install` once. This reuses the existing fields while adding any missing jaw and neck responses, body registration, skin maps and `inputs/motion.gz`. Rerun with `--reuse` after changing the DNA control mix in `sources.mjs`. Add `--hosted-only` to skip the larger portable file when updating just the server. The checker reads the portable file.
 
+Automatic analysis uses `xsada_face_base_fp32_v2_0_0.uasset` from the engine's StreamingADA plugin and the WebAssembly binary from the study's ONNX Runtime Web dependency. During preparation these go into the ignored inputs folder. A fresh bake without the plugin retains manual speech. The hosted solver assets load on demand from `/face-study-data/`. The portable page includes both. Upgrade the Studio server alongside the hosted study when coming from the hand-timed version.
+
 ## How it works
 
 - The source reader decodes the evaluated face state stored in each preset. The shared DNA supplies geometry layout and UVs. The head model couples 870 joint positions, 24,049 welded skin vertices, teeth and both eye meshes. The face states are in common identity coordinates before alignment to any particular body.
@@ -89,3 +102,4 @@ For an earlier face bake, use `node packages/parahuman/studies/metahuman-faces/b
 - The eyelids follow the native gaze and cheek response. A blink also closes the remaining distance between paired margin vertices according to the aperture at the same gaze and expression. A surface falloff carries that correction through nearby folds. The turned globe supports the exterior lid and cheek, excluding the hidden cap.
 - The lower teeth and tongue use the original weights on the connected oral mesh. The shared `T_Teeth_BaseColor` texture supplies enamel, gums and tongue colour. Additional contact corrections meet the inner lip edges, roll the lower lip toward the upper incisors, round the mouth opening and keep the tongue tip under the cutting edge. These are fitted approximations. The study has no dynamic wrinkle maps or full collision simulation.
 - The checker tests 109 shapes, seven eye and expression cases and five speech cases per identity, all 522 original head/frame fits and six standard plus three animated textured character GLBs. It checks the embedded voice and plays the exported clips, comparing the authored jaw and speech keys and their midpoints with the live deformation. The export interpolates samples between keys. Source heads have existing self-contact at folds. Inspect novel extreme combinations before adopting them.
+- With the speech model installed the checker also solves both example recordings, moves the second line by 400 ms to verify cue timing and checks the reloaded AutoSpeech mouth and dental positions against the preview.

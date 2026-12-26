@@ -12,6 +12,21 @@ const template = join(content, 'Face/IdentityTemplate');
 const presets = join(content, 'Optional/Presets');
 const json = (file) => JSON.parse(readFileSync(join(template, file + '.json'), 'utf8'));
 
+// The StreamingADA plugin stores the original ONNX bytes in NNEModelData.
+// Keep this large authoring dependency in the local study pack only.
+export function speechModel() {
+  const file = join(
+    engine,
+    'Plugins/Animation/AudioDrivenAnimation/StreamingADA/Content/xsada_face_base_fp32_v2_0_0.uasset',
+  );
+  if (!existsSync(file)) return;
+  const bytes = readFileSync(file),
+    marker = bytes.indexOf(Buffer.from('onnx\0'));
+  if (marker < 0) return;
+  const start = marker + 13;
+  return bytes.subarray(start, start + Number(bytes.readBigUInt64LE(marker + 5)));
+}
+
 function oodle() {
   if (process.env.UE_OODLE_LIBRARY) return process.env.UE_OODLE_LIBRARY;
   const sdks = join(engine, 'Source/Runtime/OodleDataCompression/Sdks');

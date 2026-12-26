@@ -90,16 +90,41 @@
           </nav>
           <div id="dialogue" hidden>
             <audio id="line" preload="auto" loop src="data:audio/flac;base64,/* line */"></audio>
+            <div id="lip-sync">
+              <nav id="sources" aria-label="Speech source">
+                <button id="timed" aria-pressed="true" title="Hand-timed example">Timed</button>
+                <button id="auto" title="Analyze the example from audio alone">Auto</button>
+                <button id="audio-load" title="Analyze a local recording">Load audio…</button>
+              </nav>
+              <input id="audio-input" type="file" accept="audio/*" hidden />
+              <script id="river-data" type="application/octet-stream">
+                /* river */
+              </script>
+              <div class="row" id="recording">
+                <span id="clip-name">Move the blue vase</span>
+                <button id="river" title="Analyze a different voice without a transcript">Try second voice</button>
+              </div>
+              <div class="row">
+                <span id="analysis" role="status"></span>
+                <button id="cancel-analysis" hidden>Cancel</button>
+              </div>
+              <progress id="analysis-progress" max="1" hidden></progress>
+            </div>
             <div id="transcript"></div>
             <div class="row">
               <button id="sound">Mute</button><button id="slow" aria-pressed="false">½ speed</button>
               <button id="audio-save" title="Download the audio companion to the Speech clip">Save audio</button>
+            </div>
+            <div id="wave" hidden title="Drag to seek · Audio level in teal · Jaw opening in amber">
+              <canvas id="levels" aria-label="Audio level and fitted jaw movement"></canvas>
+              <span></span>
             </div>
           </div>
           <label class="slider" id="timeline">
             <input id="time" type="range" min="0" max="10" step=".01" value="0" aria-label="Study time" />
             <output id="timecode">0.00 s</output>
           </label>
+          <div id="sync-cues" hidden></div>
           <nav id="poses" aria-label="Facial poses">
             <button value="Rest">Neutral</button><button value="Blink">Blink</button>
             <button value="Smile">Smile</button><button value="Scowl">Scowl</button>
@@ -115,7 +140,10 @@
             <button id="compare-rest">Hold left at rest</button>
           </div>
           <p id="motion-note"></p>
-          <button id="clips" title="Export A with all seven clips. Save audio separately for the Speech clip.">
+          <button
+            id="clips"
+            title="Export A with the study clips and any selected auto performance. Save audio separately."
+          >
             Animated character GLB
           </button>
         </div>
@@ -181,6 +209,9 @@
         </details>
       </aside>
     </main>
+    <script type="application/octet-stream" id="speech-worker">
+      /* worker */
+    </script>
     <!-- data -->
     <!-- mouth -->
     <!-- character -->

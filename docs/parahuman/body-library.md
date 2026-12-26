@@ -6,6 +6,8 @@ When the [character study](../../packages/parahuman/studies/metahuman-faces/READ
 
 In **Facial motion**, compare expressions, jaw travel and the same spoken line across edited faces. **Hold left at rest** isolates motion on the edited shape. Choose **Speech** and press **Play**, click a word to inspect it or use the **Mouth** camera for a close-up. **Animated character GLB** exports A with seven clips. Start the companion from **Save audio** at time zero of the **Speech** clip. The standard character, body library exports and saved recipes remain at rest.
 
+For [automatic lip sync](../../packages/parahuman/studies/metahuman-faces/README.md#automatic-lip-sync), open **Speech → Load audio…** and select a local recording. **Auto** analyzes the first example. **Try second voice** runs a different line. Drag the sound and jaw graph to compare the same instant across faces. **Animated GLB + lip sync** adds **AutoSpeech**. Start the selected audio with that clip. Recording choices stay in the current study session.
+
 ## Choose the bodies for one game
 
 1. Select the game in the Studio project picker. Open **Body Library → Manage approvals**.

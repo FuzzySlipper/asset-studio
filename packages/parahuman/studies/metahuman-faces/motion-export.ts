@@ -14,6 +14,7 @@ import type { figure } from '../gnm-anatomy/model';
 import { joined, type Body } from './character';
 import type { Mesh as Shape } from './model';
 import type { Animator } from './motion';
+import type { Take } from './lip-sync';
 import { poses, sequence, jaw, speech, atTime, type Key as PoseKey } from './sequences';
 
 // A straight interpolation between the extremes cuts through the arc of
@@ -57,6 +58,7 @@ export function clips(
   parts: Mesh[],
   rest: Float32Array,
   animate: Animator,
+  take?: Take,
 ) {
   const [head, dental] = meshes;
   const { mesh, update } = model,
@@ -134,15 +136,16 @@ export function clips(
     return { part, inverse };
   });
 
-  function clip(name: string, keys: Timeline) {
+  function clip(name: string, keys: Timeline, automatic?: Take) {
     const times: number[] = [],
       weights: number[] = [],
       oral: number[] = [];
     const tracks = eyes.map(() => ({ position: [] as number[], rotation: [] as number[] }));
-    const sample = (time: number, a: Key, b: Key, w: number) => {
+    const sample = (time: number, a: Key, b: Key, w: number, mix?: Partial<Record<Key, number>>) => {
       times.push(time);
-      for (const k of targets) weights.push((k === a ? 1 - w : 0) + (k === b ? w : 0));
-      for (const k of dentalKeys) oral.push((k === a ? 1 - w : 0) + (k === b ? w : 0));
+      const influence = (k: Key) => mix?.[k] ?? (k === a ? 1 - w : 0) + (k === b ? w : 0);
+      for (const k of targets) weights.push(influence(k));
+      for (const k of dentalKeys) oral.push(influence(k));
       for (const [i, { part, inverse }] of eyes.entries()) {
         const l = shapes.get(a)!.turns[i],
           r = shapes.get(b)!.turns[i];
@@ -157,7 +160,14 @@ export function clips(
         tracks[i].rotation.push(...q.toArray());
       }
     };
-    sample(keys[0][0], keys[0][1], keys[0][1], 0);
+    if (automatic) {
+      // Same facial basis at every recording length. The eyelids and
+      // rigid eye transforms are simultaneous with the mouth targets.
+      for (const { time, mouth, blink } of automatic.frames) {
+        if (blink <= 0.5) sample(time, 'Rest', 'HalfBlink', blink * 2, mouth);
+        else sample(time, 'HalfBlink', 'Blink', blink * 2 - 1, mouth);
+      }
+    } else sample(keys[0][0], keys[0][1], keys[0][1], 0);
     for (let i = 1; i < keys.length; i++) {
       const [start, a] = keys[i - 1],
         [end, b] = keys[i];
@@ -220,5 +230,6 @@ export function clips(
     ]),
     clip('Jaw', jaw),
     clip('Speech', speech),
+    ...(take ? [clip('AutoSpeech', [], take)] : []),
   ];
 }

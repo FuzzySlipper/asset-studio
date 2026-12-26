@@ -6,6 +6,7 @@ import type { Mesh, Recipe } from './model';
 import type { Maps } from './assets';
 import type { Animator } from './motion';
 import { clips } from './motion-export';
+import type { Take } from './lip-sync';
 
 // Write the original atlas bytes through Three's binary writer. This works
 // in both Node and the browser and avoids re-encoding normal channels via
@@ -76,6 +77,7 @@ export async function exportCharacter(
   body: Body,
   maps?: SkinMaps,
   animate?: Animator,
+  take?: Take,
 ) {
   const model = figure(body.frame, joined(body, meshes[0], points), false);
   const mesh = model.mesh;
@@ -108,7 +110,7 @@ export async function exportCharacter(
   try {
     mesh.updateMatrixWorld(true);
     for (const part of parts) head.attach(part);
-    const animations = animate ? clips(model, body, meshes, parts, points, animate) : [];
+    const animations = animate ? clips(model, body, meshes, parts, points, animate, take) : [];
     return (await exporter.parseAsync(mesh, { binary: true, animations })) as ArrayBuffer;
   } finally {
     for (const part of parts) {

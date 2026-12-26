@@ -24,6 +24,7 @@ import { checkFit, eyeCases } from './check-eyes';
 import { decode, topology, type Catalog } from './pack';
 import { exportFace } from './render';
 import { checkCharacters } from './check-character';
+import { checkSync, checkOnFaces } from './check-sync';
 import { animation } from './motion';
 import { checkMotion, motionCases, checkSpeech, speechCases } from './check-motion';
 
@@ -65,7 +66,12 @@ export async function check(out: string) {
     [...html.matchAll(/id="asset-([^"]+)">([^<]+)/g)].map((m) => [m[1], Buffer.from(m[2], 'base64')]),
   );
   const animate = animation(meshes, read('motion'));
-  await checkCharacters(catalog, meshes, read, (key) => characterAssets.get(key)!, animate);
+  const modelBytes = characterAssets.get('speech-v4.onnx');
+  const river = Buffer.from(html.match(/id="river-data"[^>]*>([^<]+)/)![1], 'base64');
+  const takes = modelBytes ? await checkSync(modelBytes, audio, river) : [];
+  const checkAuto = takes[0] && checkOnFaces(animate, meshes[0], takes[0]);
+  if (modelBytes) assert.ok(characterAssets.get('speech-ort.wasm')!.length > 0);
+  await checkCharacters(catalog, meshes, read, (key) => characterAssets.get(key)!, animate, takes);
   const first = catalog.names[0],
     second = catalog.names[1];
   const v1 = {
@@ -165,7 +171,10 @@ export async function check(out: string) {
       const { points, edited, structure } = evaluate(model, frame, r);
       const id = name + ' ' + label;
       if (motionCases.has(label)) checkMotion(id, meshes, points, animate);
-      if (speechCases.has(label)) checkSpeech(id, meshes, points, animate);
+      if (speechCases.has(label)) {
+        checkSpeech(id, meshes, points, animate);
+        checkAuto?.(id, points);
+      }
       if (label === 'blank') assert.deepEqual(points, frame.base);
       else
         assert.ok(

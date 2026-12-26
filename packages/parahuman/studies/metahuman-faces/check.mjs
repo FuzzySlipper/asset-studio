@@ -8,6 +8,17 @@ await build({
   entryPoints: [join(import.meta.dirname, 'check.ts')],
   bundle: true,
   platform: 'node',
+  plugins: [
+    {
+      name: 'speech-runtime',
+      setup(ctx) {
+        ctx.onResolve({ filter: /^onnxruntime-web\/wasm$/ }, () => ({
+          path: import.meta.resolve('onnxruntime-web/wasm'),
+          external: true,
+        }));
+      },
+    },
+  ],
   format: 'esm',
   outfile,
 });

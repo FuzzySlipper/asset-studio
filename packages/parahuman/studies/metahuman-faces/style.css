@@ -332,12 +332,60 @@ select {
 #performance .slider span {
   width: 80px;
 }
+#sources button,
 #tracks button,
 #sounds button,
 #poses button {
   flex: 1;
   font-size: 12px;
   padding-inline: 5px;
+}
+#sources #audio-load {
+  flex: 1.65;
+  color: var(--accent);
+}
+#analysis,
+#recording,
+#sync-cues {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#recording {
+  padding-top: 4px;
+}
+#recording button {
+  flex-shrink: 0;
+  color: #b9eee4;
+}
+#play:disabled {
+  opacity: 0.5;
+}
+#sync-cues {
+  margin-bottom: 6px;
+  color: #b9eee4;
+}
+#analysis-progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+#wave {
+  position: relative;
+  margin-top: 5px;
+  height: 42px;
+  background: #0e1115;
+  border-radius: 5px;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+}
+#wave span {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  background: white;
+  z-index: 2;
+  pointer-events: none;
 }
 #sounds {
   display: grid;

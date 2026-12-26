@@ -24,7 +24,8 @@ func (s *Server) handleFaceStudyData(w http.ResponseWriter, r *http.Request) {
 	dir := "inputs"
 	if strings.HasSuffix(name, ".jpg") {
 		dir = "skin"
-	} else if strings.HasSuffix(name, ".primary.gz") || strings.HasSuffix(name, ".physique.gz") {
+	} else if name == "speech-v4.onnx" || name == "speech-ort.wasm" ||
+		strings.HasSuffix(name, ".primary.gz") || strings.HasSuffix(name, ".physique.gz") {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	} else {
 		http.NotFound(w, r)

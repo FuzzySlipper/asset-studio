@@ -17,7 +17,7 @@ export function unpack(raw: string) {
   for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i);
   return bytes;
 }
-async function asset(name: string) {
+export async function asset(name: string) {
   const inline = document.getElementById('asset-' + name);
   if (inline) return unpack(inline.textContent!);
   const res = await fetch('/face-study-data/' + encodeURIComponent(name));

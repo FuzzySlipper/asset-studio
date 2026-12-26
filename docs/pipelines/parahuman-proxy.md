@@ -20,6 +20,8 @@ For the [character study](../../packages/parahuman/studies/metahuman-faces/READM
 
 Run `--reuse --install` once after upgrading from the expression-only study to extract the mouth rig and shared dental texture. Open `/face-study.html?motion=jaw` for the jaw loop or `/face-study.html?motion=speech` and press **Play** for the timing test. **Save audio** downloads the embedded FLAC for the **Speech** clip. Changes to the recorded line and its authored timings only require a viewer repack.
 
+For automatic lip sync, prepare with `--reuse --install` on an engine installation with StreamingADA v4. Use the updated Studio server for the on-demand `speech-v4.onnx` and `speech-ort.wasm` files. The portable build includes them inline. Open `/face-study.html?motion=sync` or **Speech → Load audio…** to solve a local recording in the browser. The character export adds an **AutoSpeech** animation, with the recording saved separately.
+
 ## Rebuilding Parahuman Packs After MPFB2 Target/Slider Changes
 
 Whenever MakeHuman/MPFB2 targets or sliders are added or modified in `packages/parahuman`, rebuild the binary `.aspack` files and re-embed them into `bin/studio`:
@@ -122,6 +124,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-26: The character study runs StreamingADA v4 in a browser worker. Auto and Load audio build a 50 Hz AutoSpeech track on the existing targets. The 5.4 s and 4.225 s voices were solved without transcript input. Adding 400 ms of silence gave 0.0047 mean absolute summed weight error after compensating for the shift. Automatic closures, vowel width and jaw opening passed 145 edited cases. Reloaded examples had under 0.001 mm peak sampled mouth difference from preview. The hosted model and WASM are requested on demand.
 - 2026-12-26: Character study uses the MetaHuman jaw, tongue, lip and dental weights with fitted M/B/P, F/V and rounded vowel contact. Added an eight-second jaw loop, a 5.4-second synthetic speech study, and companion audio. Checked 145 speech combinations, 203 expression cases, 3,161 shapes and 522 head/frame fits. The three checker GLBs stayed below 0.01 mm at sampled keys and 0.67 mm at jaw and speech transition midpoints compared with the live rig. The three downloadable example GLBs were about 61 MB each before compression.
 - 2026-12-26: Character study reads the LOD 0 joint behavior, corrective products and facial weights from SKM_Face.dna. Blink, gaze, smile and scowl run on the fitted rest shape. Lid pairing and exterior support removed localized globe exposure on three presets in extreme edits. No visible globe samples remained in 3,248 front and oblique closed-eye checks. The portable checker passed 203 motion cases, 3,103 shapes and 522 head/body fits. Three animated GLBs replayed all five clips with sampled keys within 0.01 mm of the live rig. Existing body behavior was unchanged on all 18 frames and the combined DNA.
 - 2026-12-26: Character study joins all 29 LOD0 identities to the 18 prepared bodies. Added physique defaults, per-tissue manual overrides, masseter and submental/neck fields, matched skin atlases and skinned character GLBs. Verified all 522 base fits, six textured character exports, 3,103 face edits and 29 plain head GLBs. Both original and hosted authoring assets stay outside game data exports.

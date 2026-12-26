@@ -52,6 +52,7 @@
     "pack-garments": "esbuild scripts/pack-garments.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/.pack-garments.mjs && node dist/.pack-garments.mjs && rm -f dist/.pack-garments.mjs"
   },
   "devDependencies": {
+    "onnxruntime-web": "1.23.2",
     "webgpu": "0.6.2"
   }
 }

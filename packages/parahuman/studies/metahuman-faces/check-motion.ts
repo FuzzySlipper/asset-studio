@@ -8,6 +8,7 @@ import { gaps } from './check-eyes';
 import type { Mesh as Shape } from './model';
 import type { Animator } from './motion';
 import { atTime, poses, jaw, speech } from './sequences';
+import { playback, sampleTake, type Take } from './lip-sync';
 
 export const motionCases = new Set(['blank', 'Open', 'Deep set', 'Broad', 'Full', 'recessed', 'prominent']);
 
@@ -116,16 +117,24 @@ export function checkMotion(id: string, meshes: Shape[], rest: Float32Array, ani
   assert.deepEqual(rest, untouched, id + ' rest changed');
 }
 
-export function checkClips(gltf: GLTF, meshes: Shape[], rest: Float32Array, animate: Animator, body: Body) {
+export function checkClips(
+  gltf: GLTF,
+  meshes: Shape[],
+  rest: Float32Array,
+  animate: Animator,
+  body: Body,
+  take?: Take,
+) {
   const { scene, animations } = gltf;
   assert.deepEqual(
     animations.map((a) => a.name),
-    ['Face study', 'Blink', 'Gaze', 'Smile', 'Scowl', 'Jaw', 'Speech'],
+    ['Face study', 'Blink', 'Gaze', 'Smile', 'Scowl', 'Jaw', 'Speech', ...(take ? ['AutoSpeech'] : [])],
   );
   const skin = scene.getObjectByName('Character') as SkinnedMesh;
   const mixer = new AnimationMixer(scene);
   const a = meshes[0].anatomy!;
-  const markers = [...a.eyes.flatMap((e) => [...e.upper, ...e.lower]), ...a.seal, ...a.corners, a.bridge];
+  const eyes = a.eyes.flatMap((e) => [...e.upper, ...e.lower]);
+  const markers = [...eyes, ...a.seal, ...a.corners, a.bridge];
   const ids = markers.map((i) => body.frame.pack.uvMap.indexOf(i - meshes[0].offset));
   const q = new Vector3();
   const dental = meshes[1],
@@ -175,6 +184,29 @@ export function checkClips(gltf: GLTF, meshes: Shape[], rest: Float32Array, anim
         compare(q.distanceTo(vector(points, mesh.offset + v).applyMatrix4(body.world)), 'eye track', v);
       }
     }
+    action.stop();
+  }
+  if (take) {
+    const clip = animations[7],
+      live = playback(animate);
+    assert.ok(Math.abs(clip.duration - take.duration) < 0.0001);
+    const action = mixer.clipAction(clip).play();
+    let drift = 0;
+    for (let t = 0.01; t < take.duration; t += 0.07) {
+      mixer.setTime(t);
+      scene.updateMatrixWorld(true);
+      const p = live(rest, sampleTake(take, t));
+      for (const [k, i] of markers.entries()) {
+        if (k < eyes.length) continue; // eye rotation has its own samples above
+        drift = Math.max(drift, skin.getVertexPosition(ids[k], q).distanceTo(vector(p, i).applyMatrix4(body.world)));
+      }
+      for (let j = 0; j < dental.map.length; j += 23) {
+        const expected = vector(p, dental.offset + dental.map[j]).applyMatrix4(body.world);
+        drift = Math.max(drift, mouth.getVertexPosition(j, q).applyMatrix4(mouth.matrixWorld).distanceTo(expected));
+      }
+    }
+    assert.ok(drift < 0.0001, 'AutoSpeech mouth disagreement in metres ' + drift);
+    console.log('AutoSpeech peak mouth difference (mm)', (drift * 1000).toFixed(4));
     action.stop();
   }
   mixer.uncacheRoot(scene);

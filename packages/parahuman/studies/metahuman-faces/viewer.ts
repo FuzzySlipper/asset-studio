@@ -18,6 +18,7 @@ import {
 import { exportCharacter } from './character-export';
 import { animation, type Animator } from './motion';
 import { performancePanel } from './performance';
+import { playback } from './lip-sync';
 
 const get = (id: string) => document.getElementById(id)!;
 const button = (id: string) => get(id) as HTMLButtonElement;
@@ -54,6 +55,7 @@ async function start() {
   const reference = get('reference') as HTMLSelectElement;
   let animator: Animator | undefined;
   const rig = () => (animator ??= animation(meshes, data('motion')));
+  const automatic = playback((rest, pose) => rig()(rest, pose));
   const motion = performancePanel(
     refresh,
     () => {
@@ -256,10 +258,11 @@ async function start() {
     if (!bounds.width || !bounds.height) return;
     display.begin();
     const pose = motion.tick();
+    const frameAtTime = motion.frame;
     const posed = new Map<Float32Array, Float32Array>();
     const move = (p: Float32Array) => {
       if (!pose) return p;
-      if (!posed.has(p)) posed.set(p, rig()(p, pose).points);
+      if (!posed.has(p)) posed.set(p, frameAtTime ? automatic(p, frameAtTime) : rig()(p, pose).points);
       return posed.get(p)!;
     };
     let start = performance.now();
@@ -759,11 +762,25 @@ async function start() {
     const frame = state(first.value, 0),
       points = result(frame, 0),
       r = effective(0);
+    const take = animated ? motion.recording?.take : undefined;
     try {
       notice('Baking character…');
       const maps = texturing ? await skinMaps(frame.name) : undefined;
-      const file = await exportCharacter(meshes, points, frame.name, r, body, maps, animated ? rig() : undefined);
-      download(file, frame.name + '-' + body.build.key + (animated ? '-animated' : '') + '.glb', 'model/gltf-binary');
+      const file = await exportCharacter(
+        meshes,
+        points,
+        frame.name,
+        r,
+        body,
+        maps,
+        animated ? rig() : undefined,
+        take,
+      );
+      download(
+        file,
+        frame.name + '-' + body.build.key + (take ? '-synced' : animated ? '-animated' : '') + '.glb',
+        'model/gltf-binary',
+      );
       notice('');
     } catch (e) {
       fail(e);
@@ -774,13 +791,17 @@ async function start() {
   pressed('angle', String(angle));
   await selectBodies();
   const demo = new URLSearchParams(location.search).get('motion');
-  if (demo && ['play', 'smile', 'blink', 'scowl', 'rest', 'speech', 'jaw'].includes(demo)) {
+  if (demo && ['play', 'smile', 'blink', 'scowl', 'rest', 'speech', 'jaw', 'sync'].includes(demo)) {
     get('motion').click();
     reference.value = 'rest';
     focus = 'face';
     angle = 0;
     pressed('angle', '0');
     layout(mode);
+    if (demo === 'sync') {
+      get('tracks').querySelector<HTMLButtonElement>('[value=speech]')!.click();
+      get('auto').click();
+    }
     if (demo === 'speech' || demo === 'jaw')
       get('tracks')
         .querySelector<HTMLButtonElement>('[value=' + demo + ']')!

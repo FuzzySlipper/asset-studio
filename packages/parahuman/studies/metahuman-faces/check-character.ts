@@ -14,6 +14,7 @@ import {
 import { exportCharacter } from './character-export';
 import { checkClips } from './check-motion';
 import type { Animator } from './motion';
+import type { Take } from './lip-sync';
 import { unpackSource } from '../gnm-anatomy/source';
 import { decode as decodeBody } from '../gnm-anatomy/model';
 import { decode, type Catalog } from './pack';
@@ -28,6 +29,7 @@ async function roundTrip(
   r: Recipe,
   asset: Asset,
   animate?: Animator,
+  take?: Take,
 ) {
   const colorBytes = asset(f.name + '.color.jpg'),
     normalBytes = asset(f.name + '.normal.jpg');
@@ -40,6 +42,7 @@ async function roundTrip(
     body,
     { colorBytes, normalBytes, dentalBytes },
     animate,
+    take,
   );
   const bytes = Buffer.from(glb),
     start = 20 + bytes.readUInt32LE(12);
@@ -90,7 +93,7 @@ async function roundTrip(
     assert.ok(p.distanceTo(q) < 1e-5, m.name + ' at wrong position');
   }
   // Turn the neck and check that the eye remains seated in the skull.
-  if (animate) checkClips(gltf, meshes, points, animate, body);
+  if (animate) checkClips(gltf, meshes, points, animate, body, take);
   else assert.equal(gltf.animations.length, 0);
   const eye = scene.getObjectByName(meshes[2].name) as Mesh;
   const eyeBefore = eye.getWorldPosition(p).clone();
@@ -103,7 +106,14 @@ async function roundTrip(
   });
 }
 
-export async function checkCharacters(c: Catalog, meshes: Shape[], read: Asset, asset: Asset, animate: Animator) {
+export async function checkCharacters(
+  c: Catalog,
+  meshes: Shape[],
+  read: Asset,
+  asset: Asset,
+  animate: Animator,
+  takes: Take[],
+) {
   const frames = Object.keys(c.registration.transforms);
   assert.equal(frames.length, 18);
   const model = skin(meshes[0]),
@@ -169,7 +179,7 @@ export async function checkCharacters(c: Catalog, meshes: Shape[], read: Asset, 
       const recipe = resolveTissue(looks.Open, all, shaped);
       await roundTrip(meshes, f, body, evaluate(model, f, recipe).points, recipe, asset);
       if (index % 6 === 0)
-        await roundTrip(meshes, f, body, evaluate(model, f, recipe).points, recipe, asset, animate);
+        await roundTrip(meshes, f, body, evaluate(model, f, recipe).points, recipe, asset, animate, takes[index / 6]);
     }
     console.log(id, 'character fits passed');
   }
