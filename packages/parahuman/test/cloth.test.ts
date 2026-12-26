@@ -9,6 +9,7 @@ import {
   coveredBy,
   easeShoulderGap,
   followCap,
+  hemHeights,
   outerFaces,
   relaxCoatFolds,
   seatCoatShoulders,
@@ -111,6 +112,19 @@ describe('tailoring', () => {
     const sheet = Uint32Array.from(cloth.index!.array);
     expect(Array.from(coveredBy(under, sheet, points))).toEqual([1, 1, 1, 1]);
     expect(Array.from(coveredBy(over, sheet, points))).toEqual([0, 0, 0, 0]);
+  });
+});
+
+describe('hems', () => {
+  it('reads the height of a hem all the way round, and fills an open front from its two ends', () => {
+    const ring = Array.from({ length: 96 }, (_, i) => (i / 96) * 2 * Math.PI).map((a) => [Math.sin(a) * 0.15, 1 + 0.05 * Math.cos(a), Math.cos(a) * 0.15]);
+    const whole = hemHeights(ring, 0);
+    expect(whole(0, 0.2)).toBeCloseTo(1.05, 2);
+    expect(whole(0, -0.2)).toBeCloseTo(0.95, 2);
+    expect(whole(0.2, 0)).toBeGreaterThan(0.995);
+    const open = hemHeights(ring.filter(([x, , z]) => !(z > 0 && Math.abs(x) < 0.05)), 0);
+    expect(open(0, 0.2)).toBeGreaterThan(1.03);
+    expect(hemHeights([], 0.7)(0, 1)).toBe(0.7);
   });
 });
 

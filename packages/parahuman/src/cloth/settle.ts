@@ -29,6 +29,7 @@ import {
   easeShoulderGap,
   followCap,
   liftOver,
+  hemHeights,
   outerFaces,
   mergeSurfaces,
   relaxCoatFolds,
@@ -394,17 +395,27 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   }, [0, 0]);
   const [contactsBefore, worstBefore] = contacts();
 
-  // Draw the hidden upper trousers in under a tunic.
-  const tops = garments.filter((g) => g.part.garmentName === 'top').map((g) => yRange(settled.get(g)!));
+  // Draw the hidden upper trousers or skirt in under a top, from a little above the top's own hem.
+  const tops = garments.filter((g) => g.part.garmentName === 'top');
   if (tops.length) {
-    const from = Math.min(...tops.map((t) => t[0])), to = Math.max(...tops.map((t) => t[1]));
+    const ranges = tops.map((g) => yRange(settled.get(g)!));
+    const hem = hemHeights(tops.flatMap((g) => {
+      // Find the hem on the sewn mesh, whose only open edges are real ones. Cuffs can hang lower than it.
+      const sewn = solved.points.subarray(g.start * 3, (g.start + g.count) * 3), faces: number[] = [];
+      for (let t = 0; t < g.tris.length; t += 3) {
+        const [a, b, c] = [g.toSim[g.tris[t]], g.toSim[g.tris[t + 1]], g.toSim[g.tris[t + 2]]];
+        if (a !== b && b !== c && c !== a) faces.push(a, b, c);
+      }
+      return findOpenings(sewn, Uint32Array.from(faces), 'top').hems.map((v) => [sewn[v * 3], sewn[v * 3 + 1], sewn[v * 3 + 2]]);
+    }), Math.min(...ranges.map((r) => r[0])));
+    const to = Math.max(...ranges.map((r) => r[1]));
     for (const g of garments) {
       if (g.part.garmentName !== 'bottom') continue;
       const p = settled.get(g)!;
       for (let i = 0; i < p.length; i += 3) {
         if (p[i + 1] > to) continue;
         const r = Math.max(1e-6, Math.hypot(p[i], p[i + 2]));
-        const scale = 1 - (0.006 * clamp((p[i + 1] - from - 0.015) / 0.045)) / r;
+        const scale = 1 - (0.006 * clamp((p[i + 1] - hem(p[i], p[i + 2]) - 0.015) / 0.045)) / r;
         p[i] *= scale;
         p[i + 2] *= scale;
       }

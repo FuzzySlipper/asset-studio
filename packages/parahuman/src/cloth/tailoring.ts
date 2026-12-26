@@ -341,6 +341,29 @@ export function clearInnerLayers(outer: Points, tris: Triangles, inner: ContactS
   }
 }
 
+/** Height of a hem in each direction from the body's axis, erring high where it dips. */
+export function hemHeights(hem: ArrayLike<number>[], fallback: number): (x: number, z: number) => number {
+  const n = 48, high = new Array<number>(n).fill(-Infinity);
+  const at = (x: number, z: number) => (Math.atan2(x, z) / (2 * Math.PI) + 1) * n;
+  for (const [x, y, z] of hem as [number, number, number][]) {
+    const k = Math.floor(at(x, z)) % n;
+    high[k] = Math.max(high[k], y);
+  }
+  if (!hem.length) return () => fallback;
+  // An open front has no hem in some directions. Use the nearest there is.
+  const filled = high.map((_, k) => {
+    for (let d = 0; ; d++) {
+      const y = Math.max(high[(k + d) % n], high[(k - d + n) % n]);
+      if (y > -Infinity) return y;
+    }
+  });
+  const smooth = filled.map((y, k) => Math.max(y, filled[(k + 1) % n], filled[(k + n - 1) % n]));
+  return (x, z) => {
+    const a = at(x, z) - 0.5, k = Math.floor(a), t = a - k;
+    return smooth[k % n] * (1 - t) + smooth[(k + 1) % n] * t;
+  };
+}
+
 /** Settled cloth put back on its original, coarser triangles cuts corners that the fine cloth went round,
  * such as an elbow. Lift those triangles until the body is behind them again. */
 export function coverBody(points: Points, tris: Triangles, body: SurfaceGrid, gap = 0.001): void {

@@ -61,6 +61,10 @@ export interface TunicPatternOptions {
   field?: BodyField;
   /** Shorten jerkin/shirt cleanly to waist-bodice length when layered over a flared skirt. */
   overSkirt?: boolean;
+  /** Height of the waistband under a top worn over a skirt without a belt. A top that ends above it is cut longer. */
+  skirtTopY?: number;
+  /** Extra length at the hem of a top worn over a skirt, in metres. */
+  hemDrop?: number;
   /** Run cover_core coverage diagnostics (default true). */
   runCoverage?: boolean;
 }
@@ -2736,7 +2740,7 @@ export function drapePatternTunic(
     // Tucked in, so it ends a little above the hem of the waistcoat.
     ? Math.min(waistY - 0.05 * H, Math.max(crotchY + 0.005 * H, waistY - 0.1 * H))
     : hemLength === 0
-      ? baseHemY
+      ? baseHemY - (opts.hemDrop ?? 0)
       : Math.max(L.ly + 0.06 * H, Math.min(waistY - 0.04 * H, baseHemY - hemLength));
 
   const baseNeckOpenX = Math.max(0.058 * H, L.neckHalf + (isTank ? 0.034 : isJerkin ? 0.030 : 0.025) * H);
@@ -3162,6 +3166,22 @@ export function drapePatternTunic(
     }
     for (let i = 0; i < mesh.n; i++) cloth.x[3 * i + 1] -= fall[i];
     cinchBeltRing(cloth, belt, 0.009, 0.004, beltEligible);
+  }
+
+  // Going over the chest takes up length, more on some bodies than others, and can lift the hem off the
+  // waistband. A belt holds it down. Without one, cut the top longer by what is missing and drape it again.
+  if (opts.skirtTopY !== undefined && !belt && !opts.underWaistcoat && (isHipTop || isJerkin)) {
+    const hem: number[] = [];
+    for (let i = 0; i < mesh.n; i++) {
+      if (mesh.uv[i * 2 + 1] <= hemY + 1e-5 && !sleeveInfo?.side[i]) hem.push(cloth.x[i * 3 + 1]);
+    }
+    // Most of the hem has to lie well over the band, and no point of it may leave skin bare.
+    hem.sort((a, b) => a - b);
+    const most = hem[Math.floor(hem.length * 0.8)] - opts.skirtTopY, highest = hem[hem.length - 1] - opts.skirtTopY;
+    if (most > -0.005 * H || highest > 0.002) {
+      const hemDrop = Math.min(0.08 * H, Math.max(most + 0.02 * H, highest + 0.01 * H));
+      return drapePatternTunic(morph, bodyTris, { ...opts, skirtTopY: undefined, hemDrop });
+    }
   }
 
   let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {

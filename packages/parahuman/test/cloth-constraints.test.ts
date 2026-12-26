@@ -16,6 +16,15 @@ describe('UV-preserving seam welding, fold/pleat/tack constraints, and multi-lay
     await initMpfbPacksFromDir();
   });
 
+  it('sews a split seam that folds sharply, as the crest of a poncho does', () => {
+    // Two panels hang back to back from one edge. Each has its own copy of the edge.
+    const pos = new Float32Array([0, 1, 0, 0.1, 1, 0, 0, 0.9, 0.001, 0, 1, 0, 0.1, 1, 0, 0, 0.9, -0.001]);
+    const welded = weldPatternMesh(pos, new Uint32Array([0, 2, 1, 3, 4, 5]));
+    expect(welded.renderToSim[3]).toBe(welded.renderToSim[0]);
+    expect(welded.renderToSim[4]).toBe(welded.renderToSim[1]);
+    expect(welded.renderToSim[5]).not.toBe(welded.renderToSim[2]);
+  });
+
   it('welds split UV seam vertices across hash boundaries while refusing to weld opposing folded flaps', () => {
     // Two coplanar triangles sharing a UV-split seam right across a 0.0005m grid boundary,
     // PLUS a folded lapel flap sitting 0.2mm in front with an opposite normal.

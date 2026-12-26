@@ -219,6 +219,12 @@ export function weldPatternMesh(
             const ry = positions[oi * 3 + 1]! - py;
             const rz = positions[oi * 3 + 2]! - pz;
             if (rx * rx + ry * ry + rz * rz > tol2) continue;
+            // Copies of one point, made where the UVs split, are always sewn. A sharp fold on the seam
+            // would otherwise look like a flap lying on the cloth, and leave a hole.
+            if (rx === 0 && ry === 0 && rz === 0) {
+              unite(vi, oi);
+              continue;
+            }
             const dot = nx * normals[oi * 3]! + ny * normals[oi * 3 + 1]! + nz * normals[oi * 3 + 2]!;
             if (dot < normalMinDot) {
               blockedFoldWelds++;

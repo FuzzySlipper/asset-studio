@@ -238,3 +238,25 @@ describe('tailored pieces', () => {
     h.dispose();
   }, 60_000);
 });
+
+describe('a top over a skirt', () => {
+  beforeAll(async () => {
+    await initMpfbPacksFromDir();
+    initGnmPackFromDir();
+  });
+
+  it.each([['gnm', 0.3], ['mpfb', 1]] as const)('covers the waistband without a belt to hold it down (%s, fat %d)', (basis, fat) => {
+    const h = createHuman({
+      params: { ...coat, 'outfit.cloak': 'none', 'outfit.bottom': 'long-skirt', 'body.gender': 0, 'body.fat': fat, 'frame.basis': basis } as never,
+      quality: 'medium', clothQuality: 'medium',
+    });
+    const skirt = h.meshes['garment.skirt'].geometry.attributes.position.array, shirt = h.meshes['garment.shirt'].geometry.attributes.position.array;
+    // Compare the two edges in twelve directions, leaving out the sleeves.
+    const way = (x: number, z: number) => Math.floor((Math.atan2(x, z) / (2 * Math.PI) + 1) * 12) % 12;
+    const band = new Array(12).fill(-Infinity), hem = new Array(12).fill(Infinity);
+    for (let i = 0; i < skirt.length; i += 3) band[way(skirt[i], skirt[i + 2])] = Math.max(band[way(skirt[i], skirt[i + 2])], skirt[i + 1]);
+    for (let i = 0; i < shirt.length; i += 3) if (Math.abs(shirt[i]) < 0.25) hem[way(shirt[i], shirt[i + 2])] = Math.min(hem[way(shirt[i], shirt[i + 2])], shirt[i + 1]);
+    for (let k = 0; k < 12; k++) expect(band[k] - hem[k], `${basis}, fat ${fat}, direction ${k}`).toBeGreaterThan(0.01);
+    h.dispose();
+  }, 60000);
+});
