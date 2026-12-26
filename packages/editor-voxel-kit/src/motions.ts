@@ -103,6 +103,46 @@ export function pivotOf(body: ModelBody, part: string): East {
   return [middle(0), middle(2), bounds.from[1] + body.corner[1]];
 }
 
+/** Half the width of the mark for a light, in cubes. */
+const SPARK = 0.35;
+
+/**
+ * Where a model's hinges turn and its lights are, for the view to show: boxes in cubes from the origin, east, up and south.
+ * An axis is as long as what turns on it, and a light that says no place is amid its cubes.
+ */
+export function fittings(body: ModelBody): { kind: 'hinge' | 'lamp'; name: string; from: Size3; to: Size3 }[] {
+  const upright = ([east, south, up]: East): Size3 => [east, up, south];
+  const out: ReturnType<typeof fittings> = [];
+  for (const [name, { joint }] of Object.entries(body.parts)) {
+    if (typeof joint !== 'object' || !('hinge' in joint)) continue;
+    const bounds = boundsOf(cubesOfPart(body, name));
+    if (!bounds) continue;
+    const at = upright(pivotOf(body, name));
+    const [from, to]: Size3[] = [[...at], [...at]];
+    const axis = { east: 0, up: 1, south: 2 }[joint.hinge];
+    [from[axis], to[axis]] = [bounds.from[axis] + body.corner[axis] - 1, bounds.to[axis] + body.corner[axis] + 1];
+    out.push({ kind: 'hinge', name, from, to });
+  }
+  for (const [name, { at, marks }] of Object.entries(body.lamps ?? {})) {
+    let middle = at && upright(at);
+    if (!middle) {
+      const slots = new Set(body.marks.flatMap(({ mark }, slot) => (marks.includes(mark) ? [slot + 1] : [])));
+      const [sum, { size, cells }] = [[0, 0, 0], body.grid];
+      let count = 0;
+      cells.forEach((slot, index) => {
+        if (!slots.has(slot)) return;
+        const cube = [index % size[0], Math.floor(index / size[0]) % size[1], Math.floor(index / (size[0] * size[1]))];
+        cube.forEach((edge, axis) => (sum[axis] += edge + 0.5 + body.corner[axis]));
+        count += 1;
+      });
+      if (!count) continue;
+      middle = sum.map((edge) => edge / count) as Size3;
+    }
+    out.push({ kind: 'lamp', name, from: middle.map((edge) => edge - SPARK) as Size3, to: middle.map((edge) => edge + SPARK) as Size3 });
+  }
+  return out;
+}
+
 export function rigOf(body: ModelBody): Rig {
   const names = partNames(body);
   const joints: Joint[] = [{ name: 'root', parent: -1, at: [0, 0, 0] }];

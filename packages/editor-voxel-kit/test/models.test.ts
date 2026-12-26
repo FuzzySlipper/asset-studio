@@ -14,6 +14,7 @@ import {
   connected,
   decompose,
   findSubject,
+  fittings,
   flatPatch,
   importVox,
   mirroredCubes,
@@ -305,6 +306,18 @@ describe('things of the game', () => {
     const { document, model } = opened();
     expect(putBody(document, model, body)[0].text).toBe(FILE);
     expect(entryOf({ surface: 'steel', part: 'body', held: false, turn: 0 })).toBe('steel');
+  });
+
+  it('show where their hinges turn and their lights are', () => {
+    const { light } = LAMP.lamps!;
+    const hinged = readModel({ ...LAMP, parts: { arm: { pivot: [0, 1, 1], joint: { hinge: 'east', to: 90 } } }, lamps: { light, lamp: { marks: ['l'] }, none: { marks: ['d'] } } });
+    const [axis, placed, amid, ...rest] = fittings(hinged);
+    // As long as the two cubes of the arm and one more to each side, through its pivot.
+    expect(axis).toEqual({ kind: 'hinge', name: 'arm', from: [-2, 1, 1], to: [2, 1, 1] });
+    const middle = ({ from, to }: typeof amid) => from.map((edge, at) => (edge + to[at]) / 2);
+    expect(middle(placed)).toEqual([0, 1, 2.5]);
+    expect(middle(amid)).toEqual([0, 1, 2.5]);
+    expect(rest).toEqual([]);
   });
 
   it('grow from what they stand on, and about their middle', () => {

@@ -108,6 +108,8 @@ pushed, breaks and burns:
   on a shelf, or on a hinge. A part needs cubes; name it beside a mark. A new name for a part takes its joint and its motions along.
 - *Lights*: which cubes shine, and how. A light goes out when those are gone, and what is left of them becomes what "out" says.
 
+While this is open, the view shows the axis of each hinge in green and the place of each light in yellow.
+
 A GLB and prop boxes leave all of this out. For a game, `rusty asset cube-objects` packs the file.
 
 **Export** makes a GLB or `prop_shapes` boxes. "As exported" shows the GLB itself in place of the cubes, and plays its clips.

@@ -11,6 +11,7 @@ import { DEFAULT_RESOLUTION, localId, type KitFile, type Placed, type SurfaceSet
 import { addModel, addShape, putBody, putBoxes, putCubes, putField, putMark, putNamed, putPart, relativePath, removeModel, removeShape } from './model-edits.js';
 import { modelGlb, type ModelGlb } from './model-glb.js';
 import { BoxPanel, ExportPanel, MotionPanel, toldOf, type ExportEvents } from './model-panels.js';
+import { fittings } from './motions.js';
 import { GridPainter } from './painter.js';
 import type { Symmetry } from './picture.js';
 import { modelScene } from './scenes.js';
@@ -79,6 +80,7 @@ const SYMMETRIES: { id: ModelSymmetry; label: string; title: string }[] = [
   { id: 'radial', label: '4 turns', title: 'Four quarter turns about the middle' },
 ];
 const COLORS: Record<SculptAction, string> = { add: '#5eead4', remove: '#ff8f7d', paint: '#ffd27a', select: '#7cc4ff' };
+const FITTINGS = { hinge: '#5fd3a8', lamp: '#ffd166' };
 
 const STARTS: { label: string; size: Size3; cube: number }[] = [
   { label: '16 × 16 × 16, 1 m', size: [16, 16, 16], cube: DEFAULT_CUBE },
@@ -228,8 +230,9 @@ export class ModelTab implements LabTab {
       this.motion.element,
       this.exporter.element,
     );
-    this.row = new StageRow([{ label: 'On the ground', note: 'Left draws on the model and turns the view beside it; right always turns it, middle moves it' }], lab.textures, lab.view);
+    this.row = new StageRow([{ label: 'As it stands', note: 'Left draws on the model and turns the view beside it; right always turns it, middle moves it' }], lab.textures, lab.view);
     this.row.onStage = (stage) => this.attach(stage);
+    this.game.element.addEventListener('toggle', () => this.outline());
     const depth = h('select', { class: 'as-vk-select', title: 'How many cubes out or in', onchange: () => this.setTool({ depth: Number(depth.value) }) });
     options(depth, ['1', '2', '3', '4', '6', '8', '16'], '1');
     this.stages = h(
@@ -813,6 +816,8 @@ export class ModelTab implements LabTab {
       const [from, to]: Size3[] = [[...work.range.from], [...work.range.to]];
       [from[axis], to[axis]] = [this.level, this.level + 1];
       add(from, to, '#5b6675');
+      // Hinges and lights are numbers in the panel, so they show while it is open.
+      if (work.model && this.game.element.open) for (const { kind, from, to } of fittings(work.body)) out.push({ from: from.map((edge) => edge * cube) as Size3, to: to.map((edge) => edge * cube) as Size3, color: FITTINGS[kind] });
       const hit = !this.stroke && this.hover ? this.meet(stage, this.hover.x, this.hover.y) : null;
       if (hit) {
         const color = COLORS[this.tool.action];
