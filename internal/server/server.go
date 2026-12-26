@@ -87,8 +87,9 @@ type Options struct {
 	HubMode        bool
 	HubFile        string
 	HubConfig      *config.HubConfig
-	Playtest       *playtest.Manager // Optional override for Hub Playtest manager (defaults to XDG dirs)
-	OnRestart      func()            // Optional callback invoked when POST /api/v1/hub/restart is requested
+	Playtest       *playtest.Manager        // Optional override for Hub Playtest manager (defaults to XDG dirs)
+	RustyWeb       *playtest.RustyWebManager // Optional override for generic `preset: "rusty-web"` builds
+	OnRestart      func()                   // Optional callback invoked when POST /api/v1/hub/restart is requested
 }
 
 // Server serves one project (`studio serve ./dir`) or many (`studio serve --hub hub.json`).
@@ -117,6 +118,7 @@ type Server struct {
 	scheduler         *jobs.Scheduler
 	pipelines         *pipelines.Runner
 	playtest          *playtest.Manager
+	rustyWeb          *playtest.RustyWebManager
 	onRestart         func()
 	restarting        atomic.Bool
 	startedAt         time.Time
@@ -171,6 +173,10 @@ func New(opts Options) (*Server, error) {
 	if ptMgr == nil {
 		ptMgr = playtest.NewManager()
 	}
+	rwMgr := opts.RustyWeb
+	if rwMgr == nil {
+		rwMgr = playtest.NewRustyWebManager()
+	}
 	s := &Server{
 		projects:          make(map[string]*ProjectRuntime, len(opts.Projects)),
 		projectOrder:      make([]string, 0, len(opts.Projects)),
@@ -193,6 +199,7 @@ func New(opts Options) (*Server, error) {
 		scheduler:         sched,
 		pipelines:         pipelines.NewRunner(repoRoot, sched),
 		playtest:          ptMgr,
+		rustyWeb:          rwMgr,
 		onRestart:         opts.OnRestart,
 		startedAt:         time.Now().UTC(),
 		mux:               http.NewServeMux(),
@@ -307,6 +314,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/crew-board", s.handleCrewBoardProxy)
 	s.mux.HandleFunc("/crew-board/", s.handleCrewBoardProxy)
 	s.registerPlaytestRoutes()
+	s.registerRustyWebRoutes()
 	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/face-study.html", s.handleFaceStudy)
 	s.mux.HandleFunc("/face-study-data/", s.handleFaceStudyData)
@@ -864,6 +872,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		return
 	}
 	if s.dispatchVoxelKitRoutes(rt, sub, w, r) {
+		return
+	}
+	if s.dispatchRustyWebRoutes(rt, sub, w, r) {
 		return
 	}
 	if s.dispatchMotionRoutes(rt, sub, w, r) {

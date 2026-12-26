@@ -9,6 +9,7 @@ import {
 import { mountMotionWorkspace, type MotionWorkspaceConfig } from '@asset-studio/editors';
 import { mountVoxelKitWorkspace } from '@asset-studio/editor-voxel-kit';
 import { apiBase, apiJson, type PluginSummary } from './api.js';
+import { RustyWebView } from './RustyWebView.js';
 
 export interface StudioPluginAssetInfo {
   id: string;
@@ -246,7 +247,30 @@ export function preloadProjectPluginLoaders(projectId: string, plugins: PluginSu
   registerProjectPlugins(projectId, plugins);
 }
 
-export function PluginTabView({
+export function PluginTabView(props: {
+  projectId: string;
+  plugin?: PluginSummary;
+  pluginRoute: string;
+  onPluginNavigate: (path: string, opts?: { replace?: boolean }) => void;
+  onOpenPlugin: (pluginId: string, route?: string, opts?: { replace?: boolean }) => void;
+  onOpenAsset: (assetId: string) => void;
+  onOpenConcept?: (subject: string) => void;
+  onOpenPipeline?: (dir: string) => void;
+  onOpenDataRecord?: (collectionId: string, recordId?: string) => void;
+  onReloadManifest: () => Promise<void>;
+  onToast: (msg: string) => void;
+}) {
+  if (
+    props.plugin &&
+    !props.plugin.uiModule &&
+    (props.plugin.preset ?? '').trim().toLowerCase() === 'rusty-web'
+  ) {
+    return <RustyWebView projectId={props.projectId} plugin={props.plugin} onToast={props.onToast} />;
+  }
+  return <PluginTabHost {...props} />;
+}
+
+function PluginTabHost({
   projectId,
   plugin,
   pluginRoute,

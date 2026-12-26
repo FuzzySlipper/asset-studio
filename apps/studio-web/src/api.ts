@@ -199,6 +199,34 @@ export interface PlaytestCommandResult {
   error?: string;
 }
 
+export interface RustyWebBuildStatus {
+  ready: boolean;
+  pageUrl: string;
+  webDir?: string;
+  workDir?: string;
+  projectFile?: string;
+  productId?: string;
+  productTitle?: string;
+  liveDebug: boolean;
+  wantLiveDebug: boolean;
+  builtCommit?: string;
+  builtAtUtc?: string;
+  enginePair?: string;
+  repoHeadCommit?: string;
+  stale: boolean;
+  staleReason?: string;
+  rebuildCommand?: string;
+  canRebuild: boolean;
+  rebuildSource?: string;
+  rebuilding: boolean;
+  buildStartedAtUtc?: string;
+  buildElapsedMs?: number;
+  lastBuildOutput?: string;
+  lastBuildError?: string;
+  lastBuildDurationMs?: number;
+  error?: string;
+}
+
 export interface CrewBoardLinkInfo {
   board?: string;
   thread?: string;
