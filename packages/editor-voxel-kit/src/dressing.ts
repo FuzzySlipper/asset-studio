@@ -11,6 +11,8 @@ export interface Way {
   from: number;
   to: number;
   head: number;
+  /** Whether a door hangs in it, whose jambs end the bands; false for one that is merely open. */
+  door?: boolean;
 }
 
 /** A piece laid on the wall: which of its columns and rows it covers, in cubes from its lower left. */
@@ -24,14 +26,27 @@ export interface Laid {
   stopsAtWays?: boolean;
   /** Its columns run from the right. */
   mirrored?: boolean;
+  /** What stands out of the wall goes on round the wall's end. */
+  turnsLeft?: boolean;
+  turnsRight?: boolean;
+}
+
+/** Which ends of a wall something is true of. */
+export interface Ends {
+  left: boolean;
+  right: boolean;
 }
 
 export interface WallPlan {
   length: number;
   height: number;
   ways: Way[];
-  /** The wall ends at another wall on both sides, so posts stand there. */
-  meets?: boolean;
+  /** Where the wall ends at another wall, so that a post stands there. */
+  meets?: Ends;
+  /** Where the room goes on round the wall's end, so that an edge covers it and the bands turn the corner. */
+  turns?: Ends;
+  /** The end of a thin wall that stops in a room: only bands and edges go on it. */
+  narrow?: boolean;
   /** Another seed is another choice of panels and inserts. */
   seed?: number;
 }
@@ -143,7 +158,9 @@ export function dressWall(kit: VoxelKitSpec, style: StyleSpec, wall: WallPlan): 
     ...wall.ways.map((way) => ({ ...way, head: way.head + lipOver(way) })),
     ...frames.map((frame) => ({ from: frame.left, to: frame.left + frame.width, head: frame.height })),
   ].sort((a, b) => a.from - b.from || b.to - a.to);
-  const { places, ribs, solid } = placesOn(wall, style, fields, gone, pieceOf(style.rib)?.width ?? 0, resolution);
+  const { places, ribs, solid } = wall.narrow
+    ? { places: [], ribs: [], solid: 0 }
+    : placesOn(wall, style, fields, gone, pieceOf(style.rib)?.width ?? 0, resolution);
 
   const panels = (style.panels ?? []).flatMap((panel) => {
     const piece = pieceOf(panel.piece);
@@ -198,7 +215,7 @@ export function dressWall(kit: VoxelKitSpec, style: StyleSpec, wall: WallPlan): 
   });
 
   for (const { piece, low } of bands) {
-    laid.push({ piece, left: 0, low, width: wall.length, height: piece.height, stopsAtWays: true });
+    laid.push({ piece, left: 0, low, width: wall.length, height: piece.height, stopsAtWays: true, turnsLeft: wall.turns?.left, turnsRight: wall.turns?.right });
   }
   const rib = pieceOf(style.rib);
   if (rib?.fits(rib.width, wall.height)) {
@@ -206,14 +223,28 @@ export function dressWall(kit: VoxelKitSpec, style: StyleSpec, wall: WallPlan): 
       laid.push({ piece: rib, left: middle - Math.trunc(rib.width / 2), low: 0, width: rib.width, height: wall.height });
     }
   }
-  const post = pieceOf(style.post);
-  if (wall.meets && post?.fits(post.width, wall.height) && post.width <= wall.length) {
-    const end = { piece: post, low: 0, width: post.width, height: wall.height };
-    laid.push({ ...end, left: 0 }, { ...end, left: wall.length - post.width, mirrored: true });
-  }
+  const isOpen = (column: number) => wall.ways.some((way) => column >= way.from && column < way.to);
+  const atEnds = (id: string | undefined, ends: Ends | undefined, turning: boolean) => {
+    const piece = pieceOf(id);
+    if (!piece || !ends || !piece.fits(piece.width, wall.height) || piece.width > wall.length) return;
+    const end = { piece, low: 0, width: piece.width, height: wall.height };
+    if (ends.left && !isOpen(0)) laid.push({ ...end, left: 0, turnsLeft: turning });
+    if (ends.right && !isOpen(wall.length - 1)) laid.push({ ...end, left: wall.length - piece.width, mirrored: true, turnsRight: turning });
+  };
+  atEnds(style.post, wall.meets, false);
+  atEnds(style.edge, wall.turns, true);
   for (const way of wall.ways) {
     const height = lipOver(way);
-    if (lip && height > 0) laid.push({ piece: lip, left: way.from, low: way.head, width: way.to - way.from, height });
+    if (!lip || height <= 0) continue;
+    laid.push({
+      piece: lip,
+      left: way.from,
+      low: way.head,
+      width: way.to - way.from,
+      height,
+      turnsLeft: wall.turns?.left && way.from === 0,
+      turnsRight: wall.turns?.right && way.to === wall.length,
+    });
   }
   laid.push(...frames);
   return laid;
@@ -287,6 +318,20 @@ function split(place: Place, width: number): Place[] {
   }));
 }
 
+/** The piece of a pattern on the cell so many cells east and south of the middle of its room. */
+export function dressTile(kit: VoxelKitSpec, tiles: TilesSpec | undefined, east: number, south: number, chance: number): VoxelPiece | null {
+  if (!tiles?.rows.length) return null;
+  const wrap = (at: number, size: number) => ((at % size) + size) % size;
+  const row = tiles.rows[wrap(south + Math.trunc(tiles.rows.length / 2), tiles.rows.length)];
+  if (!row) return null;
+  const chosen = pick(tiles.tiles[row[wrap(east + Math.trunc(row.length / 2), row.length)]] ?? [], chance);
+  const spec = chosen && kit.pieces[chosen.piece];
+  return spec?.rows.length ? new VoxelPiece(chosen!.piece, spec) : null;
+}
+
+/** What decides which tile of several lies on a cell. */
+export const tileChance = (seed: number, x: number, y: number): number => chanceOf(seed, TILE_CHOICE, x, y);
+
 /** The piece on each cell of a floor or a ceiling `across` by `away` cells, its pattern's middle on the middle. */
 export function dressTiles(
   kit: VoxelKitSpec,
@@ -295,16 +340,9 @@ export function dressTiles(
   away: number,
   seed = 0,
 ): (VoxelPiece | null)[][] {
-  const wrap = (at: number, size: number) => ((at % size) + size) % size;
   return Array.from({ length: away }, (_, y) =>
-    Array.from({ length: across }, (_unused, x) => {
-      if (!tiles?.rows.length) return null;
-      const row = tiles.rows[wrap(y - Math.trunc((away - 1) / 2) + Math.trunc(tiles.rows.length / 2), tiles.rows.length)];
-      if (!row) return null;
-      const mark = row[wrap(x - Math.trunc((across - 1) / 2) + Math.trunc(row.length / 2), row.length)];
-      const chosen = pick(tiles.tiles[mark] ?? [], chanceOf(seed, TILE_CHOICE, x, y));
-      const spec = chosen ? kit.pieces[chosen.piece] : undefined;
-      return chosen && spec?.rows.length ? new VoxelPiece(chosen.piece, spec) : null;
-    }),
+    Array.from({ length: across }, (_unused, x) =>
+      dressTile(kit, tiles, x - Math.trunc((across - 1) / 2), y - Math.trunc((away - 1) / 2), tileChance(seed, x, y)),
+    ),
   );
 }

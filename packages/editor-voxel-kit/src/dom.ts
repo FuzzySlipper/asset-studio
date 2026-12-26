@@ -12,7 +12,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     if (value === undefined || value === null) continue;
     if (name === 'class') element.className = String(value);
     else if (name.startsWith('on')) element.addEventListener(name.slice(2), value as EventListener);
-    else if (name in element && !name.includes('-')) (element as unknown as Record<string, unknown>)[name] = value;
+    else if (name in element && name !== 'list' && !name.includes('-')) (element as unknown as Record<string, unknown>)[name] = value;
     else element.setAttribute(name, String(value));
   }
   fill(element, ...children);

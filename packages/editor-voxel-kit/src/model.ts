@@ -50,6 +50,7 @@ export interface SurfaceSpec {
 export interface SurfaceSetSpec {
   type: 'surface_set';
   id: string;
+  extends?: string | string[];
   reliefs?: Record<string, ReliefSpec>;
   surfaces: Record<string, SurfaceSpec>;
 }
@@ -101,12 +102,103 @@ export interface StyleSpec {
 export interface VoxelKitSpec {
   type: 'voxel_kit';
   id: string;
+  extends?: string | string[];
   name?: string;
   surfaces: string;
   resolution?: number;
   materials?: Record<string, string>;
   pieces: Record<string, PieceSpec>;
   styles: Record<string, StyleSpec>;
+  themes?: Record<string, ThemeSpec>;
+}
+
+/** A look for whole levels: which style each kind of room and hall has. */
+export interface ThemeSpec {
+  name?: string;
+  /** What props fit it, besides its own name. */
+  tags?: string[];
+  surfaces?: { walls?: string; floors?: string; ceilings?: string; doors?: string };
+  /** What a place is for, such as `hall`, to the style it wears. */
+  roles: Record<string, string>;
+}
+
+export interface PieceChoice {
+  piece: string;
+  weight?: number;
+}
+
+export type DoorMotion = 'swing' | 'slide' | 'lift' | 'none';
+
+/** All that a map drawn cell by cell needs to be built of voxels. It stands for a style and the surfaces with it. */
+export interface TilesetSpec {
+  type: 'voxel_tileset';
+  id: string;
+  name?: string;
+  extends?: string | string[];
+  kit?: string;
+  /** The kit's own where it is not said. */
+  surface_set?: string;
+  tags?: string[];
+  resolution?: number;
+  /** In metres, as are `height` and `door_height`. */
+  cell_size?: number;
+  height?: number;
+  /** In cubes. */
+  wall_thickness?: number;
+  door_height?: number;
+  door_motion?: DoorMotion;
+  surfaces?: { wall?: string; floor?: string; ceiling?: string; door?: string; jamb?: string; inside?: string };
+  wall?: string | PieceChoice[];
+  floor?: string | PieceChoice[];
+  ceiling?: string | PieceChoice[];
+  door?: { frame?: string; leaf?: string; lip?: string; motion?: DoorMotion; surface?: string; jamb_surface?: string };
+  corner?: string;
+  edge?: string;
+  pillar?: string;
+  /** In cells. */
+  bay?: number;
+  base?: string;
+  top?: string;
+  lamp?: { piece: string; every?: number };
+}
+
+export type Anchor = 'floor' | 'wall' | 'corner' | 'alcove' | 'ceiling';
+export type PropYaw = 'any' | 'quarter' | 'wall';
+
+/** A prop that generators place: what it is made of, and where it goes. */
+export interface PropSpec {
+  name?: string;
+  /** Themes and kinds of rooms it goes with; `universal`, which is all of them, where it has none. */
+  tags?: string[];
+  breakable?: boolean;
+  anchor?: Anchor;
+  /** Cells from west to east and from north to south. */
+  footprint?: [number, number];
+  /** Free cells about it, and cells to the next of its kind. */
+  clearance?: number;
+  spacing?: number;
+  weight?: number;
+  yaw?: PropYaw;
+  on_break?: string;
+  /** One of these three. */
+  shapes?: BoxSpec[];
+  /** An asset of cubes that break one by one. */
+  object?: string;
+  /** An asset that is a mesh. */
+  mesh?: string;
+  light?: Record<string, unknown>;
+  materials?: Record<string, string>;
+  scale?: number;
+  offset?: number[];
+}
+
+export interface PropSetSpec {
+  type: 'prop_set';
+  id: string;
+  name?: string;
+  extends?: string | string[];
+  surfaces?: string;
+  props: Record<string, PropSpec>;
 }
 
 export interface KitFile {
@@ -119,10 +211,25 @@ export interface KitFile {
 
 /** A definition with where it stands: which file, and the path to it in that. */
 export interface Placed<T> {
+  /** As the game reads it: with what it has from others by `extends`. */
   spec: T;
   file: number;
   path: JsonPath;
+  /** As it is written, where that is not all of it. */
+  own?: Partial<T>;
+  /** What it extends, of what is here, the ones that win last. */
+  parents?: Placed<T>[];
+  /** Ids it extends that are not here. */
+  missing?: string[];
 }
+
+/** The fields that a definition shares with what it extends name by name. Any other replaces the other's whole. */
+const SHARED: Record<string, readonly string[]> = {
+  surface_set: ['reliefs', 'surfaces'],
+  voxel_kit: ['materials', 'pieces', 'styles', 'themes'],
+  voxel_tileset: ['surfaces', 'door'],
+  prop_set: ['props'],
+};
 
 export interface TextureAsset {
   id: string;
@@ -135,8 +242,16 @@ export interface TextureAsset {
 export interface KitDocument {
   files: KitFile[];
   kits: Placed<VoxelKitSpec>[];
+  /** With those of the other files, for tilesets and props to be seen with. */
+  allKits: Placed<VoxelKitSpec>[];
   sets: Placed<SurfaceSetSpec>[];
+  tilesets: Placed<TilesetSpec>[];
+  /** With those of the other files. */
+  allTilesets: Placed<TilesetSpec>[];
+  propSets: Placed<PropSetSpec>[];
   models: Placed<VoxelModelSpec>[];
+  /** With those of the other files. */
+  allModels: Placed<VoxelModelSpec>[];
   /** The `prop_shapes` of areas, wherever in a file they are. */
   shapes: PlacedShape[];
   textures: Map<string, TextureAsset>;
@@ -162,6 +277,22 @@ function shapesIn(value: unknown, owner: string, file: number, path: JsonPath, o
         surfaces: typeof value.surfaces === 'string' ? value.surfaces : null,
         resolution: resolution * detail > 0 ? resolution * detail : DEFAULT_RESOLUTION,
         cellMetres: cell > 0 ? cell : CELL_METRES,
+      });
+    }
+  }
+  if (isObject(value) && value.type === 'prop_set' && isObject(value.props)) {
+    for (const [name, prop] of Object.entries(value.props)) {
+      if (!isObject(prop) || !Array.isArray(prop.shapes) || !prop.shapes.every(isBox)) continue;
+      out.push({
+        key: owner ? `${owner}/${name}` : name,
+        name,
+        boxes: prop.shapes,
+        file,
+        path: [...path, 'props', name, 'shapes'],
+        surfaces: typeof value.surfaces === 'string' ? value.surfaces : null,
+        resolution: DEFAULT_RESOLUTION,
+        cellMetres: CELL_METRES,
+        ofSet: true,
       });
     }
   }
@@ -191,11 +322,13 @@ function isModel(spec: Record<string, unknown>): boolean {
 const MAX_EDGE = 512;
 
 /**
- * Reads the definitions of some files, each a list of definitions or a single one. The first is the one to work on; of the
- * others only surface sets and textures count, as in the CLI. Throws where one is not JSON.
+ * Reads the definitions of some files, each a list of definitions or a single one. The first is the one to work on; the
+ * others have what it uses. Throws where one is not JSON.
  */
 export function readKitDocument(files: KitFile[]): KitDocument {
-  const document: KitDocument = { files, kits: [], sets: [], models: [], shapes: [], textures: new Map() };
+  const document: KitDocument = { files, kits: [], allKits: [], sets: [], tilesets: [], allTilesets: [], propSets: [], models: [], allModels: [], shapes: [], textures: new Map() };
+  const tilesets: Placed<TilesetSpec>[] = [];
+  const propSets: Placed<PropSetSpec>[] = [];
   files.forEach(({ path: definedIn, text }, file) => {
     let root: unknown;
     try {
@@ -207,21 +340,76 @@ export function readKitDocument(files: KitFile[]): KitDocument {
     (listed ? (root as unknown[]) : [root]).forEach((spec, index) => {
       if (!isObject(spec)) return;
       const path = listed ? [index] : [];
-      const main = file === 0;
-      if (main) shapesIn(spec, typeof spec.id === 'string' ? spec.id : '', file, path, document.shapes);
+      if (file === 0) shapesIn(spec, typeof spec.id === 'string' ? spec.id : '', file, path, document.shapes);
       if (typeof spec.id !== 'string') return;
-      if (main && spec.type === 'voxel_kit' && isObject(spec.pieces) && isObject(spec.styles)) {
-        document.kits.push({ spec: spec as unknown as VoxelKitSpec, file, path });
-      } else if (spec.type === 'surface_set' && isObject(spec.surfaces)) {
-        document.sets.push({ spec: spec as unknown as SurfaceSetSpec, file, path });
-      } else if (main && spec.type === 'voxel_model' && isModel(spec)) {
-        document.models.push({ spec: spec as unknown as VoxelModelSpec, file, path });
-      } else if (spec.type === 'asset' && typeof spec.file === 'string') {
+      const placed = <T>() => ({ spec: spec as T, file, path });
+      const heir = spec.extends !== undefined;
+      const has = (field: string) => isObject(spec[field]) || (heir && spec[field] === undefined);
+      if (spec.type === 'voxel_kit' && has('pieces') && has('styles')) document.allKits.push(placed());
+      else if (spec.type === 'surface_set' && has('surfaces')) document.sets.push(placed());
+      else if (spec.type === 'voxel_tileset') tilesets.push(placed());
+      else if (spec.type === 'prop_set' && has('props')) propSets.push(placed());
+      else if (spec.type === 'voxel_model' && isModel(spec)) document.allModels.push(placed());
+      else if (spec.type === 'asset' && typeof spec.file === 'string') {
         document.textures.set(spec.id, { id: spec.id, file: spec.file, definedIn, nearest: spec.sampling === 'nearest' });
       }
     });
   });
+  document.sets = extended(document.sets);
+  document.allKits = extended(document.allKits).map((kit) => ({ ...kit, spec: { ...kit.spec, pieces: kit.spec.pieces ?? {}, styles: kit.spec.styles ?? {} } }));
+  const main = <T>(all: Placed<T>[]) => all.filter((one) => one.file === 0);
+  document.kits = main(document.allKits);
+  document.allTilesets = extended(tilesets);
+  document.tilesets = main(document.allTilesets);
+  document.propSets = main(extended(propSets));
+  document.models = main(document.allModels);
   return document;
+}
+
+/** Definitions of a kind with what they have from those they extend. */
+function extended<T extends { type: string; id: string; extends?: string | string[] }>(all: Placed<T>[]): Placed<T>[] {
+  const done = new Map<Placed<T>, Placed<T>>();
+  const read = (one: Placed<T>, heirs: Placed<T>[]): Placed<T> => {
+    const known = done.get(one);
+    if (known) return known;
+    let whole = one;
+    const names = [one.spec.extends ?? []].flat().filter((name) => typeof name === 'string');
+    if (names.length) {
+      const found = names.map((name) => all.find((other) => other !== one && !heirs.includes(other) && other.spec.id === localId(name)));
+      const parents = found.filter((other): other is Placed<T> => other !== undefined).map((other) => read(other, [...heirs, one]));
+      const spec: Record<string, unknown> = {};
+      for (const from of [...parents.map((parent) => parent.spec), one.spec] as Record<string, unknown>[]) {
+        for (const [field, value] of Object.entries(from)) {
+          const [there, shared] = [spec[field], SHARED[one.spec.type]?.includes(field)];
+          spec[field] = shared && isObject(there) && isObject(value) ? { ...there, ...value } : value;
+        }
+      }
+      whole = { ...one, spec: { ...spec, extends: one.spec.extends } as T, own: one.spec, parents, missing: names.filter((_, at) => !found[at]) };
+    }
+    // One that is read on the way round a circle lacks what closes it.
+    if (!heirs.length) done.set(one, whole);
+    return whole;
+  };
+  return all.map((one) => read(one, []));
+}
+
+/** Which definition an entry of one is written in: itself, or one it extends. Itself where none has it, as a new one goes there. */
+export function writtenIn<T>(placed: Placed<T>, field: keyof T, name: string): Placed<T> {
+  const search = (one: Placed<T>): Placed<T> | null => {
+    const entries = (one.own ?? one.spec)[field];
+    if (isObject(entries) && entries[name] !== undefined) return one;
+    for (const parent of [...(one.parents ?? [])].reverse()) {
+      const found = search(parent);
+      if (found) return found;
+    }
+    return null;
+  };
+  return search(placed) ?? placed;
+}
+
+/** What a definition says itself. */
+export function writtenOf<T>(placed: Placed<T>): Partial<T> {
+  return placed.own ?? placed.spec;
 }
 
 /** An id without the module it may be written with. */

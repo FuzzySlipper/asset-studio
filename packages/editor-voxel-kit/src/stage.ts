@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { AnnotationContext, CameraState, ViewportHandle } from '@asset-studio/viewer-core';
 import { surfaceMaterial } from './materials.js';
-import { meshFaces } from './mesher.js';
+import { meshFaces, meshRooms } from './mesher.js';
 import type { SurfaceSetSpec } from './model.js';
 import type { Size3 } from './grid.js';
 import { reliefReach } from './relief.js';
@@ -40,6 +40,10 @@ export interface StageOptions {
 }
 
 const MAX_LAMPS = 6;
+/** How much is in sight, from top to bottom: of a thing that is looked at, and where one stands in rooms. */
+const [FOV, EYE_FOV] = [35, 68];
+/** What is carried through rooms, as a torch is. */
+const CARRIED = { color: '#ffd9a8', intensity: 5, range: 9 };
 /** How long an image that was not there is taken to be missing. */
 const ASK_AGAIN_MS = 5000;
 /** What a picture's place is where there is no image to show. */
@@ -61,11 +65,22 @@ export interface Ray {
   direction: Size3;
 }
 
+/** The cubes of one scene. Each mesh is built when it is first drawn. */
+interface Part {
+  group: THREE.Group;
+  scene: VoxelScene;
+  carved: THREE.Mesh | null;
+  whole: THREE.Mesh | null;
+  build: (relief: boolean) => THREE.Mesh;
+  /** What lies over the cubes, as {@link VoxelScene.pictures} says. */
+  panels: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>[];
+}
+
 export class VoxelStage implements ViewportHandle {
   readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly three = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(35, 1, 0.02, 200);
+  private readonly camera = new THREE.PerspectiveCamera(FOV, 1, 0.02, 200);
   private readonly sun = new THREE.DirectionalLight(0xfff4e6, 1);
   private readonly sky = new THREE.HemisphereLight(0xeef1f5, 0x8a8178, 1);
   private readonly lamps: THREE.PointLight[] = [];
@@ -75,11 +90,11 @@ export class VoxelStage implements ViewportHandle {
   private readonly textures: TextureSource;
   private readonly pictures = new Map<string, Promise<THREE.Texture | null>>();
   private readonly images = new Map<string, Promise<THREE.Texture | null>>();
-  /** What lies over the cubes, as {@link VoxelScene.pictures} says. */
-  private readonly panels: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>[] = [];
   private readonly materials = new Map<string, THREE.MeshStandardMaterial>();
-  /** Each built when it is first drawn. */
-  private content: { carved: THREE.Mesh | null; whole: THREE.Mesh | null; build: (relief: boolean) => THREE.Mesh } | null = null;
+  /** The scene and the things in it. */
+  private parts: Part[] = [];
+  private carving: ReturnType<typeof setTimeout> | undefined;
+  private carried: THREE.PointLight | null = null;
   private readonly ground = new THREE.Group();
   private readonly outlines = new THREE.Group();
   private groundOn = true;
@@ -157,17 +172,50 @@ export class VoxelStage implements ViewportHandle {
   /** Shows a scene; resolves once its textures are in. */
   async setScene(scene: VoxelScene, set: SurfaceSetSpec | null): Promise<void> {
     const turn = (this.turn += 1);
-    const names = [...new Set(scene.surfaces.map((name) => set?.surfaces[name]?.texture).filter((id): id is string => Boolean(id)))];
+    const all = [{ scene, set }, ...(scene.things ?? []).map((thing) => ({ scene: thing.scene, set: thing.set === undefined ? set : thing.set }))];
+    const names = [...new Set(all.flatMap((one) => one.scene.surfaces.map((name) => one.set?.surfaces[name]?.texture)).filter((id): id is string => Boolean(id)))];
     const loaded = new Map(await Promise.all(names.map(async (id) => [id, await this.picture(id)] as const)));
-    const images = await Promise.all((scene.pictures ?? []).map(({ image }) => (image ? this.image(image) : null)));
+    const images = await Promise.all(all.map((one) => Promise.all((one.scene.pictures ?? []).map(({ image }) => (image ? this.image(image) : null)))));
     if (this.disposed || turn !== this.turn) return;
     this.clearContent();
     this.scene = scene;
+    this.parts = all.map((one, at) => {
+      const part = this.partOf(one.scene, one.set, loaded, images[at]);
+      const thing = scene.things?.[at - 1];
+      if (thing) {
+        part.group.position.set(...this.inMetres(thing.at));
+        part.group.rotation.y = -THREE.MathUtils.degToRad(thing.turnDeg ?? 0);
+      }
+      this.three.add(part.group);
+      return part;
+    });
+    this.layGround();
+    for (let at = 0; at < Math.min(MAX_LAMPS, scene.lamps.length); at += 1) {
+      const light = new THREE.PointLight();
+      light.visible = this.lampsOn;
+      this.lamps.push(light);
+      this.three.add(light);
+    }
+    this.placeLamps();
+    this.placeSun();
+    this.invalidate();
+  }
+
+  private inMetres(cube: Size3): Size3 {
+    return cube.map((edge, axis) => (edge - this.scene!.focus[axis]) * this.scene!.cubeMetres) as Size3;
+  }
+
+  private partOf(scene: VoxelScene, set: SurfaceSetSpec | null, pictures: Map<string, THREE.Texture | null>, images: (THREE.Texture | null)[]): Part {
     const order = Object.keys(set?.surfaces ?? {});
-    const materials = scene.surfaces.map((name) => this.material(name, set, order.indexOf(name), loaded, scene.cubeMetres));
-    const origin = scene.focus.map((edge) => edge * 2) as [number, number, number];
+    const materials = scene.surfaces.map((name) => this.material(name, set, order.indexOf(name), pictures, scene.cubeMetres));
+    const origin = scene.focus.map((edge) => edge * 2) as Size3;
+    const group = new THREE.Group();
     const build = (relief: boolean) => {
-      const faces = meshFaces(sceneHalves(scene, set, relief), scene.cubeMetres / 2, 0.5, origin, scene.free);
+      const faces = !scene.large
+        ? meshFaces(sceneHalves(scene, set, relief), scene.cubeMetres / 2, 0.5, origin, scene.free)
+        : relief
+          ? meshRooms(sceneHalves(scene, set, true), scene.cubeMetres / 2, 0.5, origin)
+          : meshRooms(scene.grid, scene.cubeMetres, 1, scene.focus);
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(faces.positions, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(faces.normals, 3));
@@ -175,33 +223,70 @@ export class VoxelStage implements ViewportHandle {
       geometry.setAttribute('tile', new THREE.BufferAttribute(faces.tiles, 2));
       geometry.setAttribute('corner', new THREE.BufferAttribute(faces.light, 1));
       geometry.setIndex(new THREE.BufferAttribute(faces.indices, 1));
-      for (const group of faces.groups) geometry.addGroup(group.start, group.count, group.slot - 1);
+      for (const part of faces.groups) geometry.addGroup(part.start, part.count, part.slot - 1);
       const mesh = new THREE.Mesh(geometry, materials);
       mesh.castShadow = mesh.receiveShadow = true;
-      this.three.add(mesh);
+      group.add(mesh);
       return mesh;
     };
-    this.content = { carved: null, whole: null, build };
-    scene.pictures?.forEach((picture, at) => {
+    const panels = (scene.pictures ?? []).map((picture, at) => {
       const panel = new THREE.Mesh(
         pictureGeometry(picture, scene),
         // Over the cubes, whichever of the two is a hair nearer.
         new THREE.MeshStandardMaterial({ map: images[at], color: images[at] ? '#ffffff' : NO_IMAGE, roughness: 0.75, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }),
       );
       panel.receiveShadow = true;
-      this.panels.push(panel);
-      this.three.add(panel);
+      group.add(panel);
+      return panel;
     });
-    this.layGround();
-    for (const lamp of scene.lamps.slice(0, MAX_LAMPS)) {
-      const light = new THREE.PointLight(lamp.color, lamp.intensity * 3, lamp.range, 1.4);
-      light.position.set(...(lamp.at.map((edge, axis) => (edge - scene.focus[axis]) * scene.cubeMetres) as [number, number, number]));
-      light.visible = this.lampsOn;
-      this.lamps.push(light);
-      this.three.add(light);
+    return { group, scene, carved: null, whole: null, build, panels };
+  }
+
+  /** The lamps nearest to where one is, as only so many can shine. */
+  private placeLamps(): void {
+    const { scene } = this;
+    if (!scene) return;
+    const at = this.carried?.position ?? new THREE.Vector3();
+    const near = scene.lamps.map((lamp) => ({ lamp, place: new THREE.Vector3(...this.inMetres(lamp.at)) })).sort((a, b) => a.place.distanceToSquared(at) - b.place.distanceToSquared(at));
+    this.lamps.forEach((light, index) => {
+      const { lamp, place } = near[index];
+      light.color.set(lamp.color);
+      light.intensity = lamp.intensity * 3;
+      light.distance = lamp.range;
+      light.decay = 1.4;
+      light.position.copy(place);
+    });
+  }
+
+  private setFov(degrees: number): void {
+    this.camera.fov = degrees;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** Stands in the scene, in cubes from its corner, and looks along a compass direction with a light at hand; null leaves it. */
+  setEye(eye: { at: Size3; headingDeg: number } | null): void {
+    if (!eye || !this.scene) {
+      if (this.carried) {
+        this.three.remove(this.carried);
+        this.carried.dispose();
+        this.carried = null;
+        this.setFov(FOV);
+        this.placeLamps();
+        this.invalidate();
+      }
+      return;
     }
-    this.placeSun();
-    this.invalidate();
+    if (!this.carried) {
+      this.carried = new THREE.PointLight(CARRIED.color, CARRIED.intensity, CARRIED.range, 1.4);
+      this.three.add(this.carried);
+      this.setFov(EYE_FOV);
+    }
+    const heading = THREE.MathUtils.degToRad(eye.headingDeg);
+    const [ahead, place] = [new THREE.Vector3(Math.sin(heading), 0, -Math.cos(heading)), new THREE.Vector3(...this.inMetres(eye.at))];
+    this.carried.position.copy(place).addScaledVector(ahead, -0.15).add(new THREE.Vector3(0, 0.2, 0));
+    this.placeLamps();
+    // It turns about a point right before the eye.
+    this.setCamera({ azimuthDeg: -eye.headingDeg, pitchDeg: 0, distance: this.controls?.minDistance ?? 0.3, target: place.addScaledVector(ahead, this.controls?.minDistance ?? 0.3).toArray() });
   }
 
   setLight(light: Partial<RakingLight>): void {
@@ -261,6 +346,11 @@ export class VoxelStage implements ViewportHandle {
     return this.scene?.free === true;
   }
 
+  /** From where what it shows is looked at first. */
+  get firstView(): { azimuthDeg: number; pitchDeg: number } {
+    return this.scene?.view ?? (this.free ? FREE_VIEW : { azimuthDeg: 0, pitchDeg: 0 });
+  }
+
   /** Straight ahead, as near as the whole scene fits. */
   fit(margin = 1.08): void {
     const scene = this.scene;
@@ -268,7 +358,7 @@ export class VoxelStage implements ViewportHandle {
     // A canvas that is not laid out yet has no shape to fit to.
     this.fitWhenSized = this.sized ? null : margin;
     if (!this.sized) return;
-    if (scene.free) return this.fitFree(scene, margin);
+    if (scene.free || scene.view) return this.fitFree(scene, margin);
     const [width, height] = scene.grid.size.map((edge) => edge * scene.cubeMetres);
     const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const centre = scene.grid.size.map((edge, axis) => (edge / 2 - scene.focus[axis]) * scene.cubeMetres);
@@ -384,18 +474,32 @@ export class VoxelStage implements ViewportHandle {
   render(): void {
     if (this.disposed) return;
     const distance = this.camera.position.distanceTo(this.target);
-    const reach = this.scene ? reliefReach(this.scene.cubeMetres, GAME_SCREEN.height, GAME_SCREEN.fovDeg) : 0;
-    const shown = !this.model && (this.reliefMode === 'on' || (this.reliefMode === 'auto' && !this.scene?.uncut && distance <= reach));
-    if (this.content) {
-      if (shown) this.content.carved ??= this.content.build(true);
-      else if (!this.model) this.content.whole ??= this.content.build(false);
-      if (this.content.carved) this.content.carved.visible = shown;
-      if (this.content.whole) this.content.whole.visible = !shown && !this.model;
+    let shown = false;
+    for (const part of this.parts) {
+      const reach = reliefReach(part.scene.cubeMetres, GAME_SCREEN.height, GAME_SCREEN.fovDeg);
+      const carves = !this.model && (this.reliefMode === 'on' || (this.reliefMode === 'auto' && !part.scene.uncut && distance <= reach));
+      if (part === this.parts[0]) shown = carves;
+      const waits = carves && !part.carved && part.scene.large === true && this.controls !== null;
+      if (waits) this.carveSoon(part);
+      else if (carves) part.carved ??= part.build(true);
+      if (!this.model && (!carves || waits)) part.whole ??= part.build(false);
+      if (part.carved) part.carved.visible = carves;
+      if (part.whole) part.whole.visible = !this.model && (!carves || waits);
       // An exported model has none.
-      for (const panel of this.panels) panel.visible = !this.model;
+      for (const panel of part.panels) panel.visible = !this.model;
     }
     this.renderer.render(this.three, this.camera);
     this.onReliefShown?.(shown, distance);
+  }
+
+  /** Cuts the relief of a large part once what is there without it is on the screen. */
+  private carveSoon(part: Part): void {
+    this.carving ??= setTimeout(() => {
+      this.carving = undefined;
+      if (this.disposed || !this.parts.includes(part)) return this.invalidate();
+      part.carved = part.build(true);
+      this.invalidate();
+    }, 60);
   }
 
   captureFrame(mime = 'image/png'): Promise<Blob | null> {
@@ -410,6 +514,7 @@ export class VoxelStage implements ViewportHandle {
   dispose(): void {
     this.disposed = true;
     if (this.wantsFrame) cancelAnimationFrame(this.wantsFrame);
+    clearTimeout(this.carving);
     this.observer?.disconnect();
     this.controls?.dispose();
     this.clearContent();
@@ -559,18 +664,14 @@ export class VoxelStage implements ViewportHandle {
   }
 
   private clearContent(): void {
-    if (this.content) {
-      for (const mesh of [this.content.carved, this.content.whole]) {
-        if (!mesh) continue;
-        mesh.geometry.dispose();
-        this.three.remove(mesh);
+    for (const { group, carved, whole, panels } of this.parts.splice(0)) {
+      this.three.remove(group);
+      carved?.geometry.dispose();
+      whole?.geometry.dispose();
+      for (const panel of panels) {
+        panel.geometry.dispose();
+        panel.material.dispose();
       }
-      this.content = null;
-    }
-    for (const panel of this.panels.splice(0)) {
-      this.three.remove(panel);
-      panel.geometry.dispose();
-      panel.material.dispose();
     }
     for (const lamp of this.lamps.splice(0)) {
       this.three.remove(lamp);

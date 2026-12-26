@@ -766,3 +766,73 @@ button.as-vk-chip {
   width: 100%;
   height: 100%;
 }
+
+.as-vk-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.as-vk-slots {
+  display: grid;
+  grid-template-columns: max-content minmax(120px, 1fr) max-content;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.as-vk-slots .as-vk-select {
+  width: 100%;
+  max-width: none;
+}
+
+.as-vk-slots label {
+  color: var(--vk-quiet);
+}
+
+.as-vk-tags {
+  width: 24ch;
+}
+
+.as-vk-room {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.as-vk-room > .as-vk-stages {
+  flex: 1;
+}
+
+.as-vk-room-map {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 6px;
+  background: rgb(20 23 28 / 82%);
+  border: 1px solid var(--vk-line);
+  border-radius: 6px;
+}
+
+.as-vk-map {
+  width: 165px;
+  height: 120px;
+  cursor: pointer;
+}
+
+.as-vk-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 40px);
+  gap: 4px;
+}
+
+.as-vk-steps .as-vk-btn:last-child {
+  grid-column: 2;
+}
+
+.as-vk-warn {
+  color: var(--vk-accent);
+}

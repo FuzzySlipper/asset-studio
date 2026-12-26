@@ -46,6 +46,22 @@ export interface VoxelScene {
   stands?: Stands;
   /** The game never cuts relief into it, as in a GLB. */
   uncut?: boolean;
+  /** Other scenes that stand in this one, each of its own cubes. */
+  things?: SceneThing[];
+  /** As large as rooms: drawn in whole cubes at once, and with relief as soon as that is cut. */
+  large?: boolean;
+  /** From where it is looked at first; straight ahead, or from the side for what stands free, where it is not said. */
+  view?: { azimuthDeg: number; pitchDeg: number };
+}
+
+export interface SceneThing {
+  scene: VoxelScene;
+  /** What its surfaces are of, if not of the set of the scene about it. */
+  set?: SurfaceSetSpec | null;
+  /** Where its focus is, in cubes of the scene it stands in from that one's corner. */
+  at: Size3;
+  /** Clockwise, seen from above. */
+  turnDeg?: number;
 }
 
 /** A model or a prop on the ground. Props of an area wear at their edges as its walls do. `file` is the model's, for its images. */
@@ -178,33 +194,55 @@ export function reliefWall(
   };
 }
 
-interface LayOn {
+/** Where the pieces of one face go, and what they are made of there. */
+export interface LayOn {
   grid: VoxelGrid;
   palette: Palette;
   surfaceOf: (role: string) => string;
   /** From the piece's right, up and out to the grid's cubes; `out` 0 is the first cube in the open. */
   place: (right: number, up: number, out: number) => Size3;
+  /** How many cubes may be cut out of the face at a column; as many as the piece likes where it is not said. */
+  backing?: (column: number) => number;
 }
 
-function layPiece(laid: Laid, on: LayOn, ways: Way[] = []): void {
+export function layPiece(laid: Laid, on: LayOn, ways: Way[] = []): void {
   const { piece } = laid;
-  for (let column = 0; column < laid.width; column += 1) {
-    const way = laid.stopsAtWays ? ways.find((one) => laid.left + column >= one.from && laid.left + column < one.to) : undefined;
-    for (let row = 0; row < laid.height; row += 1) {
-      if (way && laid.low + row < way.head) continue;
-      const across = laid.mirrored ? laid.width - 1 - column : column;
+  // Lays rows of one of the piece's columns. Past an end of it only what stands out far enough to reach there goes round the corner.
+  const layRows = (low: number, high: number, column: number, source: number, past: number) => {
+    const across = laid.mirrored ? laid.width - 1 - source : source;
+    const deepest = past > 0 ? 0 : -(on.backing?.(laid.left + column) ?? Infinity);
+    for (let row = low; row < high; row += 1) {
       for (const layer of piece.at(across, row, laid.width, laid.height)) {
+        if (past > 0 && layer.to < past) continue;
         const slot = layer.surface === undefined ? 0 : on.palette.slot(on.surfaceOf(layer.surface));
-        for (let out = layer.from; out < layer.to; out += 1) {
+        // What is coloured reaches one cube farther in than what is cut, so that a cut has a back.
+        for (let out = Math.max(layer.from, deepest - (slot && past <= 0 ? 1 : 0)); out < layer.to; out += 1) {
           const [x, y, z] = on.place(laid.left + column, laid.low + row, out);
           on.grid.set(x, y, z, slot);
         }
       }
     }
+  };
+  const wayAt = (column: number) => (laid.stopsAtWays ? ways.find((one) => laid.left + column >= one.from && laid.left + column < one.to) : undefined);
+  for (let column = laid.turnsLeft ? -piece.proud : 0; column < laid.width + (laid.turnsRight ? piece.proud : 0); column += 1) {
+    const inside = Math.max(0, Math.min(laid.width - 1, column));
+    const past = Math.abs(column - inside);
+    const way = wayAt(past ? inside : column);
+    if (!way || laid.low >= way.head) {
+      layRows(0, laid.height, column, inside, past);
+      continue;
+    }
+    // Over the way it goes on. Beside a door it ends; beside an open way it goes round the corner.
+    const split = Math.min(laid.height, way.head - laid.low);
+    layRows(split, laid.height, column, inside, past);
+    if (way.door !== false || past) continue;
+    const at = laid.left + column;
+    const [left, right] = [way.from > 0 ? at - way.from + 1 : Infinity, way.to < laid.left + laid.width ? way.to - at : Infinity];
+    if (Math.min(left, right) <= piece.proud) layRows(0, split, column, (left <= right ? way.from - 1 : way.to) - laid.left, Math.min(left, right));
   }
 }
 
-function lampsOf(laid: Laid, place: LayOn['place']): SceneLamp[] {
+export function lampsOf(laid: Laid, place: LayOn['place']): SceneLamp[] {
   const at = laid.piece.lightAt(laid.width, laid.height);
   const light = laid.piece.light;
   if (!at || !light) return [];

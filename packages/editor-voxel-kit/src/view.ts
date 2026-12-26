@@ -3,7 +3,7 @@ import { CameraSyncGroup } from '@asset-studio/viewer-core';
 import { button, check, h, segmented } from './dom.js';
 import type { SurfaceSetSpec } from './model.js';
 import type { VoxelScene } from './scenes.js';
-import { DEFAULT_LIGHT, FREE_VIEW, VoxelStage, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
+import { DEFAULT_LIGHT, VoxelStage, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
 
 export interface ViewState {
   light: RakingLight;
@@ -227,7 +227,7 @@ export class StageRow {
     const stage = this.boxes[index]?.stage;
     if (!stage) return;
     // From the front again: what fits from the side does not say how near that is.
-    stage.setCamera(stage.free ? FREE_VIEW : { azimuthDeg: 0, pitchDeg: 0 });
+    stage.setCamera(stage.firstView);
     stage.fit();
     this.sync.syncFrom(stage);
   }

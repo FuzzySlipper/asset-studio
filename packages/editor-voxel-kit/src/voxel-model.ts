@@ -145,6 +145,8 @@ export interface PlacedShape {
   /** Cubes across a cell. */
   resolution: number;
   cellMetres: number;
+  /** One of a `prop_set`, which has more to say of it than its boxes. */
+  ofSet?: boolean;
 }
 
 export const DEFAULT_CUBE = CELL_METRES / DEFAULT_RESOLUTION;

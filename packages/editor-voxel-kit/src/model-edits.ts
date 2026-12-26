@@ -110,11 +110,12 @@ export function putBoxes(document: KitDocument, shape: PlacedShape, boxes: reado
 
 /** Another prop beside one, under a name nothing there has yet. */
 export function addShape(document: KitDocument, beside: PlacedShape, name: string, boxes: readonly BoxSpec[]): KitFile[] {
+  if (beside.ofSet) return edited(document, beside.file, (text) => setJson(text, [...beside.path.slice(0, -2), name], { shapes: boxes }));
   return edited(document, beside.file, (text) => setJson(text, [...beside.path.slice(0, -1), name], boxes));
 }
 
 export function removeShape(document: KitDocument, shape: PlacedShape): KitFile[] {
-  return edited(document, shape.file, (text) => removeJson(text, shape.path));
+  return edited(document, shape.file, (text) => removeJson(text, shape.ofSet ? shape.path.slice(0, -1) : shape.path));
 }
 
 /** What the legend has at a mark; null where it is free. */

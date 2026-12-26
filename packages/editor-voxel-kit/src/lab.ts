@@ -3,9 +3,11 @@ import { button, download, fill, h, options, segmented } from './dom.js';
 import { readKitDocument, setOfKit, type KitDocument, type KitFile, type Placed, type SurfaceSetSpec, type TextureAsset, type VoxelKitSpec } from './model.js';
 import { ModelTab } from './model-tab.js';
 import { PieceTab } from './piece-tab.js';
+import { PropTab } from './prop-tab.js';
 import type { JsonPath } from './json-text.js';
 import { ReliefTab } from './relief-tab.js';
 import { texturesFromUrls, type TextureSource } from './stage.js';
+import { RoomTab } from './room-tab.js';
 import { StyleTab } from './style-tab.js';
 import { DEFAULT_VIEW, viewBar, type ViewState } from './view.js';
 
@@ -20,7 +22,7 @@ export interface KitReport {
   warnings: KitProblem[];
 }
 
-export type LabTabId = 'relief' | 'pieces' | 'styles' | 'models';
+export type LabTabId = 'relief' | 'pieces' | 'styles' | 'rooms' | 'models' | 'props';
 
 export interface VoxelKitLabOptions {
   /** The file to work on first, then any that hold the surface set or textures it uses. */
@@ -31,10 +33,12 @@ export interface VoxelKitLabOptions {
   image?: (path: string) => { url: string; nearest: boolean } | null;
   /** Keeps the files that changed. Without it the lab offers them for download. */
   save?: (changed: KitFile[]) => Promise<void>;
+  /** Writes a prop set of the saved files with its assets where the game reads them, and tells what it wrote. */
+  exportProps?: (set: string) => Promise<string>;
   /** Checks the files as the game would. */
   validate?: (files: KitFile[]) => Promise<KitReport>;
   onChange?: (files: KitFile[], dirty: boolean) => void;
-  /** What to open, such as `relief/plate`, `pieces/tank`, `styles/atrium` or `models/drum`; a prop is `models/<definition>/<name>`. */
+  /** What to open, such as `relief/plate`, `pieces/tank`, `styles/atrium`, `rooms/theme/lab`, `rooms/tileset/crypt`, `models/drum` or `props/furniture/crate`; a prop is `models/<definition>/<name>`. */
   route?: string;
   onRoute?: (route: string) => void;
   toast?: (message: string) => void;
@@ -64,6 +68,9 @@ export interface LabContext {
   open: (tab: LabTabId, id: string) => void;
   /** Tells why an edit was not taken. */
   refuse: (message: string) => void;
+  tell: (message: string) => void;
+  /** Writes a prop set with its assets for the game, after saving; not there where the host cannot. Tells what it wrote. */
+  readonly exportProps: ((set: string) => Promise<string>) | null;
 }
 
 export interface LabTab {
@@ -89,13 +96,15 @@ const TABS: { id: LabTabId; label: string }[] = [
   { id: 'relief', label: 'Relief' },
   { id: 'pieces', label: 'Pieces' },
   { id: 'styles', label: 'Styles' },
+  { id: 'rooms', label: 'Themes & tiles' },
   { id: 'models', label: 'Models' },
+  { id: 'props', label: 'Prop sets' },
 ];
 
 export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions): VoxelKitLabHandle {
   let document_ = readKitDocument(lab.files);
   const models = document_.models.length + document_.shapes.length;
-  if (!document_.sets.length && !models) throw new Error('these files have no surface_set and no models');
+  if (!document_.sets.length && !models && !document_.propSets.length) throw new Error('these files have no surface_set and no models');
   let saved = lab.saved ?? lab.files;
   let kit = document_.kits[0]?.spec.id ?? null;
   let set = document_.sets[0]?.spec.id ?? '';
@@ -143,9 +152,17 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
       refusals += 1;
       toast(message);
     },
+    tell: (message) => toast(message),
+    exportProps: lab.exportProps
+      ? async (id) => {
+          await save();
+          if (dirty().length) throw new Error('the file could not be saved first');
+          return lab.exportProps!(id);
+        }
+      : null,
   };
 
-  const tabs: Record<LabTabId, LabTab> = { relief: new ReliefTab(context), pieces: new PieceTab(context), styles: new StyleTab(context), models: new ModelTab(context) };
+  const tabs: Record<LabTabId, LabTab> = { relief: new ReliefTab(context), pieces: new PieceTab(context), styles: new StyleTab(context), rooms: new RoomTab(context), models: new ModelTab(context), props: new PropTab(context) };
 
   const status = h('span', { class: 'as-vk-status', role: 'status' });
   const undoButton = button('Undo', 'Undo (Ctrl+Z)', () => undo(done, undone));
@@ -334,7 +351,8 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   // A file of models opens on them, also a new one that has none yet.
   const first = document_.files[0];
   const kitless = !document_.kits.length && !document_.sets.some((one) => one.file === 0);
-  open(lab.route || (kitless && (models || first.text.trim().length < 5) ? 'models' : Object.keys(context.set?.spec.reliefs ?? {}).length || !kit ? 'relief' : 'pieces'));
+  const only = document_.propSets.length && !models ? 'props' : document_.tilesets.length ? 'rooms' : 'models';
+  open(lab.route || (kitless && (models || document_.propSets.length || document_.tilesets.length || first.text.trim().length < 5) ? (models ? 'models' : only) : Object.keys(context.set?.spec.reliefs ?? {}).length || !kit ? 'relief' : 'pieces'));
   checkSoon(0);
   return {
     files: () => {
@@ -372,6 +390,12 @@ function placeOf(document: KitDocument, { file, path }: KitProblem): [LabTabId, 
   if (model) return ['models', model.spec.id];
   const shape = document.shapes.find((one) => inFile(one.file) && under(one.path));
   if (shape) return ['models', shape.key];
+  const tileset = document.tilesets.find((one) => inFile(one.file) && under(one.path));
+  if (tileset) return ['rooms', `tileset/${tileset.spec.id}`];
+  const props = document.propSets.find((one) => inFile(one.file) && under(one.path));
+  if (props) return ['props', [props.spec.id, /\.props\.([^.[]+)/.exec(path)?.[1]].filter(Boolean).join('/')];
+  const theme = /\.themes\.([^.[]+)/.exec(path);
+  if (theme) return ['rooms', `theme/${theme[1]}`];
   const where = /\.(reliefs|pieces|styles)\.([^.[]+)/.exec(path);
   return where && [({ reliefs: 'relief', pieces: 'pieces', styles: 'styles' } as const)[where[1] as 'reliefs' | 'pieces' | 'styles'], where[2]];
 }
