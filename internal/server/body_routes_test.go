@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,31 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/bodylibrary"
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 )
+
+func TestOptionalFaceStudy(t *testing.T) {
+	s := &Server{repoRoot: t.TempDir()}
+	get := func(method string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.handleFaceStudy(rec, httptest.NewRequest(method, "/face-study.html", nil))
+		return rec
+	}
+	if rec := get("HEAD"); rec.Code != 404 {
+		t.Fatalf("missing face study returned %d", rec.Code)
+	}
+	dir := bodylibrary.PackDir(s.repoRoot)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "face-study.html"), []byte("study"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get("HEAD"); rec.Code != 200 || rec.Body.Len() > 0 {
+		t.Fatal("expected the installed study to be discoverable without downloading it")
+	}
+	if rec := get("GET"); rec.Code != 200 || rec.Body.String() != "study" {
+		t.Fatal("expected installed face study")
+	}
+}
 
 func TestProjectBodyApprovals(t *testing.T) {
 	a, err := config.LoadProject(t.TempDir())

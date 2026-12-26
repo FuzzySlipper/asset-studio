@@ -10,6 +10,13 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/bodylibrary"
 )
 
+// The study is an optional, self-contained authoring asset shared between
+// projects. A HEAD request lets the editor hide the link until installed.
+func (s *Server) handleFaceStudy(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, filepath.Join(bodylibrary.PackDir(s.repoRoot), "face-study.html"))
+}
+
 // Project consumers get only approved bodies. The editor explicitly requests
 // the full catalog when curating the selection or authoring a new body.
 func (s *Server) handleBodies(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Face study · Asset Studio</title>
+    <style>
+      /* style */
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><span aria-hidden="true">◒</span> Asset Studio <i>/</i> Face study</div>
+      <div class="source" id="source">MetaHuman · NeDO</div>
+      <button id="load">Load recipe</button>
+      <input id="file" type="file" accept=".json" hidden />
+      <button id="save">Save recipe</button>
+      <button id="export" class="primary">Export head GLB</button>
+    </header>
+    <main>
+      <article>
+        <div class="tools">
+          <nav id="mode" aria-label="Layout">
+            <button value="single">Single</button>
+            <button value="compare">Compare</button>
+            <button value="all" id="all">All faces</button>
+          </nav>
+          <nav id="angle" aria-label="View">
+            <button value="0">Front</button><button value="35">¾</button><button value="90">Side</button>
+          </nav>
+          <select id="reference" aria-label="Left reference">
+            <option value="base">Original left</option>
+            <option value="structure">Structure only left</option>
+            <option value="unsettled">Gravity off left</option>
+          </select>
+          <button id="change" aria-pressed="false">Show change</button>
+          <button id="original" aria-pressed="false" hidden>Originals</button>
+        </div>
+        <div id="stage">
+          <canvas aria-label="Face comparison"></canvas>
+          <div id="scroll"><div id="cells"></div></div>
+          <div id="message" role="status">Loading faces…</div>
+        </div>
+        <footer>
+          <div id="guide">Drag to orbit · Scroll to zoom · Double-click to reset</div>
+          <div id="legend" hidden>0 <i></i> 8+ mm</div>
+          <button id="reset-view">Reset view</button>
+        </footer>
+      </article>
+      <aside>
+        <div class="row">
+          <h2>Presets</h2>
+          <button id="swap">Swap</button>
+        </div>
+        <label class="select"
+          ><b>A</b
+          ><select id="first" aria-label="First preset"></select
+        ></label>
+        <label class="select" id="b"
+          ><b>B</b
+          ><select id="second" aria-label="Second preset"></select
+        ></label>
+        <p id="note">One recipe applies to both faces.</p>
+        <div class="row group">
+          <h2>Shared edit</h2>
+          <button id="clear">Clear edits</button>
+        </div>
+        <div id="looks"></div>
+        <div class="row group">
+          <h2>Structure</h2>
+          <button id="reset-bones">Reset</button>
+        </div>
+        <div id="bones"></div>
+        <div class="row group">
+          <h2>Soft tissue · NeDO</h2>
+          <button id="reset-pads">Reset</button>
+        </div>
+        <div id="pads"></div>
+        <label class="settle"><input id="gravity" type="checkbox" checked /> Settle added tissue under gravity</label>
+        <div id="drape"></div>
+        <details>
+          <summary>How to compare</summary>
+          <p>
+            Each row shows the same identity. Compare the edit against the original, the structural edit alone, or the
+            same tissue without gravity. Select a face in the gallery to see it alone. A is the export target.
+          </p>
+          <p>
+            Structure values are landmark targets in millimetres. Width is the outward movement per side. The model
+            adjusts nearby skin and joint positions together.
+          </p>
+          <p>
+            Volumes are per side. Positive values use precomputed NeDO pressure and gravity. Negative values scale the
+            pressure response inward to approximate thinning. Drape blends in the gravity response.
+          </p>
+          <p>
+            The change map measures distance from the left reference or, in the gallery, from each original. Preview
+            shading stays in the viewer. The static GLB contains a head, eyes and teeth with UVs. It has no animation
+            rig.
+          </p>
+        </details>
+      </aside>
+    </main>
+    <!-- data -->
+    <script type="application/json" id="catalog">
+      /* catalog */
+    </script>
+    <script>
+      /* script */
+    </script>
+  </body>
+</html>

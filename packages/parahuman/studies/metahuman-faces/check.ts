@@ -1,0 +1,143 @@
+import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Mesh, Vector3 } from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import '../../test/node-file-reader';
+import { blank, bones, keys, pads, targets, skin, evaluate, looks, tissueMl, type Recipe } from './model';
+import { decode, topology, type Catalog } from './pack';
+import { exportFace } from './render';
+
+export async function check(out: string) {
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  const catalog: Catalog = JSON.parse(html.match(/id="catalog">([^<]+)/)![1]);
+  const assets = new Map(
+    [...html.matchAll(/id="face-([^"]+)">([^<]+)/g)].map((m) => [m[1], Buffer.from(m[2], 'base64')]),
+  );
+  const read = (key: string) => {
+    const bytes = assets.get(key)!;
+    assert.ok(bytes.equals(readFileSync(join(out, 'inputs', key + '.gz'))), key + ' embedded data mismatch');
+    return bytes;
+  };
+  const meshes = topology(read('topology')),
+    model = skin(meshes[0]);
+  assert.equal(new Set(catalog.names).size, 29);
+  assert.deepEqual(
+    meshes.map((m) => m.count),
+    [24049, 4246, 770, 770],
+  );
+  const cases: Record<string, Recipe> = { blank, ...looks };
+  for (const key of keys(bones)) for (const amount of [-6, 6]) cases[key + amount] = { ...blank, [key]: amount };
+  for (const key of keys(pads)) {
+    cases[key + '-full'] = { ...blank, [key]: targets[key], drape: 0 };
+    cases[key + '-settled'] = { ...blank, [key]: targets[key], drape: 1 };
+    cases[key + '-thin'] = { ...blank, [key]: -Math.round(targets[key] / 2) };
+  }
+  for (const sign of [1, -1]) {
+    const extreme = { ...blank };
+    for (const k of keys(bones)) extreme[k] = 6 * sign;
+    for (const k of keys(pads)) extreme[k] = sign === 1 ? targets[k] : -Math.round(targets[k] / 2);
+    cases['extreme' + sign] = extreme;
+  }
+  cases.redistributed = { ...blank, malar: -4, buccal: -2, jowl: 6 };
+  const { tri, offset, end } = model;
+  const a = new Vector3(),
+    b = new Vector3(),
+    c = new Vector3(),
+    normal = new Vector3();
+  function face(points: Float32Array, i: number) {
+    a.fromArray(points, 3 * tri[i]);
+    return normal.crossVectors(
+      b.fromArray(points, 3 * tri[i + 1]).sub(a),
+      c.fromArray(points, 3 * tri[i + 2]).sub(a),
+    );
+  }
+  const loader = new GLTFLoader();
+  const prior: Float32Array[] = [];
+  let drift = 0;
+  for (const name of catalog.names) {
+    const frame = decode(catalog, meshes, name, read(name), read(name + '.light'));
+    assert.equal(frame.light.length, meshes[0].count);
+    const x = frame.base.subarray(offset, end);
+    for (const old of prior)
+      assert.ok(
+        x.some((v, i) => Math.abs(v - old[i]) > 1),
+        name + ' duplicate identity',
+      );
+    prior.push(x);
+    const rest = new Float64Array(tri.length);
+    for (let i = 0; i < tri.length; i += 3) face(x, i).toArray(rest, i);
+    const samples = new Map<string, Float32Array>();
+    for (const [label, r] of Object.entries(cases)) {
+      const { points, edited, structure } = evaluate(model, frame, r);
+      const id = name + ' ' + label;
+      if (label === 'blank') assert.deepEqual(points, frame.base);
+      else
+        assert.ok(
+          edited.some((v, i) => Math.abs(v - x[i]) > 0.8),
+          id + ' ineffective',
+        );
+      assert.ok(points.every(Number.isFinite), id);
+      assert.deepEqual(points.subarray(end), frame.base.subarray(end), id + ' changed teeth or eyeballs');
+      for (const vertex of catalog.fixed)
+        for (let i = 3 * vertex; i < vertex * 3 + 3; i++)
+          assert.equal(edited[i], x[i], id + ' moved locked vertex ' + vertex);
+      for (let i = 0; i < tri.length; i += 3) {
+        const n = face(edited, i);
+        if (n.x * rest[i] + n.y * rest[i + 1] + n.z * rest[i + 2] <= 0) assert.fail(id + ' folded triangle ' + i / 3);
+      }
+      const target = r.malar + r.buccal + r.jowl;
+      const error = Math.abs(tissueMl(model, structure, edited) / 2 - target);
+      drift = Math.max(drift, error);
+      assert.ok(error < 0.05, id + ' tissue error ' + error + ' mL per side');
+      samples.set(label, edited);
+    }
+    for (const pad of keys(pads)) {
+      const up = samples.get(pad + '-full')!,
+        down = samples.get(pad + '-settled')!;
+      let travel = 0;
+      for (let i = 1; i < up.length; i += 3) travel = Math.max(travel, up[i] - down[i]);
+      assert.ok(travel > 0.2, name + ' ' + pad + ' gravity travel ' + travel);
+    }
+    for (const [control, marker, axis, sign] of [
+      ['cheekWidth', 'cheekbone_L', 0, 1],
+      ['cheekDepth', 'cheekbone_L', 2, 1],
+      ['cheekHeight', 'cheekbone_L', 1, 1],
+      ['jawWidth', 'jaw_L', 0, 1],
+      ['chinLength', 'chin', 1, -1],
+      ['chinDepth', 'chin', 2, 1],
+    ] as const) {
+      const i = catalog.markers[marker] * 3 + axis - offset;
+      assert.ok(
+        sign * (samples.get(control + '6')![i] - samples.get(control + '-6')![i]) > 8,
+        name + ' ' + control + ' range',
+      );
+    }
+    // Round-trip the actual export through a second reader, including all
+    // UV splits and millimetre-to-metre conversion.
+    const { points } = evaluate(model, frame, looks.Sculpted);
+    const glb = await exportFace(meshes, points, name, looks.Sculpted);
+    const { scene } = await loader.parseAsync(glb, '');
+    for (const m of meshes) {
+      const node = scene.getObjectByName(m.name) as Mesh;
+      const geo = node.geometry;
+      assert.equal(geo.index!.count, m.triangles.length);
+      assert.equal(geo.getAttribute('uv').count, m.map.length);
+      const p = geo.getAttribute('position').array;
+      for (let i = 0; i < p.length; i++) {
+        const expected = points[3 * (m.offset + m.map[Math.floor(i / 3)]) + (i % 3)];
+        if (Math.abs(p[i] * 1000 - expected) > 0.0001) assert.fail(name + ' export mismatch at ' + m.name + ' ' + i);
+      }
+      geo.dispose();
+    }
+    console.log(name, 'passed');
+  }
+  console.log(
+    catalog.names.length * Object.keys(cases).length,
+    'shapes,',
+    catalog.names.length,
+    'GLBs, max drift',
+    drift.toFixed(4),
+    'mL per side',
+  );
+}

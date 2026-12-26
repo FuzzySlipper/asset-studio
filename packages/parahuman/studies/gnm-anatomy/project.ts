@@ -270,6 +270,13 @@ export async function projectLibrary() {
 
   document.title = 'Body Library';
   get('title').textContent = 'Body Library';
+  // The face study is a separate optional pack. Open in its own tab so
+  // comparison never resets an unsaved body or changes project approvals.
+  const study = get<HTMLAnchorElement>('face-study');
+  study.href = '/face-study.html';
+  void fetch(study.href, { method: 'HEAD' })
+    .then((res) => { study.hidden = !res.ok; })
+    .catch(() => { study.hidden = true; });
   get('basis').parentElement!.textContent = project || 'Current game';
   get('save').classList.remove('save');
   get('manage').hidden = false;

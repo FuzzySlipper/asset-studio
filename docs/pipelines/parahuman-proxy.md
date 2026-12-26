@@ -16,6 +16,8 @@ The [offline anatomy study](../../packages/parahuman/studies/gnm-anatomy/README.
 
 Run `pnpm --filter @asset-studio/parahuman extract-metahuman` to refresh the Studio body packs from the local install. See [MetaHuman extraction](../parahuman/body-kernels.md#metahuman-base-extraction-local-ue-install) for the single-archetype and source directory flags.
 
+For the [face study](../../packages/parahuman/studies/metahuman-faces/README.md), run `node packages/parahuman/studies/metahuman-faces/build.mjs --install` and `node packages/parahuman/studies/metahuman-faces/check.mjs`. The optional Body Library link opens the installed standalone study. Use `--viewer-only --install` to refresh the UI from already baked face data.
+
 ## Rebuilding Parahuman Packs After MPFB2 Target/Slider Changes
 
 Whenever MakeHuman/MPFB2 targets or sliders are added or modified in `packages/parahuman`, rebuild the binary `.aspack` files and re-embed them into `bin/studio`:
@@ -118,6 +120,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-26: Face study adds 29 local UE 5.8.4 identities, six structural controls and per-preset NeDO upper cheek, lower cheek and jawline pads. All 1,397 stored model values per face matched the editor API within 1e-6. The 29-face NeDO bake took 422 s on the RX 9070 XT. Checked 870 shapes and 29 head GLBs with peak paired volume error below 0.008 mL per side. The optional face-study.html lives outside runtime packs.
 - 2026-12-25: Body Library now allows tangential slide at the rib wall using the existing six-layer NeDO fields. On f_med_nrw at 3.32 L, Natural, 75% drape and zero projection, support and lift, the share of added volume below 70% of the hip-to-shoulder rise changed from 51% to 73%. The checks cover 2,232 shapes and 216 GLBs. Re-export custom bust edits for the new contours. No new preparation is needed with six-layer packs.
 - 2026-12-25: Extended Bust volume to a four-litre paired target at reference height and added independent projection and drape. Rebuild legacy fields with build.mjs --reuse before installing them. The six-layer NeDO grids use 20,592 tetrahedra per pad. On f_med_nrw at maximum volume and 35% projection, raising drape from zero to full lowered the frontmost point by 38 mm with identical support and lift. Verified the saved Titan GLB was unchanged.
 - 2026-12-25: Replaced the bust projection with precomputed NeDO pressure, free, supported and lifted responses. Rebuild older study packs with --reuse before bodies prepare --from. The Bust panel and CLI expose bustPattern, bustSupport and bustGravity separately from the abdomen. On the medium regular female reference at normalized two-litre growth, peak drop was 35 mm free and 6 mm supported. Titan now distributes growth through the shoulder, elbow and wrist. All 1,656 test shapes and 216 skin reloads passed. The old 162-body selection is unchanged.

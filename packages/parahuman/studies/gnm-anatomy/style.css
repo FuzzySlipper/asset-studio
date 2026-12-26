@@ -86,7 +86,7 @@ article {
   padding: 12px 18px;
   flex-wrap: wrap;
 }
-button {
+button, #face-study {
   cursor: pointer;
   padding: 6px 10px;
   font:
@@ -97,7 +97,11 @@ button {
   border: 1px solid var(--edge);
   border-radius: 6px;
 }
-button:hover {
+#face-study {
+  text-decoration: none;
+  white-space: nowrap;
+}
+button:hover, #face-study:hover {
   background: #36393f;
   color: white;
 }
