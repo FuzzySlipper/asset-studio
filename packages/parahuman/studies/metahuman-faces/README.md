@@ -23,6 +23,15 @@ Open the standalone `index.html` in a WebGL2 browser for offline use. It include
 4. **All 29** applies the current edit and body A to every preset. Toggle **Originals** to compare the same grid without edits, or select a head for a closer look. In Single and Compare, drag to orbit and scroll to zoom.
 5. **Load recipe** still accepts version 1 and 2 face files. They open as **Head only** with the new controls neutral. **Head GLB** saves a plain static head for inspection.
 
+### Compare movement
+
+Open **Facial motion** or go directly to `/face-study.html?motion=play`. The ten-second loop blinks, looks left, right, up and down, smiles, blinks again during the smile, then scowls. Use **Pause** or drag the timeline to inspect an instant. The direct link starts in **Face** with **At rest left** selected. Use `?motion=blink`, `?motion=smile` or `?motion=scowl` for a held pose.
+
+1. Start with **Original left**, pick **Open**, then **Play**. Both columns perform the same motion. Compare changes to the lid opening with **Eyes** or inspect the moving right globe under **Section**. Try **Deep set** during the same loop.
+2. **Hold left at rest** shows the same edited shape at rest on the left and in motion on the right. **Show change** now measures the motion alone. Press **Smile** or **Scowl**, then use the sliders to vary intensity, aim the eyes and add a partial blink. Gaze directions are relative to the front view. **Reset** in the motion row clears motion without changing the sculpt.
+3. Choose **All 29** to inspect a held pose across identities. The gallery pauses playback so every tile shows the same instant. Scrub to about 5.7 seconds to see the smiling blink. Select a face to resume in **Single**.
+4. **Animated character GLB** uses A's selected body, edited head and material. It always bakes the full **Face study** loop and four separate **Blink**, **Gaze**, **Smile** and **Scowl** clips, regardless of the current preview time. Play one clip at a time. Players need glTF morph weights and node animation. The file includes relative position and normal targets and eye transforms under the head bone. Standard exports and saved recipes stay neutral.
+
 ### Inspect socket and lid fit
 
 Start on Ada and Bruce with **Original left**, choose **Clear edits**, then select **Eyes** above the heads. Increase **Socket depth** to +5 mm. The study seats the pivot and globe 4.1 mm farther back, adds a small contribution to the brow and narrows the visible opening. Switch to **Section** to see the right lid contours in amber and the actual globe surface in teal on a 5 mm grid. The plane follows the pivot sideways, with the original depth and height as reference. The cross marks the pivot. The readout measures horizontal pivot spacing and vertical opening at the right pupil.
@@ -37,7 +46,7 @@ Try **Deep set** and **Open**. Spacing and height move the orbital region. Socke
 
 The signed millimetre controls are authoring targets. Width and spacing are per side. Tilt and flare use degrees. Size and lip fullness use percent. Each group has a separate reset. Double-click a slider to reset just that setting.
 
-Both exports use metres. The character keeps the body's 342 joints and four export influences per vertex. The eyes and teeth follow the head rigidly. Neither export includes facial expression drivers, blinks, independent gaze, hair or clothing.
+All exports use metres. The character keeps the body's 342 joints and four export influences per vertex. The teeth and eyes follow the head. The animated export additionally turns the eyes. No export includes the DNA evaluator, hair or clothing.
 
 ## Prepare from the local engine installation
 
@@ -53,7 +62,7 @@ The builder finds the installed engine as the body extractor does. Set `UE_ROOT`
 
 The default output is `workspace/metahuman-faces`. Both scripts accept a different output directory as the first positional argument. Use `--reuse` to resume a bake with the same model and solver settings. Use `--viewer-only` to repack the portable page after UI changes. Run a full bake after changing the model, the input presets or the physical fields. `--install` also updates the Studio host's optional `packages/parahuman-data/.bodies/face-study.html` served at `/face-study.html`. This directory is excluded from game data exports and source control.
 
-For an earlier face bake, use `node packages/parahuman/studies/metahuman-faces/build.mjs --reuse --install` once. This reuses the existing fields while adding the jaw and neck responses, body registration and skin maps. Add `--hosted-only` to skip the larger portable file when updating just the server. The checker reads the portable file.
+For an earlier face bake, use `node packages/parahuman/studies/metahuman-faces/build.mjs --reuse --install` once. This reuses the existing fields while adding any missing jaw and neck responses, body registration, skin maps and `inputs/motion.gz`. Rerun with `--reuse` after changing the DNA control mix in `sources.mjs`. Add `--hosted-only` to skip the larger portable file when updating just the server. The checker reads the portable file.
 
 ## How it works
 
@@ -65,4 +74,6 @@ For an earlier face bake, use `node packages/parahuman/studies/metahuman-faces/b
 - A third continuous sheet spans both sides of the jaw and throat. Its chart follows the turn under the chin. The firm masseter is attached at the sides of the jaw. Under-chin and upper-neck pressure share the transition and settle under gravity.
 - The body fit aligns the reference head to each frame. Epic's blend mask transfers the selected physique along the neck before tissue edits. All 92 boundary vertices remain body-owned. Exports write one welded surface with UV splits and normals shared across those splits.
 - A two-tile atlas pairs the preset's 1K color and normal maps with shared body detail from the installed V1 base color and Chr0011 normal. Body color is matched to each neck, with a transition on both sides of the UV seam. This approximates the final skin material. The viewer shades the irises and uses the preset's cavity lighting.
-- The checker tests 107 settings per identity, all 522 original head/frame fits and six textured character GLBs, including a head-turn attachment check. Source heads have existing self-contact at folds. Inspect novel extreme combinations before adopting them.
+- The motion pack takes a subset of the installed `SKM_Face.dna` LOD 0 joint matrices, corrective control products, neutral rotations and skin weights. The evaluator rebuilds joint offsets from each edited rest shape. The bilateral control mix is authored here. It reuses the shared archetype rig across identities, without running the full Unreal animation graph or a custom rig build per person.
+- The eyelids follow the native gaze and cheek response. A blink also closes the remaining distance between paired margin vertices according to the aperture at the same gaze and expression. A surface falloff carries that correction through nearby folds. The turned globe supports the exterior lid and cheek, excluding the hidden cap. The closed-mouth expressions keep the teeth still. Wrinkle maps, jaw articulation and speech are outside this study.
+- The checker tests 107 shapes and seven motion cases per identity, all 522 original head/frame fits and six standard plus three animated textured character GLBs. It plays the exported clips, checks globe rigidity and lid coverage, and compares sampled keys to the live deformation. Between samples the exported targets interpolate. Source heads have existing self-contact at folds. Inspect novel extreme combinations before adopting them.

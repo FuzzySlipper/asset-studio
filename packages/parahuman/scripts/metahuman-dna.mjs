@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as THREE from 'three';
-import { readBodyBehavior } from './read-metahuman-behavior.mjs';
+import { readBodyBehavior, readJointBehavior } from './read-metahuman-behavior.mjs';
 
 const DEG = Math.PI / 180;
 
@@ -26,7 +26,7 @@ export function discoverUeRoot() {
 }
 
 // ── Binary DNA v2.x reader (desc + defn + selected geom meshes) ──────────────
-export function parseDnaBinary(buf, { meshIndices = [], positionsOnly = false, bodyBehavior = true } = {}) {
+export function parseDnaBinary(buf, { meshIndices = [], positionsOnly = false, bodyBehavior = true, faceBehavior = false } = {}) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let off = 0;
   const u16 = () => {
@@ -188,5 +188,9 @@ export function parseDnaBinary(buf, { meshIndices = [], positionsOnly = false, b
   const behavior = bodyBehavior && !positionsOnly && wantSet.size
     ? readBodyBehavior({ section, raw, joints: jointNames, lodMap, f32, u16, u32, str, vec, u16vec, fvec, rotScale })
     : undefined;
-  return { gen, ver, unitScale, jointNames, jointHierarchy, worldMats, meshNames, meshes, behavior };
+  const face = faceBehavior ? {
+    ...readJointBehavior({ section, u16, u16vec, fvec, vec }),
+    raw, jrx, jry, jrz, rotScale,
+  } : undefined;
+  return { gen, ver, unitScale, jointNames, jointHierarchy, worldMats, meshNames, meshes, behavior, face };
 }

@@ -16,6 +16,8 @@ import {
   type Build,
 } from './character';
 import { exportCharacter } from './character-export';
+import { animation, type Animator } from './motion';
+import { performancePanel } from './performance';
 
 const get = (id: string) => document.getElementById(id)!;
 const button = (id: string) => get(id) as HTMLButtonElement;
@@ -50,6 +52,12 @@ async function start() {
   const results = new Map<string, Float32Array>();
   const references = new Map<string, Float32Array>();
   const reference = get('reference') as HTMLSelectElement;
+  let animator: Animator | undefined;
+  const rig = () => (animator ??= animation(meshes, data('motion')));
+  const motion = performancePanel(refresh, () => {
+    reference.value = reference.value === 'rest' ? 'base' : 'rest';
+    layout(mode);
+  });
   const recipe = { ...blank };
   const auto = new Set<Pad>(keys(pads));
   const bodyPickers = ['bodyA', 'bodyB'].map((id) => get(id) as HTMLSelectElement);
@@ -119,6 +127,7 @@ async function start() {
       button('load'),
       button('export'),
       button('character'),
+      button('clips'),
     ])
       el.disabled = true;
     try {
@@ -139,7 +148,7 @@ async function start() {
       loading = false;
       for (const el of [...bodyPickers, button('swap'), button('save'), button('load'), button('export')])
         el.disabled = false;
-      button('character').disabled = !outfits[0];
+      button('character').disabled = button('clips').disabled = !outfits[0];
       apply();
       layout(mode);
     }
@@ -180,6 +189,7 @@ async function start() {
   }
   function left(frame: Frame, slot: number) {
     if (mode === 'all' || reference.value === 'base') return frame.base;
+    if (reference.value === 'rest') return result(frame, slot);
     const id = slot + frame.name;
     let pos = references.get(id);
     if (!pos) {
@@ -235,6 +245,13 @@ async function start() {
     const bounds = get('stage').getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     display.begin();
+    const pose = motion.tick();
+    const posed = new Map<Float32Array, Float32Array>();
+    const move = (p: Float32Array) => {
+      if (!pose) return p;
+      if (!posed.has(p)) posed.set(p, rig()(p, pose).points);
+      return posed.get(p)!;
+    };
     let start = performance.now();
     for (const cell of cells.querySelectorAll<HTMLElement>('.cell')) {
       const rect = cell.getBoundingClientRect();
@@ -244,8 +261,9 @@ async function start() {
       const body = outfits[slot];
       if (texturing && !pendingMaps.has(frame.name)) void skinMaps(frame.name).then(() => refresh(), fail);
       const changed = cell.classList.contains('edit') && !(mode === 'all' && showOriginals);
-      const before = left(frame, slot);
-      const points = changed ? result(frame, slot) : before;
+      const base = left(frame, slot);
+      const before = (mode !== 'all' && reference.value === 'rest') || (changed && !heat) ? base : move(base);
+      const points = changed ? move(result(frame, slot)) : before;
       const slice = cell.querySelector('canvas');
       if (slice) section(slice, meshes, frame.base, points, zoom);
       else
@@ -280,6 +298,7 @@ async function start() {
     const next = () => {
       try {
         if (!work.next().done) pending = requestAnimationFrame(next);
+        else if (motion.playing && !loading) refresh();
       } catch (e) {
         fail(e);
       }
@@ -318,6 +337,8 @@ async function start() {
   }
   function layout(view: string) {
     mode = view;
+    motion.gallery(mode === 'all');
+    button('compare-rest').setAttribute('aria-pressed', String(reference.value === 'rest'));
     writeControls();
     if (mode === 'all' && focus === 'section') focus = 'eyes';
     const cut = focus === 'section';
@@ -348,13 +369,15 @@ async function start() {
     } else {
       const row = (name: string, code: string) => {
         const label =
-          reference.value === 'base'
-            ? 'Original'
-            : reference.value === 'auto'
-              ? 'Auto'
-              : reference.value === 'structure'
-                ? 'Structure'
-                : 'Gravity off';
+          reference.value === 'rest'
+            ? 'Edited at rest'
+            : reference.value === 'base'
+              ? 'Original'
+              : reference.value === 'auto'
+                ? 'Auto'
+                : reference.value === 'structure'
+                  ? 'Structure'
+                  : 'Gravity off';
         addCell(name, code + ' · ' + name + ' / ' + label, false, code === 'B' ? 1 : 0);
         addCell(name, code + ' · ' + name + ' / Edited', true, code === 'B' ? 1 : 0);
       };
@@ -389,7 +412,7 @@ async function start() {
     [bodyPickers[0].value, bodyPickers[1].value] = [bodyPickers[1].value, bodyPickers[0].value];
     outfits.reverse();
     fittedFaces.clear();
-    button('character').disabled = !outfits[0];
+    button('character').disabled = button('clips').disabled = !outfits[0];
     setNames(second.value, first.value);
     apply();
   };
@@ -718,7 +741,9 @@ async function start() {
       fail(e);
     }
   };
-  button('character').onclick = async () => {
+  button('character').onclick = () => saveBody(false);
+  button('clips').onclick = () => saveBody(true);
+  async function saveBody(animated: boolean) {
     const body = outfits[0];
     if (!body) return;
     const frame = state(first.value, 0),
@@ -727,17 +752,28 @@ async function start() {
     try {
       notice('Baking character…');
       const maps = texturing ? await skinMaps(frame.name) : undefined;
-      const file = await exportCharacter(meshes, points, frame.name, r, body, maps);
-      download(file, frame.name + '-' + body.build.key + '.glb', 'model/gltf-binary');
+      const file = await exportCharacter(meshes, points, frame.name, r, body, maps, animated ? rig() : undefined);
+      download(file, frame.name + '-' + body.build.key + (animated ? '-animated' : '') + '.glb', 'model/gltf-binary');
       notice('');
     } catch (e) {
       fail(e);
     }
-  };
+  }
   new ResizeObserver(refresh).observe(get('stage'));
   selectGroup('pads');
   pressed('angle', String(angle));
   await selectBodies();
+  const demo = new URLSearchParams(location.search).get('motion');
+  if (demo && ['play', 'smile', 'blink', 'scowl', 'rest'].includes(demo)) {
+    get('motion').click();
+    reference.value = 'rest';
+    focus = 'face';
+    angle = 0;
+    pressed('angle', '0');
+    layout(mode);
+    if (demo === 'play') get('play').click();
+    else for (const b of get('poses').querySelectorAll('button')) if (b.value.toLowerCase() === demo) b.click();
+  }
 }
 
 start().catch(fail);

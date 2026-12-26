@@ -4,6 +4,8 @@ import { figure } from '../gnm-anatomy/model';
 import { joined, type Body } from './character';
 import type { Mesh, Recipe } from './model';
 import type { Maps } from './assets';
+import type { Animator } from './motion';
+import { clips } from './motion-export';
 
 // Write the original atlas bytes through Three's binary writer. This works
 // in both Node and the browser and avoids re-encoding normal channels via
@@ -72,6 +74,7 @@ export async function exportCharacter(
   recipe: Recipe,
   body: Body,
   maps?: Pick<Maps, 'colorBytes' | 'normalBytes'>,
+  animate?: Animator,
 ) {
   const model = figure(body.frame, joined(body, meshes[0], points), false);
   const mesh = model.mesh;
@@ -103,7 +106,8 @@ export async function exportCharacter(
   try {
     mesh.updateMatrixWorld(true);
     for (const part of parts) head.attach(part);
-    return (await exporter.parseAsync(mesh, { binary: true })) as ArrayBuffer;
+    const animations = animate ? clips(model, body, meshes[0], parts, points, animate) : [];
+    return (await exporter.parseAsync(mesh, { binary: true, animations })) as ArrayBuffer;
   } finally {
     for (const part of parts) {
       part.geometry.dispose();

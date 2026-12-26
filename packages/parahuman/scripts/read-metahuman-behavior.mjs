@@ -1,3 +1,27 @@
+// Both rigs use the same row-major joint matrices. The face drives these
+// with raw controls and pose-space correctives, the body with RBF outputs.
+export function readJointBehavior({ section, u16, u16vec, fvec, vec }) {
+  if (!section('bhvr')) return;
+  u16(); // PSD count
+  u16vec();
+  u16vec();
+  fvec();
+  fvec();
+  fvec();
+  fvec(); // GUI to raw mappings
+  const psd = { rows: u16vec(), columns: u16vec(), weights: fvec() };
+  u16();
+  u16(); // joint matrix dimensions
+  const groups = vec(() => ({
+    lods: u16vec(),
+    inputs: u16vec(),
+    outputs: u16vec(),
+    values: fvec(),
+    indices: u16vec(),
+  }));
+  return { psd, groups };
+}
+
 // Body DNA 2.5 has one quaternion driver per interpolative RBF and one
 // pose control per non-neutral target. Join the control tables at pack time
 // so the browser only needs target transforms and joint names.
@@ -42,23 +66,9 @@ export function readBodyBehavior({ section, raw, joints, lodMap, f32, u16, u32, 
   vec(str); // pose control names
   const routes = vec(() => ({ from: ids(), to: ids(), weights: fvec() }));
 
-  if (!section('bhvr')) return;
-  u16(); // PSD count
-  u16vec();
-  u16vec();
-  fvec();
-  fvec();
-  fvec();
-  fvec(); // GUI controls
-  u16vec();
-  u16vec();
-  fvec(); // PSD matrix
-  u16();
-  u16(); // joint matrix dimensions
-  const groups = vec(() => {
-    u16vec(); // number of active rows at each LOD
-    return { inputs: ids(), outputs: ids(), values: Array.from(fvec()), indices: ids() };
-  });
+  const behavior = readJointBehavior({ section, u16, u16vec, fvec, vec });
+  if (!behavior) return;
+  const { groups } = behavior;
 
   const rbf = [];
   for (const s of solvers) {
@@ -94,8 +104,8 @@ export function readBodyBehavior({ section, raw, joints, lodMap, f32, u16, u32, 
       normalize: Boolean(normalize),
       linear: kernel === 2,
       axis,
-      outputs: group.indices.map((i) => joints[i]),
-      values: group.values,
+      outputs: Array.from(group.indices, (i) => joints[i]),
+      values: Array.from(group.values),
     });
   }
 

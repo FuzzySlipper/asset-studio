@@ -34,6 +34,7 @@ function writeFrame({ name, base, fields }, previous) {
 
 async function prepare() {
   const src = sources();
+  writeFileSync(pack('motion'), gzipSync(JSON.stringify(src.motion)));
   const lastMesh = src.meshes.at(-1);
   const restLength = 12 * (lastMesh.offset + lastMesh.count);
   const fieldLength = 6 * (src.meshes[0].offset + src.meshes[0].count);
@@ -132,14 +133,18 @@ async function page() {
   const data = JSON.parse(readFileSync(catalog));
   // An old or interrupted bake lacks the eye registration or the NeDO
   // fields. Don't replace a working viewer with mismatched frame data.
-  if (!data.fields.includes('neckPadFall') || !existsSync(join(skinDir, 'attachments.json')))
+  if (
+    !data.fields.includes('neckPadFall') ||
+    !existsSync(join(skinDir, 'attachments.json')) ||
+    !existsSync(pack('motion'))
+  )
     throw Error(
-      'Run the face study build with --reuse to prepare the jaw and character attachments before repacking.',
+      'Run the face study build with --reuse to prepare character attachments and facial motion before repacking.',
     );
   data.registration = JSON.parse(readFileSync(join(skinDir, 'attachments.json')));
   const text = (name) => readFileSync(join(here, name), 'utf8');
   const script = await build({ entryPoints: [join(here, 'viewer.ts')], minify: true, bundle: true, write: false });
-  const blocks = ['topology', ...data.names, ...data.names.map((n) => n + '.light')]
+  const blocks = ['topology', 'motion', ...data.names, ...data.names.map((n) => n + '.light')]
     .map(
       (name) =>
         '<script type="application/octet-stream" id="face-' +

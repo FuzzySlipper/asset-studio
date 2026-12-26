@@ -48,7 +48,7 @@ export const eyeCases: Record<string, Recipe> = {
 
 // Independent of the solver's directional index. Trace rays through the
 // actual triangles of the edited eye at every named inner lid sample.
-function gaps(eye: Eye, mesh: Mesh, points: Float32Array) {
+export function gaps(eye: Eye, mesh: Mesh, points: Float32Array) {
   const origin = vector(points, eye.joint);
   const vertices = Array.from({ length: mesh.count }, (_, i) => vector(points, i + mesh.offset));
   const triangles = Uint16Array.from(mesh.triangles, (i) => mesh.map[i]);

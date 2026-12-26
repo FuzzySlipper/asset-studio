@@ -22,6 +22,8 @@ import { checkFit, eyeCases } from './check-eyes';
 import { decode, topology, type Catalog } from './pack';
 import { exportFace } from './render';
 import { checkCharacters } from './check-character';
+import { animation } from './motion';
+import { checkMotion, motionCases } from './check-motion';
 
 export async function check(out: string) {
   const html = readFileSync(join(out, 'index.html'), 'utf8');
@@ -39,7 +41,8 @@ export async function check(out: string) {
   const characterAssets = new Map(
     [...html.matchAll(/id="asset-([^"]+)">([^<]+)/g)].map((m) => [m[1], Buffer.from(m[2], 'base64')]),
   );
-  await checkCharacters(catalog, meshes, read, (key) => characterAssets.get(key)!);
+  const animate = animation(meshes, read('motion'));
+  await checkCharacters(catalog, meshes, read, (key) => characterAssets.get(key)!, animate);
   const first = catalog.names[0],
     second = catalog.names[1];
   const v1 = {
@@ -118,6 +121,7 @@ export async function check(out: string) {
     for (const [label, r] of Object.entries(cases)) {
       const { points, edited, structure } = evaluate(model, frame, r);
       const id = name + ' ' + label;
+      if (motionCases.has(label)) checkMotion(id, meshes, points, animate);
       if (label === 'blank') assert.deepEqual(points, frame.base);
       else
         assert.ok(
@@ -201,6 +205,8 @@ export async function check(out: string) {
   console.log(
     catalog.names.length * Object.keys(cases).length,
     'shapes,',
+    catalog.names.length * motionCases.size,
+    'motion cases,',
     catalog.names.length,
     'GLBs, max drift',
     drift.toFixed(4),

@@ -117,11 +117,78 @@ function topology(mesh, offset) {
   };
 }
 
+// Slice the LOD 0 behavior by input, keeping the products of simultaneous
+// controls (e.g. look down + blink). Only the pupil dilation helpers use
+// scale channels. Eye meshes here turn rigidly around the two eye joints.
+function motion(dna) {
+  const { raw, jrx, jry, jrz, psd, groups, rotScale } = dna.face;
+  // An authored bilateral performance, in native raw-control units.
+  // Positive X is screen right (the character's left) in frontal view.
+  const controls = {
+    eyeBlink: ['blink', 1],
+    eyeLookLeft: ['x', 0.58],
+    eyeLookRight: ['x', -0.58],
+    eyeLookUp: ['y', 0.56],
+    eyeLookDown: ['y', -0.5],
+    mouthCornerPull: ['smile', 0.82],
+    mouthDimple: ['smile', 0.2],
+    eyeCheekRaise: ['smile', 0.52],
+    browRaiseOuter: ['smile', 0.16],
+    browDown: ['scowl', 0.91],
+    eyeSquintInner: ['scowl', 0.55],
+    eyeLidPress: ['scowl', 0.24],
+    noseWrinkle: ['scowl', 0.19],
+    mouthCornerDepress: ['scowl', 0.68],
+    mouthPressU: ['scowl', 0.22],
+    mouthPressD: ['scowl', 0.22],
+  };
+  const input = raw.map((s) => controls[s.split('.').pop().replace(/[LR]$/, '')]);
+  const products = new Map(raw.map((_, i) => [i, [[i, 1]]]));
+  psd.rows.forEach((id, i) => {
+    if (!products.has(id)) products.set(id, []);
+    products.get(id).push([psd.columns[i], psd.weights[i]]);
+  });
+  const channels = new Map();
+  const active = new Set();
+  for (const { inputs, outputs, values, lods } of groups) {
+    inputs.forEach((id, col) => {
+      const product = products.get(id);
+      if (!product?.every(([i]) => input[i])) return;
+      if (!channels.has(id))
+        channels.set(id, { product: product.map(([i, scale]) => [input[i][0], input[i][1] * scale]), rows: [] });
+      const { rows } = channels.get(id);
+      for (let row = 0; row < lods[0]; row++) {
+        const o = outputs[row],
+          k = o % 9,
+          value = values[row * inputs.length + col];
+        if (k >= 6 || !value) continue;
+        const joint = Math.floor(o / 9);
+        active.add(joint);
+        rows.push(6 * joint + k, value * (k < 3 ? dna.unitScale * 1000 : rotScale));
+      }
+    });
+  }
+  const joints = Array.from(dna.jointHierarchy, (parent, i) => {
+    if (active.has(parent)) active.add(i);
+    return [parent, jrx[i] * rotScale, jry[i] * rotScale, jrz[i] * rotScale];
+  });
+  // Store all original influences of moving joints. The runtime adds
+  // weighted displacements, so stationary influences contribute zero.
+  const weights = [];
+  dna.meshes.get(0).skinWeights.forEach(({ weights: w, jointIndices }, v) => {
+    jointIndices.forEach((i, k) => {
+      if (active.has(i) && w[k]) weights.push(v + joints.length, i, w[k]);
+    });
+  });
+  return { joints, channels: Array.from(channels.values()), weights };
+}
+
 export function sources() {
   const config = json('uemhc_rig_calibration_data');
   const dna = parseDnaBinary(readFileSync(join(plugin, 'MetaHumanCoreTechLib/Content/ArchetypeDNA/SKM_Face.dna')), {
     meshIndices: config.mesh_ids,
     bodyBehavior: false,
+    faceBehavior: true,
   });
   let offset = dna.jointNames.length;
   const meshes = config.mesh_ids.map((id) => {
@@ -216,6 +283,7 @@ export function sources() {
   }
   return {
     names,
+    motion: motion(dna),
     meshes,
     markers,
     fixed,

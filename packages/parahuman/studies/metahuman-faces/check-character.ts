@@ -12,16 +12,26 @@ import {
   type Body,
 } from './character';
 import { exportCharacter } from './character-export';
+import { checkClips } from './check-motion';
+import type { Animator } from './motion';
 import { unpackSource } from '../gnm-anatomy/source';
 import { decode as decodeBody } from '../gnm-anatomy/model';
 import { decode, type Catalog } from './pack';
 import { blank, evaluate, keys, looks, pads, skin, type Frame, type Mesh as Shape, type Recipe } from './model';
 
 type Asset = (name: string) => Uint8Array;
-async function roundTrip(meshes: Shape[], f: Frame, body: Body, points: Float32Array, r: Recipe, asset: Asset) {
+async function roundTrip(
+  meshes: Shape[],
+  f: Frame,
+  body: Body,
+  points: Float32Array,
+  r: Recipe,
+  asset: Asset,
+  animate?: Animator,
+) {
   const colorBytes = asset(f.name + '.color.jpg'),
     normalBytes = asset(f.name + '.normal.jpg');
-  const glb = await exportCharacter(meshes, points, f.name, r, body, { colorBytes, normalBytes });
+  const glb = await exportCharacter(meshes, points, f.name, r, body, { colorBytes, normalBytes }, animate);
   const bytes = Buffer.from(glb),
     start = 20 + bytes.readUInt32LE(12);
   const doc = JSON.parse(bytes.toString('utf8', 20, start));
@@ -43,7 +53,8 @@ async function roundTrip(meshes: Shape[], f: Frame, body: Body, points: Float32A
   // then load the geometry, joints and bind matrices from the same binary.
   const loader = new GLTFLoader();
   loader.register(() => ({ name: 'ignoreImages', loadTexture: () => Promise.resolve(new Texture()) }));
-  const { scene } = await loader.parseAsync(glb, '');
+  const gltf = await loader.parseAsync(glb, '');
+  const { scene } = gltf;
   const skinMesh = scene.getObjectByName('Character') as SkinnedMesh;
   assert.equal(skinMesh.skeleton.bones.length, body.surface.bones.length);
   assert.equal(skinMesh.geometry.getAttribute('kitDistance'), undefined);
@@ -67,6 +78,8 @@ async function roundTrip(meshes: Shape[], f: Frame, body: Body, points: Float32A
     assert.ok(p.distanceTo(q) < 1e-5, m.name + ' at wrong position');
   }
   // Turn the neck and check that the eye remains seated in the skull.
+  if (animate) checkClips(gltf, meshes, points, animate, body);
+  else assert.equal(gltf.animations.length, 0);
   const eye = scene.getObjectByName(meshes[2].name) as Mesh;
   const eyeBefore = eye.getWorldPosition(p).clone();
   head.rotateY(0.35);
@@ -78,7 +91,7 @@ async function roundTrip(meshes: Shape[], f: Frame, body: Body, points: Float32A
   });
 }
 
-export async function checkCharacters(c: Catalog, meshes: Shape[], read: Asset, asset: Asset) {
+export async function checkCharacters(c: Catalog, meshes: Shape[], read: Asset, asset: Asset, animate: Animator) {
   const frames = Object.keys(c.registration.transforms);
   assert.equal(frames.length, 18);
   const model = skin(meshes[0]),
@@ -143,8 +156,10 @@ export async function checkCharacters(c: Catalog, meshes: Shape[], read: Asset, 
       const f = fitted(faces[index], body, c.registration, meshes[0]);
       const recipe = resolveTissue(looks.Open, all, shaped);
       await roundTrip(meshes, f, body, evaluate(model, f, recipe).points, recipe, asset);
+      if (index % 6 === 0)
+        await roundTrip(meshes, f, body, evaluate(model, f, recipe).points, recipe, asset, animate);
     }
     console.log(id, 'character fits passed');
   }
-  console.log(pairs, 'character fits and six textured character GLBs checked');
+  console.log(pairs, 'character fits, six static and three animated character GLBs checked');
 }

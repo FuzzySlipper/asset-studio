@@ -38,6 +38,7 @@
           </nav>
           <select id="reference" aria-label="Left reference">
             <option value="base">Original left</option>
+            <option value="rest">At rest left</option>
             <option value="auto">Auto left</option>
             <option value="structure">Structure left</option>
             <option value="unsettled">Gravity off left</option>
@@ -76,6 +77,30 @@
           <select id="bodyB" aria-label="Body B"></select>
         </div>
         <p id="note"></p>
+        <div class="row group" id="motion-bar">
+          <button id="motion" aria-expanded="false" aria-controls="performance">Facial motion</button>
+          <button id="play" title="Play the ten-second expression study">▶ Play</button>
+          <button id="rest">Reset</button>
+        </div>
+        <div id="performance" hidden>
+          <label class="slider" id="timeline">
+            <input id="time" type="range" min="0" max="10" step=".01" value="0" aria-label="Study time" />
+            <output id="timecode">0.00 s</output>
+          </label>
+          <nav id="poses" aria-label="Facial poses">
+            <button value="Rest">Neutral</button><button value="Blink">Blink</button>
+            <button value="Smile">Smile</button><button value="Scowl">Scowl</button>
+          </nav>
+          <div id="pose-sliders"></div>
+          <div class="row">
+            <button id="center">Center gaze</button>
+            <button id="compare-rest">Hold left at rest</button>
+          </div>
+          <p id="motion-note"></p>
+          <button id="clips" title="Export A with the full loop and four separate clips">
+            Animated character GLB
+          </button>
+        </div>
         <div class="row group">
           <h2>Shared edit</h2>
           <button id="clear">Clear edits</button>
@@ -131,8 +156,8 @@
           </p>
           <p>
             Character GLB saves A with the body skeleton, eyes and teeth. Skin embeds color and normals. Clay omits
-            maps. The training kit stays in the preview. Head GLB saves a plain static head. Neither includes facial
-            animation.
+            maps. The training kit stays in the preview. Head GLB saves a plain static head. Use Animated character
+            GLB in Facial motion for the loop and individual Blink, Gaze, Smile and Scowl clips on A.
           </p>
         </details>
       </aside>

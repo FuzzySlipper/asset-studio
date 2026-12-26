@@ -306,6 +306,49 @@ select {
   gap: 5px;
   flex-wrap: wrap;
 }
+#motion-bar #motion {
+  color: var(--accent);
+  font-weight: 600;
+  padding-left: 0;
+}
+#motion::before {
+  content: '▸ ';
+}
+#motion[aria-expanded='true']::before {
+  content: '▾ ';
+}
+#motion-bar #play {
+  background: #324344;
+  color: #b9eee4;
+  min-width: 76px;
+}
+#motion-bar #play:hover {
+  background: #42595a;
+}
+#compare-rest[aria-pressed='true'] {
+  color: #b9eee4;
+  background: #324344;
+}
+#performance .slider span {
+  width: 80px;
+}
+#poses button {
+  flex: 1;
+  font-size: 12px;
+  padding-inline: 5px;
+}
+#poses {
+  margin-bottom: 6px;
+}
+#clips {
+  width: 100%;
+  margin-top: 9px;
+}
+#clips:disabled,
+#motion-bar #play:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 #looks button {
   font-size: 12px;
   padding: 5px 9px;
