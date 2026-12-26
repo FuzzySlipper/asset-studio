@@ -106,6 +106,56 @@ func TestExportPropSet(t *testing.T) {
 	}
 	put("twice/other.json", `[{"type": "asset", "id": "drum"}]`, 0o644)
 	refused("twice in a module", "twice", source, "--output", filepath.Join(dir, "twice"))
+
+	// What others made stays, though it lies where exports go.
+	sign := `{"type": "asset", "id": "sign", "media": "mesh", "file": "meshes/props/sign.glb"}`
+	keeps := func(what, module, says string, more ...string) {
+		t.Helper()
+		folder := filepath.Join(dir, module)
+		was := map[string]string{}
+		_ = filepath.WalkDir(folder, func(at string, entry os.DirEntry, _ error) error {
+			if entry != nil && !entry.IsDir() {
+				raw, _ := os.ReadFile(at)
+				was[at] = string(raw)
+			}
+			return nil
+		})
+		refused(what, says, append([]string{source, "--output", folder}, more...)...)
+		for at, text := range was {
+			if raw, err := os.ReadFile(at); err != nil || string(raw) != text {
+				t.Errorf("%s: %s was changed", what, at)
+			}
+		}
+	}
+	put("signs/things.json", "["+sign+"]", 0o644)
+	keeps("an asset of others where exports go", "signs", `"asset sign"`)
+	put("signs/things.json", "["+sign+`, {"type": "prop_set", "id": "things", "props": {"still": {"mesh": "drum_model"}}}]`, 0o644)
+	keeps("an asset that the set before never named", "signs", `"asset sign"`)
+	put("same/things.json", `[{"type": "asset", "id": "drum_model", "media": "mesh", "file": "meshes/props/drum.glb"}]`, 0o644)
+	keeps("an asset of the same name that no export made", "same", `"asset drum_model"`)
+	put("path/other.json", `[{"type": "asset", "id": "barrel", "file": "./meshes/props/drum.glb"}, 7]`, 0o644)
+	put("path/meshes/props/drum.glb", "theirs", 0o644)
+	keeps("the file of another's asset", "path", `"asset barrel"`)
+	keeps("the file of another's asset, even when told to", "path", `"asset barrel"`, "--force")
+	put("loose-file/meshes/props/drum.glb", "theirs", 0o644)
+	keeps("a file that nobody defines", "loose-file", "is there already")
+
+	// A prop that lost its model: the export before still has the asset, which would go.
+	lost := put("art/source/lost/props.json", `[{"type": "surface_set", "id": "set", "surfaces": {}}, `+strings.Replace(set, `"object": "drum", "breakable": true, `, `"mesh": "signs:exit", `, 1)+"]", 0o644)
+	refused("an asset that is still named", "no model here makes", lost, "--output", art)
+
+	// The models may be in the file that has the surfaces.
+	put("art/source/kit/models.json", voxelTestModels, 0o644)
+	apart := put("art/source/apart/props.json", "["+strings.Replace(set, `"things"`, `"apart"`, 1)+"]", 0o644)
+	if result, said := run(apart, "--surfaces", filepath.Join(dir, "art/source/kit/models.json"), "--output", filepath.Join(dir, "apart")); said != "" || len(result["meshes"].([]any)) != 1 {
+		t.Errorf("models of a companion: %v %s", result, said)
+	}
+
+	// A model of the same name here is not the asset of another module.
+	far := put("art/source/far.json", strings.TrimSuffix(strings.TrimSpace(voxelTestModels), "]")+","+strings.NewReplacer(`"things"`, `"far"`, `"mesh": "drum_model"`, `"mesh": "signs:drum_model"`).Replace(set)+"]", 0o644)
+	if result, said := run(far, "--output", filepath.Join(dir, "far")); said != "" || len(result["meshes"].([]any)) != 0 || len(result["elsewhere"].([]any)) != 2 {
+		t.Errorf("an asset of another module: %v %s", result, said)
+	}
 	fresh := filepath.Join(dir, "fresh")
 	refused("an old packer", "does not pack", source, "--output", fresh, "--rusty", old)
 	refused("no such set", "it has things", source, "--output", fresh, "--set", "thing")

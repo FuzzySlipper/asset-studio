@@ -12,6 +12,7 @@ import {
   readBoxes,
   readKitDocument,
   readModel,
+  setNamed,
   resolutionFor,
   trimmed,
   writeBoxes,
@@ -23,7 +24,7 @@ import {
 } from '@asset-studio/editor-voxel-kit/models';
 
 interface Job {
-  files: { path: string; text: string }[];
+  files: { path: string; text: string; module?: string }[];
   /** Pixels of the textures, RGBA in base64. */
   pictures?: Record<string, { width: number; height: number; rgba: string }>;
   subject?: string;
@@ -74,8 +75,7 @@ async function exportPropSet(job: Job & { set?: string; module?: string }) {
   const pictures = picturesOf(job);
   const baked = [];
   for (const { asset, file, model } of meshes) {
-    const { set } = findSubject(document, model.id);
-    const { bytes } = await modelGlb(readModel(model), set, pictures, {});
+    const { bytes } = await modelGlb(readModel(model), setNamed(document, model.surfaces), pictures, {});
     baked.push({ asset, file, model: model.id, base64: Buffer.from(bytes).toString('base64') });
   }
   return { ...rest, objects: objects.map(({ asset, file, model }) => ({ asset, file, model: model.id })), source: JSON.stringify(objects.map(({ model }) => model)), meshes: baked };

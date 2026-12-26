@@ -1,7 +1,7 @@
 /** Props of a `prop_set` as they stand in rooms: what each is made of, and where one may go. */
 import { chance } from './relief.js';
 import type { Size3 } from './grid.js';
-import { localId, type Anchor, type KitDocument, type Placed, type PropSetSpec, type PropSpec, type SurfaceSetSpec } from './model.js';
+import { isLocal, localId, type Anchor, type KitDocument, type Placed, type PropSetSpec, type PropSpec, type SurfaceSetSpec } from './model.js';
 import { FACINGS, canStep, stepFrom, type Facing, type RoomPlan, type RoomScene } from './rooms.js';
 import { modelScene, type SceneThing } from './scenes.js';
 import { fits } from './themes.js';
@@ -19,10 +19,10 @@ export function madeOf(prop: PropSpec): PropMade | null {
 /** The id that a model has as an asset of a mesh. Cubes keep their own, as they are the model itself. */
 export const meshId = (model: string): string => `${model}_model`;
 
-/** The model that an asset is made of, where it is here: one of its name. */
+/** The model that an asset is made of, where it is here: one of its name. An asset of another module is never made here. */
 export function modelOfProp(document: KitDocument, prop: PropSpec): Placed<VoxelModelSpec> | null {
   const asset = prop.object ?? prop.mesh;
-  if (typeof asset !== 'string') return null;
+  if (typeof asset !== 'string' || !isLocal(document, asset)) return null;
   const id = localId(asset);
   const named = (name: string) => document.allModels.find((model) => model.spec.id === name) ?? null;
   return prop.mesh === undefined ? named(id) : id.endsWith('_model') ? (named(id.slice(0, -6)) ?? named(id)) : named(id);

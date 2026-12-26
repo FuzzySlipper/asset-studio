@@ -6,6 +6,7 @@ import {
   footprintOf,
   meshFaces,
   meshRooms,
+  modelFile,
   modelOfProp,
   propSetFiles,
   putProp,
@@ -13,6 +14,7 @@ import {
   putTileset,
   readKitDocument,
   removeProp,
+  renameModel,
   renameProp,
   roomScene,
   sceneHalves,
@@ -201,6 +203,36 @@ describe('rooms', () => {
   });
 });
 
+describe('jambs', () => {
+  const doc = read();
+  const set = byId(doc.sets, 'moss').spec;
+  const cellar = byId(doc.tilesets, 'cellar').spec;
+  const bare = { ...cellar, kit: undefined, wall: undefined, floor: undefined, base: undefined, top: undefined, pillar: undefined, corner: undefined, lamp: undefined, door: undefined };
+  const kit = { ...bareKit(set, 4) };
+  const plan = ROOM_PLANS[0];
+  const scene = (tileset: typeof cellar) => roomScene(kit, set, plan, { look: () => tilesetLook(tileset, kit, set), worn: false });
+  const plain = scene(bare);
+  /** What a cube beside, over or away from the first door is of, seen from the cell at its side. */
+  const named = (room: typeof plain, right: number, up: number) => {
+    const { at: [x, y] } = plan.doors[0]; // on its east side
+    const r = room.resolution;
+    return room.surfaces[room.grid.get(room.corner[0] + (x + 1) * r - 1, room.corner[1] + up, room.corner[2] + y * r + right) - 1];
+  };
+
+  it('wear the surface that a tileset gives them, beside the door and over it', () => {
+    const top = tilesetLook(bare, kit, set).height - 1;
+    for (const tileset of [{ ...bare, surfaces: { ...bare.surfaces, jamb: 'trim' } }, { ...bare, door: { jamb_surface: 'trim' } }]) {
+      const room = scene(tileset);
+      for (const [right, up] of [[0, 0], [0, top], [3, 0], [3, top], [1, top]]) {
+        expect([named(plain, right, up), named(room, right, up)]).toEqual(['stone', 'trim']);
+      }
+      expect(named(room, 1, 0)).toBe('oak'); // the door itself
+      // Nothing is added or taken away, and little of the walls is of it.
+      expect(room.grid.cells.map((slot) => (slot ? 1 : 0))).toEqual(plain.grid.cells.map((slot) => (slot ? 1 : 0)));
+    }
+  });
+});
+
 describe('props', () => {
   const doc = read();
   const things = byId(doc.propSets, 'things').spec;
@@ -263,5 +295,48 @@ describe('props', () => {
   it('keep the names of what stays behind when they go to another module', () => {
     const set = JSON.parse(propSetFiles(doc, 'things', 'art').text).pop();
     expect([set.surfaces, set.extends, set.props.lamp.object, set.props.crate.object]).toEqual(['art:moss', 'art:shared', 'other:lamp', 'crate']);
+  });
+
+  it('of another module are made there, whatever models of that name are here', () => {
+    const own = [{ path: 'art.json', text: ART, module: 'art' }];
+    const art = readKitDocument(own);
+    expect(modelOfProp(art, { mesh: 'other:crate_model' })).toBeNull();
+    expect(modelOfProp(art, { object: 'other:crate' })).toBeNull();
+    expect(modelOfProp(doc, { mesh: 'art:crate_model' })).toBeNull(); // which nobody says is this one
+    expect(modelOfProp(art, { mesh: 'art:crate_model' })?.spec.id).toBe('crate');
+    const files = propSetFiles(readKitDocument(putProp(art, byId(art.propSets, 'things'), 'crate', { object: undefined, mesh: 'other:crate_model' })), 'things');
+    expect([files.objects, files.elsewhere]).toEqual([[], ['other:crate_model', 'other:lamp']]);
+    expect(JSON.parse(files.text).pop().props.crate.mesh).toBe('other:crate_model');
+  });
+
+  it('keep their models when these are called otherwise', () => {
+    const more = JSON.stringify([
+      { type: 'surface_set', id: 'late', surfaces: {} },
+      { type: 'prop_set', id: 'beside', props: { a: { mesh: 'art:crate_model' }, b: { mesh: 'other:crate_model' }, c: { mesh: 'crate' }, d: { object: 'bottle' } } },
+    ]);
+    const art = readKitDocument([{ path: 'art.json', text: ART, module: 'art' }, { path: 'more.json', text: more }, { path: 'far.json', text: more, readonly: true }]);
+    const files = renameModel(art, byId(art.models, 'crate'), 'chest');
+    const now = readKitDocument(files);
+    const { props } = byId(now.propSets, 'things').spec;
+    expect([props.crate.object, props.bottle.mesh]).toEqual(['chest', 'bottle_model']);
+    expect(modelOfProp(now, props.crate)?.spec.id).toBe('chest');
+    expect(JSON.parse(files[1].text)[1].props).toEqual({ a: { mesh: 'art:chest_model' }, b: { mesh: 'other:crate_model' }, c: { mesh: 'chest' }, d: { object: 'bottle' } });
+    expect(files[2].text).toBe(more);
+    expect(propSetFiles(now, 'things').objects.map(({ asset }) => asset)).toEqual(['chest']);
+  });
+
+  it('leave a file one that more models may go in', () => {
+    const all = JSON.parse(ART) as { type: string; id: string }[];
+    const model = all.find(({ id }) => id === 'crate')!;
+    const [shared, things] = all.filter(({ type }) => type === 'prop_set');
+    const at = (...files: unknown[]) => modelFile(readKitDocument(files.map((file, one) => ({ path: `${one}.json`, text: JSON.stringify(file) }))));
+    const surfaces = all[0];
+    expect(at([model, shared], [surfaces])).toBe(0);
+    expect(at([model, things], [surfaces])).toBe(0);
+    expect(at([shared], [surfaces])).toBe(0);
+    expect(at([], [surfaces])).toBe(0);
+    expect(at([things], [surfaces])).toBe(-1); // it may be the game's own
+    expect(at([{ type: 'asset', id: 'a', file: 'a.glb' }, shared], [surfaces])).toBe(-1);
+    expect(at([{ type: 'area', id: 'hall' }], [shared])).toBe(-1);
   });
 });

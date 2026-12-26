@@ -361,8 +361,11 @@ func (c checker) checkProp(d *Document, prop map[string]any, path string, set *D
 }
 
 // ModelOfAsset is the model of the document that an asset of a prop is made of: the one of its name for an object, and
-// the one it is called after for a mesh, `<model>_model`. Nil where it is not here.
+// the one it is called after for a mesh, `<model>_model`. Nil where it is not here, or is an asset of another module.
 func (d *Document) ModelOfAsset(made, asset string) *Definition {
+	if !d.isLocal(asset) {
+		return nil
+	}
 	id := localID(asset)
 	if made == "mesh" {
 		if model := d.find(kindModel, strings.TrimSuffix(id, "_model")); model != nil {

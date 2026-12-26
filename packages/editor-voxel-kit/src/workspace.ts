@@ -37,6 +37,8 @@ interface Exported {
 interface Opened {
   files: (KitFile & { sha256: string })[];
   textures: Record<string, { path: string; nearest: boolean }>;
+  /** The id of the module that the first file is in. */
+  module?: string;
   writable: boolean;
   writeReason: string;
   mainCheckoutGuard: boolean;
@@ -108,7 +110,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
       const opened = await call<Opened>(url);
       if (mine !== turn) return;
       const kept = left.get(url);
-      const saved = kept?.saved ?? opened.files.map(({ path, text, readonly }) => ({ path, text, ...(readonly ? { readonly } : {}) }));
+      const saved = kept?.saved ?? opened.files.map(({ path, text, readonly }, at) => ({ path, text, ...(readonly ? { readonly } : {}), ...(at === 0 && opened.module ? { module: opened.module } : {}) }));
       const hashes = kept?.hashes ?? new Map(opened.files.map(({ path, sha256 }) => [path, sha256]));
       if (kept) toast('Changes you had not saved are back.');
       locked.textContent = opened.writable ? '' : 'Read only';

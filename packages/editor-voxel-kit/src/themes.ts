@@ -131,13 +131,14 @@ export function setOfTileset(document: KitDocument, tileset: TilesetSpec): Place
 /** What every zone of a plan wears in a tileset; a solid cell is its own rock. */
 export function tilesetLook(tileset: TilesetSpec, kit: VoxelKitSpec | null, set: SurfaceSetSpec): ZoneLook {
   const { ceiling, doorHeight } = sizesOf(tileset, kit);
-  const { wall = firstSurface(set), floor, ceiling: above, door } = tileset.surfaces ?? {};
+  const { wall = firstSurface(set), floor, ceiling: above, door, jamb } = tileset.surfaces ?? {};
   return {
     style: styleOfTileset(tileset, kit),
     wall,
     floor: floor ?? wall,
     ceiling: above ?? wall,
     door: tileset.door?.surface ?? door ?? wall,
+    jamb: tileset.door?.jamb_surface ?? jamb,
     height: ceiling,
     doorHeight,
   };

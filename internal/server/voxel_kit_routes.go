@@ -240,6 +240,7 @@ func (s *Server) handleGetVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w ht
 	writeJSON(w, http.StatusOK, map[string]any{
 		"file":              ref,
 		"files":             files,
+		"module":            doc.Module,
 		"textures":          textures,
 		"report":            voxelKitReport(rt, doc),
 		"writable":          writable,

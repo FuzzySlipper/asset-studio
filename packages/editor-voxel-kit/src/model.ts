@@ -207,6 +207,8 @@ export interface KitFile {
   text: string;
   /** Here to be read only, such as the surface set of another module. */
   readonly?: boolean;
+  /** The id of the module it is in, where the host knows. That of the first file tells which names with a module are its own. */
+  module?: string;
 }
 
 /** A definition with where it stands: which file, and the path to it in that. */
@@ -414,7 +416,15 @@ export function writtenOf<T>(placed: Placed<T>): Partial<T> {
 
 /** An id without the module it may be written with. */
 export function localId(reference: string): string {
-  return reference.slice(Math.max(reference.lastIndexOf(':'), reference.lastIndexOf('/')) + 1);
+  return reference.slice(moduleEnd(reference) + 1);
+}
+
+const moduleEnd = (reference: string): number => Math.max(reference.lastIndexOf(':'), reference.lastIndexOf('/'));
+
+/** Whether a name is of the module that a document is in: it says no module, or that one. */
+export function isLocal(document: KitDocument, reference: string): boolean {
+  const end = moduleEnd(reference);
+  return end < 0 || reference.slice(0, end) === document.files[0]?.module;
 }
 
 export function setOfKit(document: KitDocument, kit: VoxelKitSpec): Placed<SurfaceSetSpec> | null {

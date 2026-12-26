@@ -94,6 +94,8 @@ export interface ZoneLook {
   ceiling: string;
   /** What a door in its walls is of; the walls' surface where it is not said. */
   door?: string;
+  /** What the posts beside a door and the wall over it are of; the walls' surface where it is not said. */
+  jamb?: string;
   /** Cubes from the floor to the ceiling. */
   height: number;
   /** Cubes from the floor to the top of a door; three quarters of the height where it is not said. */
@@ -347,6 +349,31 @@ export function roomScene(kit: VoxelKitSpec, set: SurfaceSetSpec, plan: RoomPlan
         facing: goes, x: near[0], y: near[1], start: -thick, length: 2 * thick, height: Math.min(look.height, lookAt(other[0], other[1]).height), look, ways: [], narrow: true,
         meets: { left: false, right: false }, turns: { left: true, right: true }, backing: [Math.max(0, thick - 1)], place: placeOn(goes, near[0], near[1], -thick, thick),
       });
+    }
+  }
+
+  // Jambs with a surface of their own: the posts at both ends of a door, all the way up, and the wall over it.
+  for (const { at, side } of plan.doors) {
+    if (map.edge(at[0], at[1], side) !== 'door') continue;
+    const both = [{ x: at[0], y: at[1], facing: side }, { x: stepFrom(...at, side)[0], y: stepFrom(...at, side)[1], facing: turned(side, 2) }];
+    const jamb = both.map(({ x, y }) => lookAt(x, y).jamb).find(Boolean);
+    if (!jamb) continue;
+    const slot = palette.slot(jamb);
+    for (const { x, y, facing } of both) {
+      const place = placeOn(facing, x, y, 0, 0);
+      for (let right = -thick; right < r + thick; right += 1) {
+        for (let out = 0; out < thick; out += 1) {
+          const [cubeX, , cubeZ] = place(right, 0, out);
+          const cell = [Math.floor((cubeX - margin) / r), Math.floor((cubeZ - margin) / r)] as const;
+          if (!map.isOpen(...cell)) continue;
+          const beside = right < 0 || right >= r;
+          const from = right < thick || right >= r - thick ? 0 : doorHead(lookAt(x, y));
+          for (let up = from; up < lookAt(...cell).height; up += 1) {
+            // A post stands into the cells beside the door only where they have a wall there.
+            if (!beside || grid.get(cubeX, margin + up, cubeZ)) grid.set(cubeX, margin + up, cubeZ, slot);
+          }
+        }
+      }
     }
   }
 

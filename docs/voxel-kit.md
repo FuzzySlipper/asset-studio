@@ -101,7 +101,8 @@ replaced whole. An entry is edited where it is written, so changing one that is 
 Tags say which themes it goes with; without any, or with `universal`, it goes with all. It stands on the `floor`, at a `wall`, in a
 `corner` or an `alcove`, or hangs from the `ceiling`, and covers the cells of its footprint. The room beside it is of any theme or
 tileset in reach. "Furnish" fills it with what goes with it, by weight, spacing and clearance; the game places by its own rules. A prop
-whose asset is made elsewhere is not drawn.
+whose asset is made elsewhere is not drawn: one that names another module, such as `foundry:crate_model`, or that has no model here.
+Renaming a model also renames it in the props made of it.
 
 "Export to the game" saves the file and writes these to the `export` folder:
 
@@ -110,8 +111,9 @@ whose asset is made elsewhere is not drawn.
 - `meshes/props/<model>.glb` for each mesh.
 
 The mesh of a model is called `<model>_model`, and its cubes `<model>`. The Engine's `rusty` packs the objects and refuses what would
-fall apart, such as cubes that touch only by an edge. Nothing is written then, or if the file holds definitions that aren't the export's
-own, or if another file beside it has one of the same name. Keep the source in a folder the game does not load, such as the module's `source/`.
+fall apart, such as cubes that touch only by an edge. Nothing is written then, nor where the export would go over anything but an earlier
+export of the same set: other definitions in `<set>.json`, a file that is there already, or a definition or an asset's file that
+another file beside it has. Keep the source in a folder the game does not load, such as the module's `source/`.
 
 ### Models
 
@@ -253,7 +255,7 @@ studio voxel render props.json --model acid_drum --out drum-proof.png
   The file also says the `resolution` and `cell_size` its boxes need, so that it opens again as the same cubes; paste only the
   prop itself into an area.
 - `export-prop-set` does what "Export to the game" does. `--set` names the set where the file has several, and `--force` writes over
-  other definitions. Packing objects needs a `rusty` that knows `asset cube-objects`: the one of `--rusty` or `STUDIO_RUSTY`, the one on
+  other definitions in `<set>.json` and files that are there already, but not over what another file beside it defines. Packing objects needs a `rusty` that knows `asset cube-objects`: the one of `--rusty` or `STUDIO_RUSTY`, the one on
   the `PATH`, or the newest installed Engine pair. Use the one your product pins if the format has changed since. `--json` says which one was used.
 - `import-props`, `import-vox` and `new` refuse to write over a file.
 - Give `--surfaces FILE` where the surface set is not found by itself.

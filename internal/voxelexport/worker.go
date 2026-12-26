@@ -19,13 +19,15 @@ import (
 // Call runs one of the lab's exporters in Node, with the files of a document.
 func Call(ctx context.Context, repoRoot, method string, doc *voxelkit.Document, params map[string]any, out any) error {
 	type file struct {
-		Path string `json:"path"`
-		Text string `json:"text"`
+		Path   string `json:"path"`
+		Text   string `json:"text"`
+		Module string `json:"module,omitempty"`
 	}
 	files := make([]file, len(doc.Files))
 	for i, one := range doc.Files {
 		files[i] = file{Path: one.Path, Text: string(one.Text)}
 	}
+	files[0].Module = doc.Module
 	params["files"] = files
 	worker := nodeworker.New(repoRoot)
 	defer func() { _ = worker.Close() }()

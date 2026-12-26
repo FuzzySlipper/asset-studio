@@ -1,6 +1,7 @@
 /** Changes to models and props, each giving new texts that differ from the old ones only where the change is. */
 import { printJson, removeJson, setJson, setJsonList } from './json-text.js';
-import type { KitDocument, KitFile, Placed } from './model.js';
+import { localId, type KitDocument, type KitFile, type Placed, type PropSpec } from './model.js';
+import { meshId, modelOfProp } from './props.js';
 import { BODY, DEFAULT_CUBE, entryOf, isObject, legendEntry, writeLayers, type BoxSpec, type ClipSpec, type LampSpec, type LegendEntry, type ModelBody, type PartSpec, type PictureSpec, type PlacedShape, type VoxelModelSpec } from './voxel-model.js';
 
 function edited(document: KitDocument, file: number, edit: (text: string) => string): KitFile[] {
@@ -44,6 +45,43 @@ export function putField<K extends keyof VoxelModelSpec>(document: KitDocument, 
   return edited(document, model.file, (text) =>
     value === undefined ? removeJson(text, [...model.path, field]) : setJson(text, [...model.path, field], value, { before: BEFORE[field] }),
   );
+}
+
+/**
+ * The file more models may go in: one the game never reads, as it has nothing but models, and prop sets made of them.
+ * A file with nothing but prop sets may be the game's own if they are of boxes, so it is one only without any. -1 for none.
+ */
+export function modelFile(document: KitDocument): number {
+  return document.files.findIndex((file, at) => {
+    if (file.readonly) return false;
+    const read = JSON.parse(file.text.replace(/^\uFEFF/, '')) as unknown;
+    const types = (Array.isArray(read) ? read : [read]).map((one: { type?: unknown } | null) => one?.type);
+    if (!types.every((type) => type === 'voxel_model' || type === 'prop_set')) return false;
+    return types.includes('voxel_model') || !types.length || (at === 0 && !document.shapes.length);
+  });
+}
+
+/** Another id for a model, also where props of any file that may be written are made of it. */
+export function renameModel(document: KitDocument, model: Placed<VoxelModelSpec>, id: string): KitFile[] {
+  const files = putField(document, model, 'id', id);
+  const was = model.spec.id;
+  return files.map((file) => {
+    if (file.readonly) return file;
+    const root = JSON.parse(file.text.replace(/^\uFEFF/, '')) as unknown;
+    let { text } = file;
+    (Array.isArray(root) ? root : [root]).forEach((definition: unknown, index) => {
+      if (!isObject(definition) || definition.type !== 'prop_set' || !isObject(definition.props)) return;
+      for (const [name, prop] of Object.entries(definition.props)) {
+        const made = isObject(prop) ? (['object', 'mesh'] as const).find((field) => typeof prop[field] === 'string') : undefined;
+        if (!made || modelOfProp(document, prop as PropSpec) !== model) continue;
+        const asset = (prop as PropSpec)[made]!;
+        const old = localId(asset);
+        const now = asset.slice(0, asset.length - old.length) + (made === 'mesh' && old === meshId(was) ? meshId(id) : id);
+        text = setJson(text, [...(Array.isArray(root) ? [index] : []), 'props', name, made], now);
+      }
+    });
+    return withText(file, text);
+  });
 }
 
 /** What a mark stands for, or null to take it out of the legend. */

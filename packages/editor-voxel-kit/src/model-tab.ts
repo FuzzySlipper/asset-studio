@@ -8,7 +8,7 @@ import type { Size3, VoxelGrid } from './grid.js';
 import { printJson } from './json-text.js';
 import type { LabContext, LabTab } from './lab.js';
 import { DEFAULT_RESOLUTION, localId, type KitFile, type Placed, type SurfaceSetSpec } from './model.js';
-import { addModel, addShape, putBody, putBoxes, putCubes, putField, putMark, putNamed, putPart, relativePath, removeModel, removeShape } from './model-edits.js';
+import { addModel, addShape, modelFile, putBody, putBoxes, putCubes, putField, putMark, putNamed, putPart, relativePath, removeModel, removeShape, renameModel } from './model-edits.js';
 import { modelGlb, type ModelGlb } from './model-glb.js';
 import { BoxPanel, ExportPanel, MotionPanel, toldOf, type ExportEvents } from './model-panels.js';
 import { fittings } from './motions.js';
@@ -928,16 +928,6 @@ export class ModelTab implements LabTab {
 
   // ---- whole models ----
 
-  /** The file more models may go in: one the game never reads, as it has nothing but models. */
-  private modelFile(): number {
-    return this.lab.document.files.findIndex((file) => {
-      if (file.readonly) return false;
-      const read = JSON.parse(file.text.replace(/^\uFEFF/, '')) as unknown;
-      const all = Array.isArray(read) ? read : [read];
-      return all.every((one: { type?: unknown } | null) => one?.type === 'voxel_model');
-    });
-  }
-
   private taken(): Record<string, true> {
     const { document } = this.lab;
     return Object.fromEntries([...document.models.map(({ spec }) => spec.id), ...document.shapes.map(({ name }) => name)].map((name) => [name, true]));
@@ -958,7 +948,7 @@ export class ModelTab implements LabTab {
   /** Adds a model where models go, or its boxes beside the prop that is shown. */
   private put(body: ModelBody): void {
     const { document } = this.lab;
-    const file = this.modelFile();
+    const file = modelFile(this.lab.document);
     const id = freeName(body.id, this.taken());
     if (file >= 0) {
       const link = this.linked(file);
@@ -999,7 +989,7 @@ export class ModelTab implements LabTab {
       this.lab.refuse(isId(id) ? `${id} is there already.` : 'An id is small letters, digits and underscores.');
       return this.refresh();
     }
-    this.lab.apply(putField(this.lab.document, work.model, 'id', id), id);
+    this.lab.apply(renameModel(this.lab.document, work.model, id), id);
   }
 
   private toModel(): void {
@@ -1007,7 +997,7 @@ export class ModelTab implements LabTab {
     if (!work?.shape) return;
     const { shape } = work;
     const body = readBoxes(shape.name, shape.boxes, shape.resolution, shape.cellMetres);
-    if (this.modelFile() >= 0) return this.put(body);
+    if (modelFile(this.lab.document) >= 0) return this.put(body);
     // An area's file is the game's, which knows no models; so it goes into one of its own.
     download(`${shape.name}.json`, `${printJson([modelOfBody(body, shape.surfaces ?? this.lab.set?.spec.id ?? '')], '')}\n`, 'application/json');
     this.lab.refuse(`${shape.name}.json has the model. Keep it where the game does not read it, such as a module's source folder.`);
