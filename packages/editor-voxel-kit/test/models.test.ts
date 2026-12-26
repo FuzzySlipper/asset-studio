@@ -8,6 +8,7 @@ import { readKitDocument, type SurfaceSetSpec } from '../src/model.js';
 import {
   assetEntry,
   bakeModel,
+  besideFile,
   boundsOf,
   boxesForChange,
   castRay,
@@ -41,6 +42,7 @@ import {
   symmetryFor,
   freeMotion,
   partNames,
+  placeOf,
   propsFile,
   resolutionFor,
   removeModel,
@@ -49,12 +51,14 @@ import {
   readVox,
   relativePath,
   rigOf,
+  shapeOf,
   trimmed,
   writeBoxes,
   type BoxSpec,
   type CubeHit,
   type ModelBody,
   type MotionSpec,
+  type Side,
   type VoxelModelSpec,
 } from '../src/models.js';
 
@@ -271,6 +275,78 @@ describe('strokes', () => {
   it('see into a model that is cut away', () => {
     expect(count(cutAway(block(), 'up', 1))).toBe(32);
     expect(count(cutAway(block(), 'east', 2))).toBe(16);
+  });
+});
+
+describe('pictures', () => {
+  /** A box of 3 by 4 by 2 cubes, the front of its upper east corner gone, with a lid of another mark. */
+  const BOX: VoxelModelSpec = {
+    type: 'voxel_model',
+    id: 'box',
+    surfaces: 'set',
+    size: [3, 4, 3],
+    legend: { a: 'steel', b: 'paint', x: 'lamp' },
+    layers: [{ rows: ['aaa', 'aaa', 'aaa', 'aaa'] }, { rows: ['aaa', 'aaa', 'aaa', 'aa.'] }, { rows: ['bbb', 'bbb', '...', '...'] }],
+    pictures: { front: { side: 'south', marks: ['a'], shows: 'fair', image: '../art/fair.png' }, lid: { side: 'top', marks: ['a', 'b'], turn: 1 } },
+  };
+  const at = (side: Side, turn?: number) => placeOf(readModel(BOX), { side, marks: ['a', 'b'], turn })!;
+
+  it('lie on the first of their cubes on each line of sight, over the box about these', () => {
+    const front = placeOf(readModel(BOX), BOX.pictures!.front)!;
+    expect(front.cubes).toHaveLength(6);
+    // Behind the corner that is gone.
+    expect(front.cubes).toContainEqual([2, 1, 2]);
+    expect([front.from, front.to]).toEqual([[0, 0, 2], [3, 2, 4]]);
+    expect(shapeOf(front)).toEqual([3, 2]);
+    expect(placeOf(readModel(BOX), { side: 'south', marks: ['x'] })).toBeNull();
+  });
+
+  it('are the right way round for whoever looks at the side', () => {
+    expect(at('south')).toMatchObject({ right: [1, 0, 0], down: [0, -1, 0] });
+    expect(at('north')).toMatchObject({ right: [-1, 0, 0], down: [0, -1, 0] });
+    expect(at('east')).toMatchObject({ right: [0, 0, -1], down: [0, -1, 0] });
+    expect(at('west')).toMatchObject({ right: [0, 0, 1], down: [0, -1, 0] });
+    // Seen from above and from below the upper edge is to the north; a turn by the clock takes it to the viewer's right.
+    expect(at('top')).toMatchObject({ right: [1, 0, 0], down: [0, 0, 1] });
+    expect(at('top', 1)).toMatchObject({ right: [0, 0, 1], down: [-1, 0, 0] });
+    expect(at('under')).toMatchObject({ right: [-1, 0, 0], down: [0, 0, 1] });
+    expect(at('under', 1)).toMatchObject({ right: [0, 0, 1], down: [1, 0, 0] });
+    expect(shapeOf(at('top', 1))).toEqual([4, 3]);
+  });
+
+  it('are drawn over the cubes that nothing covers, with an image from the folder of the file', () => {
+    const { pictures } = modelScene(readModel(BOX), null, { file: 'art/models/box.json' });
+    expect(pictures!.map(({ side, image, cubes }) => [side, image, cubes.length])).toEqual([
+      ['south', 'art/art/fair.png', 6],
+      ['top', undefined, 12],
+    ]);
+    const behind = modelScene(readModel({ ...BOX, pictures: { back: { side: 'south', marks: ['b'] }, foot: { side: 'under', marks: ['b'] } } }), null).pictures!;
+    expect(behind.map(({ cubes }) => cubes.length)).toEqual([3, 0]);
+    expect(besideFile('box.json', '../art/fair.png')).toBe('../art/fair.png');
+    expect(besideFile('a/b/box.json', './c/../fair.png')).toBe('a/b/fair.png');
+    expect(besideFile('http://host/a/box.json', '../fair.png')).toBe('http://host/fair.png');
+  });
+
+  it('stay in the file with their marks through changes', () => {
+    const text = `${JSON.stringify([BOX], null, 2)}\n`;
+    const document = readKitDocument([{ path: 'box.json', text }]);
+    const [model] = document.models;
+    const drawn = modelOfBody(readModel(BOX), 'set');
+    expect(drawn.pictures).toEqual(BOX.pictures);
+    const spare = { ...BOX, pictures: { spare: { side: 'east', marks: ['x'] } } } as VoxelModelSpec;
+    expect(modelOfBody(readModel(spare), 'set').legend).toHaveProperty('x');
+    const spec = (files: { path: string; text: string }[]) => readKitDocument(files).models[0].spec;
+    expect(spec(putBody(document, model, halved(readModel(BOX)))).pictures).toEqual(BOX.pictures);
+    expect(spec(putNamed(document, model, 'pictures', 'lid', undefined)).pictures).toEqual({ front: BOX.pictures!.front });
+  });
+
+  it('open the model whatever a file says of them', () => {
+    for (const odd of [null, 'on', 7, [], {}, { marks: null }, { side: 'front', marks: [3, 'a'], turn: 'x', image: 4 }]) {
+      const body = readModel({ ...BOX, pictures: { one: odd } } as unknown as VoxelModelSpec);
+      expect(body.pictures!.one.side).toBe('south');
+      expect(() => modelScene(body, null)).not.toThrow();
+    }
+    expect(readModel({ ...BOX, pictures: 'none' } as unknown as VoxelModelSpec).pictures).toBeUndefined();
   });
 });
 

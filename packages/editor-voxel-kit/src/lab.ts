@@ -27,6 +27,8 @@ export interface VoxelKitLabOptions {
   files: KitFile[];
   /** Where the picture of a texture asset is. `asset` is its definition, where the files have it. */
   texture?: (id: string, asset: TextureAsset | null) => { url: string; nearest: boolean } | null;
+  /** Where an image is that a model shows in a place for a picture, by its path among those of `files`. */
+  image?: (path: string) => { url: string; nearest: boolean } | null;
   /** Keeps the files that changed. Without it the lab offers them for download. */
   save?: (changed: KitFile[]) => Promise<void>;
   /** Checks the files as the game would. */
@@ -122,7 +124,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     get view() {
       return view;
     },
-    textures: texturesFromUrls((id) => lab.texture?.(id, document_.textures.get(id) ?? null) ?? null),
+    textures: texturesFromUrls((id) => lab.texture?.(id, document_.textures.get(id) ?? null) ?? null, (path) => lab.image?.(path) ?? null),
     apply: (files, id = shown) => {
       if (files.every((file, at) => file.text === document_.files[at].text)) return show(tab, id);
       const locked = files.find((file, at) => file.readonly && file.text !== document_.files[at].text);

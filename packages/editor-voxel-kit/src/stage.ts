@@ -8,7 +8,8 @@ import { meshFaces } from './mesher.js';
 import type { SurfaceSetSpec } from './model.js';
 import type { Size3 } from './grid.js';
 import { reliefReach } from './relief.js';
-import { sceneHalves, type VoxelScene } from './scenes.js';
+import { sceneHalves, type ScenePicture, type VoxelScene } from './scenes.js';
+import { FACES } from './voxel-model.js';
 
 /** The screen the game is judged on, by which distances mean what they do there. */
 export const GAME_SCREEN = { height: 1080, fovDeg: 60 };
@@ -27,8 +28,9 @@ export const DEFAULT_LIGHT: RakingLight = { azimuthDeg: -66, elevationDeg: 38, s
 
 export type ReliefMode = 'auto' | 'on' | 'off';
 
-/** Gives the picture of a texture asset, or null where there is none. */
-export type TextureSource = (textureId: string) => Promise<THREE.Texture | null>;
+/** Gives the picture of a texture asset by its id, or an image that a model names by its path, or null where there is none. */
+export type TextureSource = (name: string, of?: 'texture' | 'image') => Promise<THREE.Texture | null>;
+type Located = { url: string; nearest: boolean } | null;
 
 export interface StageOptions {
   textures?: TextureSource;
@@ -38,6 +40,8 @@ export interface StageOptions {
 }
 
 const MAX_LAMPS = 6;
+/** What a picture's place is where there is no image to show. */
+const NO_IMAGE = '#8d97a5';
 
 /** From where a free-standing thing is seen first. */
 export const FREE_VIEW = { azimuthDeg: 32, pitchDeg: 22 };
@@ -68,6 +72,9 @@ export class VoxelStage implements ViewportHandle {
   private readonly observer: ResizeObserver | null;
   private readonly textures: TextureSource;
   private readonly pictures = new Map<string, Promise<THREE.Texture | null>>();
+  private readonly images = new Map<string, Promise<THREE.Texture | null>>();
+  /** What lies over the cubes, as {@link VoxelScene.pictures} says. */
+  private readonly panels: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>[] = [];
   private readonly materials = new Map<string, THREE.MeshStandardMaterial>();
   /** Each built when it is first drawn. */
   private content: { carved: THREE.Mesh | null; whole: THREE.Mesh | null; build: (relief: boolean) => THREE.Mesh } | null = null;
@@ -150,6 +157,7 @@ export class VoxelStage implements ViewportHandle {
     const turn = (this.turn += 1);
     const names = [...new Set(scene.surfaces.map((name) => set?.surfaces[name]?.texture).filter((id): id is string => Boolean(id)))];
     const loaded = new Map(await Promise.all(names.map(async (id) => [id, await this.picture(id)] as const)));
+    const images = await Promise.all((scene.pictures ?? []).map(({ image }) => (image ? this.image(image) : null)));
     if (this.disposed || turn !== this.turn) return;
     this.clearContent();
     this.scene = scene;
@@ -172,6 +180,16 @@ export class VoxelStage implements ViewportHandle {
       return mesh;
     };
     this.content = { carved: null, whole: null, build };
+    scene.pictures?.forEach((picture, at) => {
+      const panel = new THREE.Mesh(
+        pictureGeometry(picture, scene),
+        // Over the cubes, whichever of the two is a hair nearer.
+        new THREE.MeshStandardMaterial({ map: images[at], color: images[at] ? '#ffffff' : NO_IMAGE, roughness: 0.75, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }),
+      );
+      panel.receiveShadow = true;
+      this.panels.push(panel);
+      this.three.add(panel);
+    });
     this.layGround();
     for (const lamp of scene.lamps.slice(0, MAX_LAMPS)) {
       const light = new THREE.PointLight(lamp.color, lamp.intensity * 3, lamp.range, 1.4);
@@ -371,6 +389,8 @@ export class VoxelStage implements ViewportHandle {
       else if (!this.model) this.content.whole ??= this.content.build(false);
       if (this.content.carved) this.content.carved.visible = shown;
       if (this.content.whole) this.content.whole.visible = !shown && !this.model;
+      // An exported model has none.
+      for (const panel of this.panels) panel.visible = !this.model;
     }
     this.renderer.render(this.three, this.camera);
     this.onReliefShown?.(shown, distance);
@@ -433,6 +453,12 @@ export class VoxelStage implements ViewportHandle {
     let picture = this.pictures.get(id);
     if (!picture) this.pictures.set(id, (picture = this.textures(id).catch(() => null)));
     return picture;
+  }
+
+  private image(path: string): Promise<THREE.Texture | null> {
+    let image = this.images.get(path);
+    if (!image) this.images.set(path, (image = this.textures(path, 'image').catch(() => null)));
+    return image;
   }
 
   /** The sun looks at the whole scene from its side, and its shadows cover no more than that. */
@@ -535,6 +561,11 @@ export class VoxelStage implements ViewportHandle {
       }
       this.content = null;
     }
+    for (const panel of this.panels.splice(0)) {
+      this.three.remove(panel);
+      panel.geometry.dispose();
+      panel.material.dispose();
+    }
     for (const lamp of this.lamps.splice(0)) {
       this.three.remove(lamp);
       lamp.dispose();
@@ -554,11 +585,41 @@ function freed(root: THREE.Object3D): void {
   });
 }
 
-/** Loads pictures from URLs that `urlOf` gives for texture ids. */
-export function texturesFromUrls(urlOf: (textureId: string) => { url: string; nearest: boolean } | null): TextureSource {
+/** A square on the side of every cube that shows a picture, each with its part of it. */
+function pictureGeometry({ cubes, from, to, right, down, side }: ScenePicture, { focus, cubeMetres }: VoxelScene): THREE.BufferGeometry {
+  const { axis, high } = FACES[side];
+  const share = (corner: Size3, way: Size3) =>
+    way.reduce((sum, one, at) => sum + (one ? (one > 0 ? corner[at] - from[at] : to[at] - corner[at]) / (to[at] - from[at]) : 0), 0);
+  const [positions, normals, uvs, indices]: number[][] = [[], [], [], []];
+  const normal = [0, 1, 2].map((at) => (at === axis ? (high ? 1 : -1) : 0));
+  for (const cube of cubes) {
+    const start = positions.length / 3;
+    // Its corners as the picture has them: upper left, lower left, lower right, upper right.
+    for (const [across, low] of [[0, 0], [0, 1], [1, 1], [1, 0]]) {
+      const corner = cube.map((edge, at) => {
+        if (at === axis) return edge + (high ? 1 : 0);
+        const way = right[at] ? [right[at], across] : [down[at], low];
+        return edge + (way[0] > 0 ? way[1] : 1 - way[1]);
+      }) as Size3;
+      positions.push(...corner.map((edge, at) => (edge - focus[at]) * cubeMetres));
+      normals.push(...normal);
+      uvs.push(share(corner, right), 1 - share(corner, down));
+    }
+    indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+/** Loads pictures from URLs that `urlOf` gives for texture ids, and `imageAt` for the paths of images. */
+export function texturesFromUrls(urlOf: (textureId: string) => Located, imageAt: (path: string) => Located = () => null): TextureSource {
   const loader = new THREE.TextureLoader();
-  return async (id) => {
-    const from = urlOf(id);
+  return async (name, of) => {
+    const from = of === 'image' ? imageAt(name) : urlOf(name);
     if (!from) return null;
     const texture = await loader.loadAsync(from.url);
     texture.colorSpace = THREE.SRGBColorSpace;

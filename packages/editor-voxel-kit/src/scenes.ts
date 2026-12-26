@@ -13,7 +13,7 @@ import {
 } from './model.js';
 import { VoxelPiece } from './piece.js';
 import { Reliefs, carveRelief, cubeRelief } from './relief.js';
-import { trimmed, type ModelBody, type Stands } from './voxel-model.js';
+import { FACES, besideFile, placeOf, trimmed, type ModelBody, type PicturePlace, type Side, type Stands } from './voxel-model.js';
 
 export interface SceneLamp {
   /** In cubes from the grid's corner. */
@@ -24,12 +24,20 @@ export interface SceneLamp {
   range: number;
 }
 
+/** A picture over the cubes of its place that nothing covers. */
+export interface ScenePicture extends PicturePlace {
+  side: Side;
+  /** Where the image is, by the paths of the files; a plain panel where none is said. */
+  image?: string;
+}
+
 export interface VoxelScene {
   grid: VoxelGrid;
   /** The surface of each slot, from 1. */
   surfaces: string[];
   cubeMetres: number;
   lamps: SceneLamp[];
+  pictures?: ScenePicture[];
   /** What the camera looks at, in cubes from the grid's corner. */
   focus: Size3;
   /** Stands by itself on the ground, with `focus` the middle of its cell at the floor, and is seen from the side. */
@@ -40,14 +48,24 @@ export interface VoxelScene {
   uncut?: boolean;
 }
 
-/** A model or a prop on the ground. Props of an area wear at their edges as its walls do. */
-export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options: { worn?: boolean; uncut?: boolean } = {}): VoxelScene {
+/** A model or a prop on the ground. Props of an area wear at their edges as its walls do. `file` is the model's, for its images. */
+export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options: { worn?: boolean; uncut?: boolean; file?: string } = {}): VoxelScene {
   const { grid, corner, marks } = trimmed(body);
   const palette = new Palette();
   const slots = marks.map(({ surface }) => palette.slot(surface));
   const shown = new VoxelGrid(grid.size, grid.cells.map((slot) => (slot ? slots[slot - 1] : 0)));
   if (options.worn && set) wearEdges(shown, palette, set, (body.stands ?? 'floor') === 'floor' && corner[1] <= 0);
-  return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], focus: corner.map((edge) => -edge) as Size3, free: true, stands: body.stands, uncut: options.uncut };
+  const pictures = Object.values(body.pictures ?? {}).flatMap((picture): ScenePicture[] => {
+    const place = placeOf({ grid, marks }, picture);
+    if (!place) return [];
+    const { axis, high } = FACES[picture.side];
+    const covered = (cube: Size3) => {
+      const [x, y, z] = cube.map((edge, one) => edge + (one === axis ? (high ? 1 : -1) : 0));
+      return grid.get(x, y, z) > 0;
+    };
+    return [{ ...place, cubes: place.cubes.filter((cube) => !covered(cube)), side: picture.side, image: picture.image && besideFile(options.file ?? '', picture.image) }];
+  });
+  return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], pictures, focus: corner.map((edge) => -edge) as Size3, free: true, stands: body.stands, uncut: options.uncut };
 }
 
 export type ReliefWall = 'wide' | 'strip' | 'blast';

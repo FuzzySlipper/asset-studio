@@ -107,6 +107,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
       options(files, refs.map((one) => ({ value: one.id, label: one.label })), ref.id);
       files.hidden = refs.length < 2;
       holder.replaceChildren();
+      const assetUrl = (path: string) => `${host.apiBase}/plugin-assets/${encodeURIComponent(host.pluginId)}/${path.split('/').map(encodeURIComponent).join('/')}`;
       const lab = mountVoxelKitLab(holder, {
         files: kept?.files ?? saved,
         saved,
@@ -114,10 +115,10 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
         toast: host.toast,
         texture: (texture) => {
           const found = opened.textures[texture];
-          return found
-            ? { url: `${host.apiBase}/plugin-assets/${encodeURIComponent(host.pluginId)}/${found.path.split('/').map(encodeURIComponent).join('/')}`, nearest: found.nearest }
-            : null;
+          return found ? { url: assetUrl(found.path), nearest: found.nearest } : null;
         },
+        // One outside the project is not served.
+        image: (path) => (path.startsWith('../') ? null : { url: assetUrl(path), nearest: false }),
         validate: (now) => call<KitReport>(`${url}/validate`, { method: 'POST', body: JSON.stringify({ files: now }) }),
         save: async (changed) => {
           try {

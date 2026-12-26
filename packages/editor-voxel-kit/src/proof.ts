@@ -23,6 +23,8 @@ export interface ProofJob {
   files: KitFile[];
   /** Where the picture of each texture asset is served. */
   textures: Record<string, string>;
+  /** And the images that models show, by their paths from the folder of the files. */
+  images?: Record<string, string>;
   /** Ids, where the files have several. */
   kit?: string;
   set?: string;
@@ -218,7 +220,7 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
   const textures = texturesFromUrls((id) => {
     const url = job.textures[id];
     return url ? { url, nearest: document_.textures.get(id)?.nearest ?? false } : null;
-  });
+  }, (path) => (job.images?.[path] ? { url: job.images[path], nearest: false } : null));
   const props = document_.models.length + document_.shapes.length;
   if (job.model !== undefined || (props && !document_.sets.length)) {
     const subject = findSubject(document_, job.model);
@@ -357,7 +359,7 @@ async function modelSheet(photographer: Photographer, subject: Subject, job: Pro
   const { body, set, model, key } = subject;
   const notes: string[] = [];
   if (!set) notes.push('Its surface set is not found, so its cubes are plain magenta.');
-  const scene = modelScene(body, set, { worn: !model && job.worn !== false, uncut: model !== null });
+  const scene = modelScene(body, set, { worn: !model && job.worn !== false, uncut: model !== null, file: model ? job.files[model.file].path : undefined });
   const edge = 380;
   const round = [0, 90, 180, 270].map((turn) => ({ azimuthDeg: FREE_VIEW.azimuthDeg + turn, pitchDeg: FREE_VIEW.pitchDeg }));
   const flat = [
@@ -415,7 +417,7 @@ async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | nul
   const props = subjectKeys(document_);
   for (const key of props) {
     const { body, set: own, model } = findSubject(document_, key);
-    const [image] = await photographer.take(modelScene(body, own, { worn: !model && job.worn !== false, uncut: model !== null }), edge, edge, 'auto', [FREE_VIEW], own);
+    const [image] = await photographer.take(modelScene(body, own, { worn: !model && job.worn !== false, uncut: model !== null, file: model ? job.files[model.file].path : undefined }), edge, edge, 'auto', [FREE_VIEW], own);
     tiles.push({ image, caption: body.id });
   }
   if (!tiles.length) throw new Error(`${set.id} has no reliefs, and there is no voxel_kit or voxel_model to show`);

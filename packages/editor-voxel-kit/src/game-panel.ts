@@ -2,13 +2,14 @@
 import { button, check, fill, h, options, rebuilt } from './dom.js';
 import { SIDES, triple } from './fields.js';
 import { partNames, pivotOf } from './motions.js';
-import { BODY, type HingeSpec, type JointSpec, type LampSpec, type Mark, type ModelBody, type PartSpec, type Stands } from './voxel-model.js';
+import { BODY, placeOf, shapeOf, type HingeSpec, type JointSpec, type LampSpec, type Mark, type ModelBody, type PartSpec, type PictureSpec, type Side, type Stands } from './voxel-model.js';
 
 export interface GameEvents {
   onStands: (stands: Stands) => void;
   onMark: (mark: Mark) => void;
   onPart: (part: string, spec: PartSpec) => void;
   onLamp: (name: string, lamp: LampSpec | undefined) => void;
+  onPicture: (name: string, picture: PictureSpec | undefined) => void;
   colorOf: (surface: string) => string;
 }
 
@@ -40,6 +41,15 @@ const AIMS: { value: string; label: string; aim?: [number, number, number] }[] =
   { value: 'west', label: 'west', aim: [-1, 0, 0] },
 ];
 
+const FACING: { value: Side; label: string }[] = [
+  { value: 'south', label: 'their south' },
+  { value: 'north', label: 'their north' },
+  { value: 'east', label: 'their east' },
+  { value: 'west', label: 'their west' },
+  { value: 'top', label: 'top' },
+  { value: 'under', label: 'the underside' },
+];
+
 /** What the Engine takes where a model does not say. */
 const LAMP = { color: '#ffd9a0', candela: 20, reach: 6, angle: 60 };
 const HINGE: HingeSpec = { hinge: 'up', to: 90 };
@@ -59,9 +69,10 @@ export class GamePanel {
   show(body: ModelBody): void {
     const hinges = Object.values(body.parts).filter(({ joint }) => jointName(joint) === 'hinge').length;
     const lamps = Object.keys(body.lamps ?? {}).length;
-    const told = [body.stands && body.stands !== 'floor' && `on a ${body.stands}`, hinges && `${hinges} hinged`, lamps && `${lamps} lit`].filter(Boolean);
+    const pictures = Object.keys(body.pictures ?? {}).length;
+    const told = [body.stands && body.stands !== 'floor' && `on a ${body.stands}`, hinges && `${hinges} hinged`, lamps && `${lamps} lit`, pictures && `${pictures} pictured`].filter(Boolean);
     this.summary.textContent = told.length ? `In the game (${told.join(', ')})` : 'In the game';
-    rebuilt(this.rows, () => fill(this.rows, this.stands(body), this.marks(body), this.joints(body), this.lamps(body)));
+    rebuilt(this.rows, () => fill(this.rows, this.stands(body), this.marks(body), this.joints(body), this.lamps(body), this.pictures(body)));
   }
 
   private stands(body: ModelBody): HTMLElement {
@@ -147,7 +158,7 @@ export class GamePanel {
 
   private lamps(body: ModelBody): HTMLElement {
     const lamps = Object.entries(body.lamps ?? {});
-    const free = ['lamp', ...Array.from({ length: lamps.length + 1 }, (_, at) => `lamp_${at + 2}`)].find((name) => !body.lamps?.[name])!;
+    const free = freeName('lamp', body.lamps);
     const add = button('Add a light', 'A light that goes out when its cubes are gone', () => {
       const shines = body.marks[body.marks.length - 1];
       if (shines) this.events.onLamp(free, { marks: [shines.mark] });
@@ -157,31 +168,16 @@ export class GamePanel {
 
   private lamp(body: ModelBody, name: string, lamp: LampSpec): HTMLElement[] {
     const put = (change: Partial<LampSpec>) => this.events.onLamp(name, { ...lamp, ...change });
-    const shine = (mark: Mark): HTMLElement => {
-      const on = lamp.marks.includes(mark.mark);
-      return h(
-        'button',
-        {
-          type: 'button',
-          class: 'as-vk-mark',
-          title: `${mark.surface} ${on ? 'shines' : 'does not shine'}`,
-          'data-key': `lamp/${name}/${mark.mark}`,
-          'aria-pressed': String(on),
-          style: `background: ${this.events.colorOf(mark.surface)}`,
-          onclick: () => {
-            const { [mark.mark]: _, ...spent } = lamp.spent ?? {};
-            put({ marks: on ? lamp.marks.filter((one) => one !== mark.mark) : [...lamp.marks, mark.mark], spent: some(spent) });
-          },
-        },
-        mark.mark,
-      );
-    };
+    const shines = this.toggles(body, `lamp/${name}`, lamp.marks, ['shines', 'does not shine'], (marks, mark) => {
+      const { [mark]: _, ...spent } = lamp.spent ?? {};
+      put({ marks, spent: some(spent) });
+    });
     const color = h('input', { type: 'color', value: lamp.color ?? LAMP.color, title: 'Its colour', 'aria-label': `Colour of ${name}`, 'data-key': `lamp/${name}/color`, onchange: () => put({ color: color.value }) });
     const aim = AIMS.find((one) => one.aim && lamp.aim && one.aim.join() === lamp.aim.join());
     const aims = [...AIMS, ...(lamp.aim && !aim ? [{ value: 'own', label: lamp.aim.join(', ') }] : [])];
     return [
       h('div', { class: 'as-vk-row' }, h('strong', { class: 'as-vk-field-name' }, name), color, button('Remove', `Take ${name} away`, () => this.events.onLamp(name, undefined))),
-      h('div', { class: 'as-vk-row' }, h('span', { class: 'as-vk-field-name' }, 'Its cubes'), body.marks.map(shine)),
+      h('div', { class: 'as-vk-row' }, h('span', { class: 'as-vk-field-name' }, 'Its cubes'), shines),
       ...body.marks
         .filter(({ mark }) => lamp.marks.includes(mark))
         .map(({ mark, surface }) => {
@@ -217,6 +213,65 @@ export class GamePanel {
     ];
   }
 
+  private pictures(body: ModelBody): HTMLElement {
+    const add = button('Add a picture', 'A label, a painting or a screen over one side of some cubes, which a game may change', () => {
+      const shows = body.marks[body.marks.length - 1];
+      if (shows) this.events.onPicture(freeName('picture', body.pictures), { side: 'south', marks: [shows.mark] });
+    });
+    return h('div', { class: 'as-vk-clip' }, h('h4', {}, 'Pictures'), Object.entries(body.pictures ?? {}).flatMap(([name, picture]) => this.picture(body, name, picture)), add);
+  }
+
+  private picture(body: ModelBody, name: string, picture: PictureSpec): HTMLElement[] {
+    const put = (change: Partial<PictureSpec>) => this.events.onPicture(name, { ...picture, ...change });
+    const upright = picture.side !== 'top' && picture.side !== 'under';
+    const place = placeOf(body, picture);
+    const text = (field: 'shows' | 'image', title: string, blank: string): HTMLInputElement => {
+      const input = h('input', {
+        class: 'as-vk-input', value: picture[field] ?? '', placeholder: blank, title, 'aria-label': title, 'data-key': `picture/${name}/${field}`,
+        onchange: () => put({ [field]: input.value.trim() || undefined }),
+      });
+      return input;
+    };
+    return [
+      h('div', { class: 'as-vk-row' }, h('strong', { class: 'as-vk-field-name' }, name), button('Remove', `Take ${name} away`, () => this.events.onPicture(name, undefined))),
+      h('div', { class: 'as-vk-row' }, h('span', { class: 'as-vk-field-name' }, 'Its cubes'), this.toggles(body, `picture/${name}`, picture.marks, ['shows it', 'does not show it'], (marks) => put({ marks }))),
+      h(
+        'div',
+        { class: 'as-vk-row' },
+        h('span', { class: 'as-vk-field-name' }, 'It is on'),
+        this.select(`picture/${name}/side`, 'The side of the cubes that shows it', FACING, picture.side, (side) => put({ side: side as Side, ...(side === 'top' || side === 'under' ? {} : { turn: undefined }) })),
+        !upright && this.select(`picture/${name}/turn`, 'How it is turned by the clock, for whoever looks at it; its upper edge is to the north as it is', TURNS, String(picture.turn ?? 0), (turn) => put({ turn: Number(turn) || undefined })),
+        h('span', { class: 'as-vk-quiet' }, place ? `${shapeOf(place).join(' × ')} cubes, to which it is stretched` : 'no cube shows it'),
+      ),
+      h(
+        'div',
+        { class: 'as-vk-row' },
+        h('label', { class: 'as-vk-field' }, 'shows', text('shows', 'What the game calls the picture', name)),
+        h('label', { class: 'as-vk-field' }, 'here', text('image', "An image to show here, from the folder of the model's file", 'no image')),
+      ),
+    ];
+  }
+
+  /** The marks of a body, each on or off. */
+  private toggles(body: ModelBody, key: string, marks: string[], [is, isNot]: [string, string], put: (marks: string[], mark: string) => void): HTMLElement[] {
+    return body.marks.map(({ mark, surface }) => {
+      const on = marks.includes(mark);
+      return h(
+        'button',
+        {
+          type: 'button',
+          class: 'as-vk-mark',
+          title: `${surface} ${on ? is : isNot}`,
+          'data-key': `${key}/${mark}`,
+          'aria-pressed': String(on),
+          style: `background: ${this.events.colorOf(surface)}`,
+          onclick: () => put(on ? marks.filter((one) => one !== mark) : [...marks, mark], mark),
+        },
+        mark,
+      );
+    });
+  }
+
   private chip(mark: Mark): HTMLElement {
     return h('span', { class: 'as-vk-mark', style: `background: ${this.events.colorOf(mark.surface)}` }, mark.mark);
   }
@@ -250,6 +305,14 @@ export class GamePanel {
       },
     });
     return field;
+  }
+}
+
+/** `lamp`, `lamp_2` and so on, whichever is not taken. */
+function freeName(kind: string, taken: Record<string, unknown> = {}): string {
+  for (let at = 1; ; at += 1) {
+    const name = at > 1 ? `${kind}_${at}` : kind;
+    if (!(name in taken)) return name;
   }
 }
 

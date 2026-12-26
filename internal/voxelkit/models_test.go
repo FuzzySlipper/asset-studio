@@ -21,7 +21,8 @@ const soundLamp = `{
   "legend": {"s": {"surface": "stone", "held": true, "turn": 1, "variant": 2}, "l": {"surface": "iron", "part": "arm"}, "d": {"surface": "stone", "part": "arm"}},
   "layers": [{"times": 3, "rows": ["sss", ".l."]}],
   "parts": {"arm": {"pivot": [0, 1, 0], "joint": {"hinge": "up", "from": -90, "to": 90, "drag": 0.1}}},
-  "lamps": {"light": {"marks": ["l"], "color": "#ffd9a0", "candela": 20, "reach": 6, "aim": [0, 1, 0], "angle": 60, "spent": {"l": "d"}}}
+  "lamps": {"light": {"marks": ["l"], "color": "#ffd9a0", "candela": 20, "reach": 6, "aim": [0, 1, 0], "angle": 60, "spent": {"l": "d"}}},
+  "pictures": {"badge": {"side": "top", "marks": ["l"], "shows": "crest", "turn": 1}, "plate": {"side": "south", "marks": ["s"]}}
 }`
 
 const soundArea = `{
@@ -117,6 +118,13 @@ func TestThingsOfTheGame(t *testing.T) {
 		{`"candela": 20`, `"candela": 0`, ".lamps.light.candela", "more than 0", false},
 		{`"aim": [0, 1, 0]`, `"aim": [0, 0, 0]`, ".lamps.light.aim", "none", false},
 		{`"angle": 60`, `"angle": 180`, ".lamps.light.angle", "less than 180", false},
+		{`"side": "top"`, `"side": "front"`, ".pictures.badge.side", "no side", false},
+		{`"side": "top"`, `"side": "east"`, ".pictures.badge.turn", "Turn the image", false},
+		{`"turn": 1}, "plate"`, `"turn": 4}, "plate"`, ".pictures.badge.turn", "0 to 3", false},
+		{`"marks": ["s"]}`, `"marks": ["d"]}`, ".pictures.plate.marks", "No cube", false},
+		{`"marks": ["s"]}`, `"marks": ["s", "x"]}`, ".pictures.plate.marks[1]", "not a mark", false},
+		{`"side": "south", "marks": ["s"]`, `"side": "top", "marks": ["s", "l"]`, ".pictures.plate.marks[1]", "show 'badge'", false},
+		{`"shows": "crest"`, `"image": "none.png"`, ".pictures.badge.image", "no image at", true},
 	} {
 		if !strings.Contains(soundLamp, test.from) {
 			t.Fatalf("the lamp has no %s", test.from)
