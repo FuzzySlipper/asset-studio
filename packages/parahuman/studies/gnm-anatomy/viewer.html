@@ -46,6 +46,9 @@
           <label id="dna-toggle" class="check"
             ><input id="correctives" type="checkbox" checked /> DNA correctives</label
           >
+          <label class="check" title="Preview colors only. The GLB uses one plain material."
+            ><input id="bands" type="checkbox" checked /> Preview bands</label
+          >
           <small>Drag to orbit · Scroll to zoom</small>
         </div>
         <div id="measure"></div>
@@ -92,8 +95,9 @@
           </p>
           <p>
             Pin left keeps the current edit as a reference while you browse. Show change measures the figure on the
-            right against its own original frame. Export saves that edited rest skin with UVs and a skeleton. The
-            sportswear colors and DNA pose drivers stay in the preview.
+            right against its own original frame. Turn off Preview bands to see the uniform clay material. Export
+            always saves the right rest skin with UVs, one plain material and a skeleton. The bands and DNA pose
+            drivers stay in the preview.
           </p>
           <p>
             Muscle fields adapted from
@@ -119,6 +123,7 @@
       </div>
       <div id="cards"></div>
     </dialog>
+    <!-- assets -->
     <script id="baked" type="application/octet-stream">
       DATA_HERE
     </script>

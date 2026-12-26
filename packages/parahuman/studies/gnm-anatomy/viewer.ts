@@ -8,8 +8,17 @@ import {
   Vector3,
   WebGLRenderer,
 } from 'three';
-import { gunzipSync, strFromU8 } from 'fflate';
-import { blank, bytes, channels, decode, evaluate, examples, exportSkin, figure, type Recipe } from './model';
+import {
+  blank,
+  embeddedSource,
+  channels,
+  decode,
+  evaluate,
+  examples,
+  exportSkin,
+  figure,
+  type Recipe,
+} from './model';
 import { arms, trunk, legs, fat, keys, dimensions, type Channel, bodyKey, describeFrame } from './recipes';
 import { gallery } from './gallery';
 import { joint, vector } from './geometry';
@@ -20,35 +29,13 @@ const canvas = document.querySelector('canvas')!;
 const message = get('message');
 const save = get('save') as HTMLButtonElement;
 
-// Local scripts can load sibling data files without a server. Release each
-// compressed packet immediately and retain only the active decoded body.
-declare global {
-  interface Window {
-    anatomyPacket: (id: string, parts: string[]) => void;
-  }
-}
 function load(id: string) {
-  return new Promise<ReturnType<typeof decode>>((resolve, reject) => {
-    const script = document.createElement('script');
-    window.anatomyPacket = (_, parts) => {
-      try {
-        const [packet, extra] = parts.map((s) => JSON.parse(strFromU8(gunzipSync(bytes(s)))));
-        Object.assign(packet.fields, extra);
-        resolve(decode(packet, id));
-      } catch (e) {
-        reject(e);
-      }
-    };
-    script.src = './frames/' + id + '.js';
-    script.onload = () => script.remove();
-    script.onerror = () => {
-      script.remove();
-      reject(new Error('Could not load ' + id + '. Keep the frames folder beside index.html.'));
-    };
-    document.body.append(script);
-  });
+  return decode(
+    embeddedSource(id, (key) => get(key).textContent!),
+    id,
+  );
 }
-async function start() {
+function start() {
   const names: string[] = JSON.parse(get('baked').textContent!);
   const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(2, devicePixelRatio));
@@ -84,7 +71,7 @@ async function start() {
     example = 'Power',
     angle = '¾';
   let recipe = { ...examples.Power };
-  let frame = await load(name);
+  let frame = load(name);
   const pair = [figure(frame, frame.pack.basePositions), figure(frame, evaluate(frame, recipe))];
 
   const label = meta ? 'MetaHuman' : 'GNM';
@@ -109,6 +96,8 @@ async function start() {
   }
   get('source-name').textContent = meta ? 'Epic Games MetaHuman' : 'Google GNM';
   const correctives = get('correctives') as HTMLInputElement;
+  const bands = get('bands') as HTMLInputElement;
+  bands.onchange = render;
   get('dna-toggle').hidden = !meta;
   correctives.onchange = setPose;
   const azimuth: Record<string, number> = { Front: 0, '¾': -0.72, Side: -Math.PI / 2, Back: Math.PI };
@@ -152,6 +141,7 @@ async function start() {
     camera.updateProjectionMatrix();
     scenes.forEach((scene, k) => {
       const { mesh, scale } = pair[k];
+      pair[k].bands.value = bands.checked;
       const posed = (bone: string) => mesh.getObjectByName(bone)!.getWorldPosition(new Vector3());
       const hip = posed('pelvis');
       const center =
@@ -336,8 +326,9 @@ async function start() {
       if (key !== name) {
         message.hidden = false;
         message.textContent = 'Loading ' + describeFrame(key) + '…';
-        const next = await load(key);
-
+        // Let the loading label paint before decoding the selected body.
+        await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        const next = load(key);
         name = key;
         frame = next;
         if (!pinned) replaceFigure(0, frame.pack.basePositions);
@@ -465,9 +456,9 @@ async function start() {
   message.hidden = true;
   new ResizeObserver(render).observe(canvas);
 }
-requestAnimationFrame(async () => {
+requestAnimationFrame(() => {
   try {
-    await start();
+    start();
   } catch (error) {
     message.textContent = String(error);
     console.error(error);

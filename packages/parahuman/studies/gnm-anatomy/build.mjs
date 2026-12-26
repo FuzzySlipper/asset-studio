@@ -127,29 +127,15 @@ if (!viewerOnly && !process.argv.includes('--library-only')) {
   writeFileSync(join(out, 'frames.json'), JSON.stringify(frames));
 }
 const frames = JSON.parse(readFileSync(join(out, 'frames.json'), 'utf8'));
-if (!viewerOnly) {
-  const outfile = join(inputs, 'library.mjs');
-  await build({ entryPoints: [join(here, 'library.ts')], outfile, bundle: true, platform: 'node', format: 'esm' });
-  const { library } = await import(pathToFileURL(outfile));
-  await library(out, frames);
-  // Local script chunks work even on file:// and let us decode one rig at a
-  // time. Unlike a single giant JSON object the rest stays off the JS heap.
-  const chunks = join(out, 'frames');
-  mkdirSync(chunks, { recursive: true });
-  for (const id of frames) {
-    const data = ['primary', 'physique'].map((kind) =>
-      readFileSync(join(inputs, id + '.' + kind + '.gz')).toString('base64'),
-    );
-    writeFileSync(
-      join(chunks, id + '.js'),
-      'window.anatomyPacket(' + JSON.stringify(id) + ',' + JSON.stringify(data) + ');',
-    );
-  }
-}
+const outfile = join(inputs, 'library.mjs');
+await build({ entryPoints: [join(here, 'library.ts')], outfile, bundle: true, platform: 'node', format: 'esm' });
+const { library, embeddedData } = await import(pathToFileURL(outfile));
+if (!viewerOnly) await library(out, frames);
 const viewer = await build({ entryPoints: [join(here, 'viewer.ts')], write: false, bundle: true, minify: true });
 const html = read('viewer.html')
   .replace('/* css */', () => read('style.css'))
   .replace('/* script */', () => viewer.outputFiles[0].text)
-  .replace('DATA_HERE', () => JSON.stringify(frames));
+  .replace('DATA_HERE', () => JSON.stringify(frames))
+  .replace('<!-- assets -->', () => embeddedData(out, frames));
 writeFileSync(join(out, 'index.html'), html);
 console.log(join(out, 'index.html'));

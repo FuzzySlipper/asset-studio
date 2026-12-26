@@ -363,7 +363,7 @@ a {
   }
 }
 
-#dna-toggle {
+.tools .check {
   margin-top: 0;
 }
 #dna-toggle[hidden] {

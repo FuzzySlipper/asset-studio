@@ -4,10 +4,11 @@ The study bakes nine physiques on each of 18 MetaHuman LOD0 bodies. Its 162 GLBs
 
 ## Explore the bodies
 
-Open `index.html` directly in a WebGL2 browser. When moving the offline study, keep the `frames/` and `cards/` folders beside the page. The viewer loads one body at a time and needs no server or Unreal installation.
+Open `index.html` directly in a WebGL2 browser. The page includes all the bodies and gallery thumbnails. You can move or rename this one file. The viewer decompresses each body when selected and needs no server or Unreal installation.
 
 - Under **Library → Compare frames**, select **Original** to see the nine female and nine male sources at the same scale. Rows group the short, medium and tall frames. Each group contains lean, regular and stocky builds. Select **Power** to compare the same edit across all 18.
 - Under **Compare physiques**, pick a frame. Click any card to open it. **Pin left** keeps the current result as a reference while you change the right side, including across frames. **Unpin** restores comparison with the current unedited skin. **Show change** always measures the right figure against its own original.
+- Turn off **Preview bands** below the figures to inspect the plain clay surface. The gallery keeps its blue bands. The GLBs always use one uniform material with no textures, vertex colors or clothing geometry.
 - Compare **Sprinter** and **Climber** in **Legs → Step**, then **Torso → Back**. Compare **Wiry** and **Power** in **Arm → Curl**. Toggle **DNA correctives** to see the contribution of the helper joints. Drag to orbit, scroll to zoom and double-click to reset the view.
 - Pin **Barrel** and select **Heavy** in **Side → Raise**. Both use the same target volume on a given frame. Their distribution, support and other tissue settings differ. To isolate a single effect, keep the same physique and move **Belly → Support** or toggle gravity. **Flanks** adds more volume to the sides. **Hips** concentrates the extra soft layer around the pelvis and thighs.
 - Use **Torso**, **Arms**, **Legs** and **Fat** to edit 18 muscle groups and nine soft-tissue regions. Percentages scale the response. They are neither mass measurements nor body-fat estimates. **Clear edits** returns to the original frame.
@@ -33,11 +34,11 @@ Both scripts take an optional output directory as their first argument. The defa
 | Build option | Use |
 | --- | --- |
 | `--reuse` | Resume missing packs and fields from `inputs/`. Run a fresh build for changed DNA or solver code. |
-| `--library-only` | Re-evaluate recipes and rebuild GLBs, cards, frame packets and the viewer from saved fields and `frames.json`. |
-| `--viewer-only` | Rebundle the page with existing packets and cards after UI changes. |
+| `--library-only` | Re-evaluate recipes and rebuild GLBs, cards and the viewer from saved fields and `frames.json`. |
+| `--viewer-only` | Rebundle the page from `inputs/`, `frames.json` and existing cards after UI changes. |
 | `--gnm` | Build the earlier [GNM Body v4 comparison](../../../../docs/pipelines/parahuman-proxy.md#gnm-body-v4) with three identities in `workspace/gnm-anatomy/`. Pass that path to the check. Set `GNM_PYTHON` to override the packer's Python. |
 
-The source folder retains its original name so earlier commands resolve. For portable copies, zip `index.html`, `frames/` and `cards/` together, and zip `library/` separately. Keep these generated files and local solver caches out of source control.
+The source folder retains its original name so earlier commands resolve. Share `index.html` for the study and zip `library/` separately for the GLBs. Keep these generated files and local solver caches out of source control.
 
 ## Construction and limits
 

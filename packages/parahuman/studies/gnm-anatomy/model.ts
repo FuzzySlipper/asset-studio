@@ -1,6 +1,7 @@
 import { BufferAttribute, BufferGeometry, MeshStandardMaterial, Quaternion, SkinnedMesh, Vector3 } from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import { unpackExternalBodyPack, unpackExternalBodyLod } from '../../src/kernel/metahuman-kernel';
+import type { ExternalBodyPack } from '../../src/kernel/external-body-kernel';
+import { gunzipSync, strFromU8 } from 'fflate';
 import {
   buildLiveMpfbRig,
   applyTwistAndHelperSolve,
@@ -9,23 +10,40 @@ import {
 } from '../../src/kernel/rig';
 import { vertexNormals } from '../../src/cloth/geometry';
 import { editable, joint, smooth, smoothDelta, preserveFolds } from './geometry';
-import type { Packet } from './bake';
 
 import { arms, channels, keys, type Recipe } from './recipes';
 export { blank, channels, examples, type Recipe } from './recipes';
 
-export function bytes(encoded: string) {
+export interface FrameSource {
+  pack: ExternalBodyPack;
+  height: number;
+  fields: Record<string, Int16Array>;
+}
+
+const arrays = { Float32Array, Uint8Array, Uint16Array, Uint32Array, Int16Array };
+function inflate(encoded: string) {
   const binary = atob(encoded);
   const array = new Uint8Array(binary.length);
   for (let i = 0; i < array.length; i++) array[i] = binary.charCodeAt(i);
-  return array;
+  return gunzipSync(array);
 }
-export function decode(data: Packet, id = '') {
-  const pack = unpackExternalBodyPack(bytes(data.pack));
-  if (data.high) Object.assign(pack, unpackExternalBodyLod(bytes(data.high)).mesh);
+
+// Read only the selected frame's compressed blocks. Each decode gets fresh
+// positions and joint transforms because restoring source stature mutates them.
+export function embeddedSource(id: string, read: (name: string) => string): FrameSource {
+  const json = strFromU8(inflate(read('frame-' + id)));
+  return JSON.parse(json, (_, value) => {
+    if (value?.arrayBlock === undefined) return value;
+    const Type = arrays[value.type as keyof typeof arrays];
+    return new Type(inflate(read('block-' + value.arrayBlock)).buffer);
+  });
+}
+
+export function decode(data: FrameSource, id: string) {
+  const { pack } = data;
   const fields: Record<string, Float32Array> = {};
   for (const [name, s] of Object.entries(data.fields)) {
-    fields[name] = Float32Array.from(new Int16Array(bytes(s).buffer), (v) => v * 0.00001);
+    fields[name] = Float32Array.from(s, (v) => v * 0.00001);
   }
 
   // Contrast the outward response of each individual muscle with its
@@ -215,6 +233,7 @@ export function figure(frame: Frame, points: Float32Array, preview = true) {
   }
   update(points);
   const material = new MeshStandardMaterial({ color: 0xd9bb9e, roughness: 0.63 });
+  const bands = { value: true };
   if (preview) {
     previewWeights(geo, material, frame);
     // Interpolate distance to the hem before shading to avoid a zigzag
@@ -229,18 +248,19 @@ export function figure(frame: Frame, points: Float32Array, preview = true) {
     const skinning = material.onBeforeCompile;
     material.onBeforeCompile = function (shader, renderer) {
       skinning.call(this, shader, renderer);
+      shader.uniforms.previewBands = bands;
       shader.vertexShader =
         'attribute float kitDistance; varying float coverage;\n' +
         shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\ncoverage = kitDistance;');
       shader.fragmentShader =
-        'varying float coverage;\n' +
+        'uniform bool previewBands; varying float coverage;\n' +
         shader.fragmentShader.replace(
           '#include <color_fragment>',
           `
         #include <color_fragment>
         #ifndef USE_COLOR
           float w = max(0.00015, fwidth(coverage)*0.55);
-          diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.121,.258,.323),smoothstep(-w,w,coverage));
+          if (previewBands) diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.121,.258,.323),smoothstep(-w,w,coverage));
         #endif
       `,
         );
@@ -294,7 +314,7 @@ export function figure(frame: Frame, points: Float32Array, preview = true) {
     material.dispose();
     rig.skeleton.dispose();
   }
-  return { mesh, scale: frame.scale, update, pose, dispose };
+  return { mesh, scale: frame.scale, bands, update, pose, dispose };
 }
 
 // Make a fresh rest-pose copy so orbiting and pose checks never change the export.

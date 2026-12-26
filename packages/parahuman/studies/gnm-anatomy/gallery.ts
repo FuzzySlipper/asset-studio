@@ -1,7 +1,7 @@
 import { bodyKey, describeFrame, examples } from './recipes';
 
-// The gallery shows bakes at a common scale. Switching rows or columns never
-// downloads a simulation packet. Only opening an entry loads its authoring data.
+// The gallery shows bakes at a common scale. Only opening an entry
+// decompresses its authoring data.
 export function gallery(ids: string[], open: (id: string, example: string) => void) {
   const dialog = document.getElementById('library') as HTMLDialogElement;
   const by = document.getElementById('browse') as HTMLSelectElement;
@@ -22,7 +22,7 @@ export function gallery(ids: string[], open: (id: string, example: string) => vo
       const example = compareFrames ? selected.value : key;
       const tile = document.createElement('button');
       const image = document.createElement('img');
-      image.src = './cards/' + bodyKey(id, example) + '.png';
+      image.src = 'data:image/png;base64,' + document.getElementById('card-' + bodyKey(id, example))!.textContent;
       image.alt = '';
       image.width = 256;
       image.height = 384;

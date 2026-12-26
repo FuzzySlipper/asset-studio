@@ -1,15 +1,26 @@
 import { strict as assert } from 'node:assert';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { SkinnedMesh, Vector3 } from 'three';
-import { blank, channels, evaluate, examples, figure, type Recipe } from './model';
+import { blank, channels, decode, embeddedSource, evaluate, examples, figure, type Recipe } from './model';
 import { editable, joint, volume, vector } from './geometry';
-import { loadFrame } from './library';
+import { loadSource } from './library';
 import { bodyKey } from './recipes';
 
 const out = process.argv[2];
 const ids: string[] = JSON.parse(readFileSync(join(out, 'frames.json'), 'utf8'));
+// Exercise the actual portable document, including all assets a browser
+// would otherwise need to resolve relative to the opened file.
+const html = readFileSync(join(out, 'index.html'), 'utf8');
+const embedded = new Map<string, string>();
+for (const [, key, data] of html.matchAll(/<script type="application\/octet-stream" id="([^"]+)">([^<]+)<\/script>/g))
+  embedded.set(key, data);
+const read = (key: string) => {
+  const value = embedded.get(key);
+  assert.ok(value, key + ' missing from index.html');
+  return value;
+};
 if (ids.includes('Lean')) assert.deepEqual(ids, ['Lean', 'Broad', 'Long']);
 else {
   const expected = [];
@@ -28,7 +39,19 @@ const loader = new GLTFLoader();
 let shapes = 0,
   verified = 0;
 for (const name of ids) {
-  const frame = loadFrame(out, name),
+  const source = embeddedSource(name, read);
+  const originalSource = loadSource(out, name);
+  assert.deepEqual(source.fields, originalSource.fields);
+  assert.equal(source.height, originalSource.height);
+  for (const key of Object.keys(originalSource.pack) as (keyof typeof source.pack)[]) {
+    const before = originalSource.pack[key],
+      after = source.pack[key];
+    const message = name + ' ' + key + ' packed incorrectly';
+    // Geometry and weights stay binary. JSON rig metadata treats -0 and 0 as equal.
+    if (ArrayBuffer.isView(before)) assert.deepEqual(after, before, message);
+    else assert.equal(JSON.stringify(after), JSON.stringify(before), message);
+  }
+  const frame = decode(source, name),
     b = frame.pack;
   const x = b.basePositions,
     f = b.skinTri;
@@ -105,9 +128,23 @@ for (const name of ids) {
     const item = files.get(bodyKey(name, label))!;
     assert.equal(item.frame, name);
     assert.equal(item.build, label);
-    assert.ok(existsSync(join(out, 'cards', item.key + '.png')), item.key + ' preview missing');
+    assert.equal(read('card-' + item.key), readFileSync(join(out, 'cards', item.key + '.png'), 'base64'));
     assert.equal(item.statureM, frame.height);
     const glb = readFileSync(join(out, 'library', item.mesh));
+    // The blue preview bands must never be painted, textured or modelled into a GLB.
+    const doc = JSON.parse(glb.toString('utf8', 20, 20 + glb.readUInt32LE(12)));
+    assert.equal(doc.meshes.length, 1);
+    assert.equal(doc.meshes[0].primitives.length, 1);
+    assert.equal(doc.materials.length, 1);
+    assert.equal(doc.images?.length ?? 0, 0);
+    assert.equal(doc.textures?.length ?? 0, 0);
+    assert.deepEqual(Object.keys(doc.meshes[0].primitives[0].attributes).sort(), [
+      'JOINTS_0',
+      'NORMAL',
+      'POSITION',
+      'TEXCOORD_0',
+      'WEIGHTS_0',
+    ]);
     const { scene } = await loader.parseAsync(Uint8Array.from(glb).buffer, '');
     const meshes: SkinnedMesh[] = [];
     scene.traverse((obj) => {
