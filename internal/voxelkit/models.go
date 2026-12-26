@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -331,6 +332,12 @@ func (c checker) checkLamps(spec, legend map[string]any, used map[string]bool) m
 func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool) {
 	pictures, _ := c.object(spec, "pictures", "", false)
 	on := map[string]string{} // side and mark to the picture that is there
+	type laid struct {
+		name  string
+		turn  int
+		first map[[2]int]int
+	}
+	flat := map[string][]laid{} // those on the top and those under
 	for _, name := range names(pictures) {
 		at := ".pictures." + name
 		picture, ok := pictures[name].(map[string]any)
@@ -343,7 +350,8 @@ func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool
 		if there && !level && side != "north" && side != "east" && side != "south" && side != "west" {
 			c.problem(at+".side", "'%s' is no side; there are east, north, south, top, under and west.", side)
 		}
-		if turn, there := c.integer(picture, "turn", at, false); there && (turn < 0 || turn > 3) {
+		turn, there := c.integer(picture, "turn", at, false)
+		if there && (turn < 0 || turn > 3) {
 			c.problem(at+".turn", "turn is how many quarter turns it is given by the clock, 0 to 3, not %d.", turn)
 		} else if turn != 0 && !level {
 			c.problem(at+".turn", "Only a picture on the top or under is turned. Turn the image instead.")
@@ -365,6 +373,9 @@ func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool
 		if used != nil && !shown {
 			c.problem(at+".marks", "No cube of the model shows it.")
 		}
+		if level && shown {
+			flat[side] = append(flat[side], laid{name, turn, firstCubes(spec, marks, side == "top")})
+		}
 		c.text(picture, "shows", at, false)
 		if image, _ := c.text(picture, "image", at, false); image != "" {
 			if path := filepath.Join(filepath.Dir(c.file), filepath.FromSlash(image)); filepath.IsAbs(image) || !isFile(path) {
@@ -372,6 +383,48 @@ func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool
 			}
 		}
 	}
+	// A cube of the game stands one way, so its two pictures go along or against each other.
+	for _, top := range flat["top"] {
+		for _, under := range flat["under"] {
+			for line, y := range top.first {
+				if low, there := under.first[line]; there && low == y && (top.turn+under.turn)%2 != 0 {
+					c.problem(".pictures."+under.name+".turn", "It is under cubes that show '%s' on top, and across it: their two turns have to add up to an even number.", top.name)
+					break
+				}
+			}
+		}
+	}
+}
+
+// firstCubes gives how high the first cube of the marks is, from above or from below, by where it is on the ground.
+func firstCubes(spec map[string]any, marks []any, above bool) map[[2]int]int {
+	first := map[[2]int]int{}
+	layers, _ := spec["layers"].([]any)
+	high := 0
+	for _, item := range layers {
+		layer, _ := item.(map[string]any)
+		times := 1
+		if given, there := layer["times"].(json.Number); there {
+			whole, _ := given.Float64()
+			times = int(whole)
+		}
+		rows, _ := layer["rows"].([]any)
+		for z, row := range rows {
+			for x, mark := range []rune(text(row)) {
+				at := [2]int{x, z}
+				if !slices.Contains(marks, any(string(mark))) {
+					continue
+				}
+				if above {
+					first[at] = high + times - 1
+				} else if _, there := first[at]; !there {
+					first[at] = high
+				}
+			}
+		}
+		high += times
+	}
+	return first
 }
 
 func isFile(path string) bool {

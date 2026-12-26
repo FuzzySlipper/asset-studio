@@ -418,7 +418,7 @@ export class VoxelStage implements ViewportHandle {
       material.map?.dispose();
       material.dispose();
     }
-    for (const picture of this.pictures.values()) void picture.then((texture) => texture?.dispose());
+    for (const picture of [...this.pictures.values(), ...this.images.values()]) void picture.then((texture) => texture?.dispose());
     this.listeners.clear();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
@@ -457,7 +457,11 @@ export class VoxelStage implements ViewportHandle {
 
   private image(path: string): Promise<THREE.Texture | null> {
     let image = this.images.get(path);
-    if (!image) this.images.set(path, (image = this.textures(path, 'image').catch(() => null)));
+    if (!image) {
+      this.images.set(path, (image = this.textures(path, 'image').catch(() => null)));
+      // One that is not there may be put there while this is open.
+      void image.then((texture) => texture || this.images.delete(path));
+    }
     return image;
   }
 

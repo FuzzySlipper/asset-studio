@@ -239,7 +239,7 @@ function soundPictures(pictures: unknown): Record<string, PictureSpec> | undefin
   if (!isObject(pictures)) return undefined;
   const sound = (picture: Loose): PictureSpec =>
     mended<PictureSpec>(picture, {
-      side: picture.side as string in FACES ? picture.side : 'south', turn: count(picture.turn), shows: text(picture.shows), image: text(picture.image),
+      side: Object.hasOwn(FACES, picture.side as string) ? picture.side : 'south', turn: count(picture.turn), shows: text(picture.shows), image: text(picture.image),
       marks: Array.isArray(picture.marks) ? picture.marks.filter((mark) => typeof mark === 'string') : [],
     });
   return Object.fromEntries(Object.entries(pictures).map(([name, picture]) => [name, sound(isObject(picture) ? picture : {})]));
@@ -757,20 +757,28 @@ export interface PicturePlace {
 
 export function placeOf({ grid, marks }: Pick<ModelBody, 'grid' | 'marks'>, { side, marks: shown, turn }: PictureSpec): PicturePlace | null {
   const { axis, high, right, down } = FACES[side];
-  const slots = new Set(marks.flatMap(({ mark }, at) => (shown.includes(mark) ? [at + 1] : [])));
-  const first = new Map<string, Size3>();
+  const shows = [false, ...marks.map(({ mark }) => shown.includes(mark))];
+  const [across, along] = [0, 1, 2].filter((one) => one !== axis);
+  // On each line of sight, how far in the nearest is: the last that is met going up, or the first.
+  const nearest = new Int32Array(grid.size[across] * grid.size[along]).fill(-1);
+  let cell = 0;
   for (let z = 0; z < grid.size[2]; z += 1) {
     for (let y = 0; y < grid.size[1]; y += 1) {
-      for (let x = 0; x < grid.size[0]; x += 1) {
-        if (!slots.has(grid.get(x, y, z))) continue;
-        const cube: Size3 = [x, y, z];
-        const line = cube.filter((_, other) => other !== axis).join();
-        const known = first.get(line);
-        if (!known || high === cube[axis] > known[axis]) first.set(line, cube);
+      for (let x = 0; x < grid.size[0]; x += 1, cell += 1) {
+        if (!shows[grid.cells[cell]]) continue;
+        const line = (axis === 0 ? y : x) + grid.size[across] * (axis === 2 ? y : z);
+        if (high || nearest[line] < 0) nearest[line] = axis === 0 ? x : axis === 1 ? y : z;
       }
     }
   }
-  const cubes = [...first.values()];
+  const cubes: Size3[] = [];
+  nearest.forEach((depth, line) => {
+    if (depth < 0) return;
+    const cube: Size3 = [depth, depth, depth];
+    cube[across] = line % grid.size[across];
+    cube[along] = Math.floor(line / grid.size[across]);
+    cubes.push(cube);
+  });
   if (!cubes.length) return null;
   const edges = (pick: (...all: number[]) => number, more: number) => [0, 1, 2].map((one) => cubes.reduce((edge, cube) => pick(edge, cube[one] + more), cubes[0][one] + more)) as Size3;
   let ways: [Size3, Size3] = [right, down];

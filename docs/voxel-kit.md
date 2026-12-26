@@ -177,11 +177,13 @@ whole cone.
 
 A picture lies on the `side` (`north`, `east`, `south`, `west`, `top` or `under`) of the first cubes of its `marks` that are met from there, one
 on each line of sight, and is stretched to the box about these. Give the image the shape of that box; the lab says how many cubes it is across and
-high. It has as many pixels as you like and is never mirrored: its upper edge is up, and on the top and under it is to the north, or as
-many quarter turns from there by the clock as `turn` says, for whoever looks at that side. What covers a cube covers its part of the picture, and
-a cube that breaks takes its part along. A picture may go over several parts, such as the two doors of a cupboard, and comes apart with them. A
-cube shows one picture on each of its sides. `shows` is the name by which the game gives the image, the place's own (`label`) where it is left
-out; a game may show another there. `image` is for the lab and `studio voxel render` only. The Engine doesn't read it.
+high. It has as many pixels as you like and is never mirrored: its upper edge is up, and on the top and under it is to the north, or as many
+quarter turns from there by the clock as `turn` says, for whoever looks at that side. What covers a cube covers its part of the picture, and a
+cube that breaks takes its part along. A picture may go over several parts, such as the two doors of a cupboard, and comes apart with them. A cube
+shows one picture on each of its sides. Where the same cubes have one on their top and one on their underside, their two turns add up to an even
+number, as they do without any. A picture covers its side whole: where the image is transparent, the colour that its file holds there shows, in
+the game as in the lab. `shows` is the name by which the game gives the image, the place's own (`label`) where it is left out; a game may show
+another there. `image` is for the lab and `studio voxel render` only. The Engine doesn't read it.
 
 ## CLI
 

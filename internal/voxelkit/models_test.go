@@ -1,6 +1,7 @@
 package voxelkit
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -140,6 +141,30 @@ func TestThingsOfTheGame(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s -> %s: %+v", test.from, test.to, report)
+		}
+	}
+}
+
+func TestPicturesOnTopAndUnderTheSameCubesGoAlongEachOther(t *testing.T) {
+	for _, test := range []struct {
+		layers      string
+		high        int
+		top, under  int
+		goes        bool
+		description string
+	}{
+		{`{"rows": ["aa"]}`, 1, 0, 0, true, "as they are"},
+		{`{"rows": ["aa"]}`, 1, 1, 3, true, "both turned"},
+		{`{"rows": ["aa"]}`, 1, 1, 0, false, "one turned"},
+		{`{"times": 2, "rows": ["aa"]}`, 2, 1, 0, true, "on cubes of their own"},
+		{`{"rows": ["a."]}, {"rows": ["aa"]}`, 2, 0, 1, false, "on one in common"},
+	} {
+		tray := fmt.Sprintf(`{"type": "voxel_model", "id": "tray", "surfaces": "set", "size": [2, 1, %d], "legend": {"a": "stone"}, "layers": [%s],
+			"pictures": {"over": {"side": "top", "marks": ["a"], "turn": %d}, "foot": {"side": "under", "marks": ["a"], "turn": %d}}}`, test.high, test.layers, test.top, test.under)
+		problems := read(t, tray, soundSet).Validate().Problems
+		refused := len(problems) == 1 && strings.HasSuffix(problems[0].Path, ".pictures.foot.turn")
+		if test.goes && len(problems) != 0 || !test.goes && !refused {
+			t.Errorf("%s: %+v", test.description, problems)
 		}
 	}
 }

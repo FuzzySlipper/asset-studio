@@ -240,7 +240,8 @@ export class GamePanel {
         { class: 'as-vk-row' },
         h('span', { class: 'as-vk-field-name' }, 'It is on'),
         this.select(`picture/${name}/side`, 'The side of the cubes that shows it', FACING, picture.side, (side) => put({ side: side as Side, ...(side === 'top' || side === 'under' ? {} : { turn: undefined }) })),
-        !upright && this.select(`picture/${name}/turn`, 'How it is turned by the clock, for whoever looks at it; its upper edge is to the north as it is', TURNS, String(picture.turn ?? 0), (turn) => put({ turn: Number(turn) || undefined })),
+        // One that a file turns on an upright side is wrong, and taken away here.
+        (!upright || Boolean(picture.turn)) && this.select(`picture/${name}/turn`, 'How it is turned by the clock, for whoever looks at it; its upper edge is to the north as it is', TURNS, String(picture.turn ?? 0), (turn) => put({ turn: Number(turn) || undefined })),
         h('span', { class: 'as-vk-quiet' }, place ? `${shapeOf(place).join(' × ')} cubes, to which it is stretched` : 'no cube shows it'),
       ),
       h(
