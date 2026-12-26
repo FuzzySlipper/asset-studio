@@ -88,7 +88,7 @@
         <nav id="group" aria-label="Edit region">
           <button value="shape">Shape</button>
           <button value="trunk">Torso</button><button value="arms">Arms</button><button value="legs">Legs</button
-          ><button value="fat">Fat</button><button value="belly">Belly</button>
+          ><button value="fat">Fat</button><button value="bust">Bust</button><button value="belly">Belly</button>
         </nav>
         <section class="panel" id="shape">
           <div class="row">
@@ -104,6 +104,22 @@
         <section class="panel" id="arms" hidden></section>
         <section class="panel" id="legs" hidden></section>
         <section class="panel" id="fat" hidden></section>
+        <section class="panel" id="bust" hidden>
+          <div class="row">
+            <h2>Soft tissue</h2>
+            <button id="clear-bust">Reset bust</button>
+          </div>
+          <nav id="bust-pattern" aria-label="Bust distribution">
+            <button value="natural">Natural</button><button value="lower">Low</button>
+            <button value="wide">Wide</button><button value="close">Close</button>
+          </nav>
+          <div id="bustControls"></div>
+          <label class="check"><input id="bust-gravity" type="checkbox" checked /> Settle under gravity</label>
+          <p>
+            Volume is the total added on both sides before settling. Support holds the lower tissue against gravity.
+            Lift raises it and brings it inward.
+          </p>
+        </section>
         <section class="panel" id="belly" hidden>
           <nav id="pattern" aria-label="Volume distribution">
             <button value="front">Front</button><button value="lower">Low</button
@@ -116,9 +132,9 @@
           <summary>About the solve</summary>
           <p>
             Shape measurements show the width or front-to-back depth of the resting skin in centimetres. Shoulder and
-            hip span reposition the limb joints and the surrounding skin. Bust volume and lift act locally. Waist
-            cinch shapes the body underneath a fitted garment. The tissue sliders mix precomputed NeDO responses.
-            Values scale the edit. They do not measure muscle growth.
+            hip span reposition the limb joints and the surrounding skin. Bust has its own pressure, gravity and
+            garment support responses. Waist cinch shapes the body underneath a fitted garment. The tissue sliders mix
+            precomputed NeDO responses. Values scale the edit. They do not measure muscle growth.
           </p>
           <p>Arm definition enhances the relief of individual muscles. Adding arm fat softens that relief.</p>
           <p>

@@ -5,7 +5,7 @@ import { keys, proportions, type Recipe } from './recipes';
 // The tissue solve remains in its original material coordinates. Register
 // the larger edits on those landmarks so both travel together, even if an
 // artist has already changed the fat and muscle cover on the same frame.
-export function landmarks(body: Body, scale: number) {
+export function landmarks(body: Body, scale: number, normals: Float32Array) {
   const shoulder = joint(body, 'upperarm_r');
   const hip = joint(body, 'thigh_r');
   const elbow = joint(body, 'lowerarm_r');
@@ -13,16 +13,19 @@ export function landmarks(body: Body, scale: number) {
   const knee = joint(body, 'calf_r');
   const rise = shoulder.y - hip.y;
   const mask = new Float32Array(body.basePositions.length);
+  const lowSeam = body.regions.some(
+    (region, i) => region === 1 && body.basePositions[i * 3 + 1] < shoulder.y + 0.067 * rise,
+  );
   for (let i = 0; i < body.regions.length; i++) {
     const region = body.regions[i];
     if (region >= 3 && region <= 6) mask[3 * i] = 1;
+    // The GNM head seam dips into the shoulder band. Transport its
+    // attachment along the skin so the neck approaches that seam at rest.
+    if (lowSeam && region === 1) mask[3 * i + 1] = 1;
   }
   // Soften the torso/arm boundary along the mesh, not through the armpit.
   smoothDelta(mask, body.skinTri, 16);
-  const segment = (a: Vector3, b: Vector3) => {
-    const axis = b.clone().sub(a);
-    return { a, axis, projection: axis.clone().divideScalar(axis.lengthSq()) };
-  };
+  let layer: Float32Array | undefined;
   const shoulderTravel = 0.088 * scale,
     hipTravel = 0.021 * scale;
   return {
@@ -32,39 +35,83 @@ export function landmarks(body: Body, scale: number) {
     rise,
     scale,
     mask,
+    lowSeam,
     shoulderTravel,
     hipTravel,
-    upper: segment(shoulder, elbow),
-    fore: segment(elbow, wrist),
+    upperLayer: () => (layer ??= upperLayer(body, normals, mask, shoulder, elbow, wrist, scale)),
     centerZ: joint(body, 'spine_03').z,
   };
 }
 type Landmarks = ReturnType<typeof landmarks>;
 
-function armVolume(p: Vector3, segment: Landmarks['upper'], lower: boolean, delta: Vector3) {
-  const t = delta.subVectors(p, segment.a).dot(segment.projection);
-  delta.addScaledVector(segment.axis, -Math.max(0, Math.min(1, t)));
-  // Muscle bellies fill transversely and taper into the elbow and wrist.
-  // The deltoid wraps over the top of the upper-arm socket.
-  const weight = lower
-    ? (0.28 - 0.08 * smooth(0.3, 0.8, t)) * smooth(1, 0.52, t)
-    : 0.26 + 0.09 * smooth(0.93, 0.62, t) + 0.12 * smooth(0.52, 0.14, t);
-  delta.multiplyScalar(weight);
-  return t;
+// A continuous layer in metres follows the arm from the clavicle to
+// the wrist. Average the direction across neighbouring muscle heads and
+// keep substantial thickness at the elbow, even where the shaft narrows.
+function upperLayer(
+  body: Body,
+  normals: Float32Array,
+  mask: Float32Array,
+  shoulder: Vector3,
+  elbow: Vector3,
+  wrist: Vector3,
+  k: number,
+) {
+  const shift = new Float32Array(normals.length);
+  const direction = normals.slice();
+  const weights = mask.slice();
+  smoothDelta(direction, body.skinTri, 36);
+  smoothDelta(weights, body.skinTri, 30);
+  const projection = (a: Vector3, b: Vector3) => {
+    const v = b.clone().sub(a);
+    return v.divideScalar(v.lengthSq());
+  };
+  const upper = projection(shoulder, elbow),
+    fore = projection(elbow, wrist);
+  const pt = new Vector3(),
+    n = new Vector3(),
+    d = new Vector3();
+  const radius = Math.abs(shoulder.x);
+  for (let i = 0; i < shift.length; i += 3) {
+    const region = body.regions[i / 3];
+    if (region === 1 || region >= 5) continue;
+    const x = Math.abs(body.basePositions[i]),
+      y = body.basePositions[i + 1],
+      z = body.basePositions[i + 2];
+    if (y < wrist.y - 0.055 * k) continue;
+    pt.set(-x, y, z);
+    const u = d.subVectors(pt, shoulder).dot(upper);
+    const f = d.subVectors(pt, elbow).dot(fore);
+    const t = blend(u, 1 + f, smooth(0.76, 1.2, (u + f + 1) * 0.5));
+    const axilla = smooth(radius - 0.09 * k, radius + 0.005 * k, x + 0.72 * Math.max(0, y - shoulder.y));
+    const arm = weights[i] * axilla;
+    // Uniform cross-section growth blends into the wrist over the distal
+    // forearm. Avoid scaling each already-bulging muscle about the bone.
+    const taper = smooth(1.975, 1.36, t);
+    const thickness = (0.019 + 0.005 * smooth(1.35, 0.32, t) + 0.006 * smooth(0.56, 0.07, t)) * taper;
+    const trunk =
+      smooth(shoulder.y - 0.36 * k, shoulder.y - 0.115 * k, y) *
+      smooth(shoulder.y + 0.12 * k, shoulder.y + 0.04 * k, y);
+    const neck = smooth(shoulder.y - 0.03 * k, shoulder.y + 0.035 * k, y);
+    const layer = arm * thickness + (1 - weights[i]) * trunk * (0.019 - 0.004 * neck);
+    n.fromArray(direction, i).normalize();
+    n.multiplyScalar(k * layer).toArray(shift, i);
+  }
+  smoothDelta(shift, body.skinTri, 12);
+  return shift;
+}
+
+function blend(a: number, b: number, t: number) {
+  return a + (b - a) * t;
 }
 
 export function sculpt(body: Body, anchor: Landmarks, points: Float32Array, r: Recipe) {
   if (!keys(proportions).some((key) => r[key])) return;
-  const { shoulder, hip, knee, rise, scale: k, mask, upper, fore, centerZ } = anchor;
+  const { shoulder, hip, knee, rise, scale: k, mask, centerZ } = anchor;
   const spread = anchor.shoulderTravel * r.shoulderSpan;
   const size = r.upperMass;
+  const mantle = size ? anchor.upperLayer() : null;
   const offsets = new Float32Array(points.length);
-  const p = new Vector3(),
-    arm = new Vector3(),
-    forearm = new Vector3();
   const waistY = hip.y + 0.46 * rise;
-  const cupX = Math.abs(shoulder.x) * 0.49;
-  const cupY = shoulder.y - 0.229 * rise;
   const axisX = -shoulder.x;
   for (let i = 0; i < points.length; i += 3) {
     const region = body.regions[i / 3];
@@ -76,39 +123,17 @@ export function sculpt(body: Body, anchor: Landmarks, points: Float32Array, r: R
     const a = region === 5 || region === 6 ? 1 : mask[i];
     const torso = 1 - a;
     const dy = (y - shoulder.y) / rise;
-    const chest = smooth(-0.61, 0.055, dy) ** 1.32 * smooth(0.26, 0.085, dy);
+    const chest = smooth(-0.755, 0.065, dy) * smooth(0.27, 0.064, dy);
     // Extend the clavicle through the scapula and upper ribs, then carry
     // the entire arm (including the fingers) with the new socket.
-    const clavicle = smooth(0.006 * k, axisX + 0.022 * k, x) * chest;
+    const clavicle = Math.sin(Math.PI * 0.5 * Math.min(1, x / (axisX + 0.045 * k))) * chest;
     let dx = spread * (a + torso * clavicle),
       dyOut = 0,
       dz = 0;
-    if (size && region !== 5 && region !== 6) {
-      if (a) {
-        p.set(-x, y, z);
-        const tu = armVolume(p, upper, false, arm);
-        const tf = armVolume(p, fore, true, forearm);
-        const cap = smooth(-0.08 * k, 0.005 * k, x - axisX + 0.48 * Math.max(0, y - shoulder.y));
-        arm.lerp(forearm, smooth(0.8, 1.2, (tu + tf + 1) * 0.5)).multiplyScalar(size * a * cap);
-        const deltoid = size * a * smooth(0.44, 0.06, tu);
-        const lateral = smooth(axisX + 0.003 * k, axisX + 0.06 * k, x);
-        arm.y += deltoid * (0.012 - 0.034 * lateral) * k * smooth(-0.18, 0.065, dy);
-        arm.x -= deltoid * lateral * (0.009 - 0.012 * smooth(-0.135, 0.062, dy)) * k;
-        dx -= arm.x;
-        dyOut += arm.y;
-        dz += arm.z;
-      }
-      const mass = size * torso;
-      const ribs = mass * smooth(-0.54, -0.22, dy) * smooth(0.18, 0.02, dy);
-      const front = smooth(0, 0.08 * k, z);
-      const sternum = smooth(0, 0.065 * k, x);
-      dx += ribs * 0.012 * k * smooth(0.025 * k, 0.15 * k, x);
-      dz += ribs * (points[i + 2] - 0.01 * k) * 0.17;
-      dz += mass * 0.012 * k * front * sternum * smooth(-0.44, -0.28, dy) * smooth(0.035, -0.12, dy);
-      dyOut += mass * k * 0.016 * smooth(0.0, 0.125, dy) * smooth(0.31, 0.16, dy) * smooth(0.19 * k, 0.075 * k, x);
-      const neck = mass * smooth(0.015, 0.14, dy) * smooth(0.35, 0.14, dy);
-      dx += neck * x * 0.12;
-      dz += neck * (z - shoulder.z) * 0.13;
+    if (mantle) {
+      dx += side * size * mantle[i];
+      dyOut += size * mantle[i + 1];
+      dz += size * mantle[i + 2];
     }
     if (r.waistCinch) {
       // Shape the already dressed envelope. The waist pulls in on all sides
@@ -118,31 +143,10 @@ export function sculpt(body: Body, anchor: Landmarks, points: Float32Array, r: R
       dx -= band * Math.abs(points[i]) * 0.34;
       dz -= band * (points[i + 2] - centerZ) * 0.23;
     }
-    if ((r.bust || r.bustLift) && z > 0 && torso) {
-      // Paired soft volumes on the front ribs. Keep the sternum and armhole
-      // attached, with a longer upper slope and a tighter underbust curve.
-      const u = (Math.hypot(x, 0.016 * k) - cupX) / (0.1 * k);
-      const v = (y - cupY) / (y > cupY ? 0.295 * rise : 0.159 * rise);
-      const layer = torso * smooth(0.005 * k, 0.09 * k, z) * smooth(0.19 * k, 0.134 * k, x);
-      const radius = u * u + v * v;
-      const dome = layer * Math.pow(Math.max(0, 1 - 0.78 * radius), 0.85) * smooth(1.28, 0.66, radius);
-      const root = layer * smooth(1.86, 0.12, radius);
-      const midline = smooth(0, 0.036 * k, x);
-      // Take up width at the outside rib and depth across the whole cup.
-      // A pure forward offset leaves a sharp cone on a lean source frame.
-      const outside =
-        torso *
-        smooth(0.061 * k, 0.14 * k, x) *
-        smooth(0.21 * k, 0.156 * k, x) *
-        smooth(0, 0.078 * k, z) *
-        smooth(1.05, 0.22, Math.abs(v));
-      dx += k * (0.047 * outside * r.bust - midline * root * (0.006 * r.bustLift + 0.004 * r.bust));
-      dyOut += k * root * (0.029 * r.bustLift + r.bust * (0.027 * v - 0.009));
-      dz += k * (dome * 0.081 * r.bust + root * 0.015 * r.bustLift) * (0.63 + 0.37 * midline);
-    }
     // The skull seam sits lower on short frames. Fade back into the
     // unmodified throat before the first head-bound vertices.
-    const fade = smooth(0.197, 0.067, dy);
+    const collar = anchor.lowSeam ? 1 - smooth(-0.16, 0.1, dy) * smooth(0.175 * k, 0.075 * k, x) : 1;
+    const fade = smooth(0.197, 0.067, dy) * smooth(0.36, 0, mask[i + 1]) * collar;
     offsets[i] = side * dx * fade;
     offsets[i + 1] = dyOut * fade;
     offsets[i + 2] = dz * fade;

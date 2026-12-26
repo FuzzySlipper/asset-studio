@@ -16,7 +16,7 @@ import {
 } from './model';
 import { editable, joint, volume, vector } from './geometry';
 import { loadSource } from './library';
-import { bodyKey, keys, proportions, templates } from './recipes';
+import { bodyKey, keys, shaping, templates } from './recipes';
 import { dimensionsOf } from './proportions';
 
 const out = process.argv[2];
@@ -104,7 +104,16 @@ for (const name of ids) {
     Fat: { ...blank, deltoid: 1.35, biceps: 1.35, triceps: 1.35, brachialis: 1.35, forearm: 1.35, cover: 1 },
   };
   for (const c of channels) checks[c] = { ...blank, [c]: 1 };
-  for (const c of keys(proportions)) checks[c] = { ...blank, [c]: 1 };
+  for (const c of keys(shaping)) if (c !== 'bustSupport') checks[c] = { ...blank, [c]: 1 };
+  for (const bustPattern of ['natural', 'lower', 'wide', 'close'] as const) {
+    const full = { ...blank, bust: 1, bustPattern };
+    checks[bustPattern + '-1L'] = { ...full, bust: 0.5, bustGravity: false };
+    checks[bustPattern + '-2L'] = { ...full, bustGravity: false };
+    checks[bustPattern + '-free'] = full;
+    checks[bustPattern + '-held'] = { ...full, bustSupport: 1 };
+    checks[bustPattern + '-lift'] = { ...full, bustSupport: 1, bustLift: 1 };
+  }
+  const chest = new Map<string, { drop: number; side: number; up: number }>();
   const reference = dimensionsOf(frame.anchors, x);
   for (const pattern of ['front', 'lower', 'flanks', 'even'] as const) {
     for (const litres of [2, 4]) {
@@ -122,7 +131,12 @@ for (const name of ids) {
     if (label === 'bust' || label === 'hipSpan') {
       assert.ok(Math.abs(dimensions.waist - reference.waist) < 0.001);
       if (label === 'bust') {
-        assert.ok(dimensions.chest > reference.chest + 0.03);
+        // A stocky frame's pre-existing sternum can project farther than
+        // the original surface on either side of it. Measure the travel
+        // of the affected material points and also check the total depth.
+        let advance = 0;
+        for (let i = 2; i < p.length; i += 3) advance = Math.max(advance, p[i] - x[i]);
+        assert.ok(advance > 0.03 && dimensions.chest > reference.chest, name + ' bust projection ' + advance);
         assert.equal(dimensions.hips, reference.hips);
       } else {
         assert.ok(dimensions.hips > reference.hips + 0.06);
@@ -130,6 +144,53 @@ for (const name of ids) {
       }
     }
     if (label === 'waistCinch') assert.ok(dimensions.waist < reference.waist * 0.79);
+    if (label.startsWith(r.bustPattern + '-')) {
+      if (!r.bustGravity) {
+        const litres = (1000 * (volume(p, f) - base)) / frame.scale ** 3;
+        assert.ok(Math.abs(litres - 2 * r.bust) < 0.025, name + ' ' + label + ' added ' + litres + ' L');
+      }
+      let drop = 0,
+        up = 0,
+        side = 0;
+      for (let i = 0; i < x.length; i += 3) {
+        drop = Math.max(drop, x[i + 1] - p[i + 1]);
+        up = Math.max(up, p[i + 1] - x[i + 1]);
+        side = Math.max(side, Math.abs(p[i]) - Math.abs(x[i]));
+      }
+      chest.set(label, { drop, side, up });
+    }
+    if (label === 'Titan') {
+      // Compare matched material points in two upper-arm sections. Even
+      // the section just above the elbow must take part in the growth.
+      const shoulder = joint(b, 'upperarm_r');
+      const axis = joint(b, 'lowerarm_r').sub(shoulder);
+      const length = axis.length();
+      axis.normalize();
+      const spread = shoulder.x - bones.find((bone) => bone.name === 'upperarm_r')!.world[12];
+      const radialGain = (lo: number, hi: number) => {
+        let sum = 0,
+          count = 0;
+        for (let i = 0; i < b.skinVerts; i++) {
+          if (b.regions[i] !== 4) continue;
+          const point = u.fromArray(x, i * 3);
+          const radial = a.copy(point).sub(shoulder);
+          const t = axis.dot(radial);
+          if (t < lo * length || t > hi * length) continue;
+          radial.addScaledVector(axis, -t).normalize();
+          const change = v.fromArray(p, i * 3).sub(point);
+          change.x += spread;
+          sum += radial.dot(change);
+          count++;
+        }
+        return sum / count;
+      };
+      const middle = radialGain(0.42, 0.62),
+        elbow = radialGain(0.89, 0.99);
+      assert.ok(
+        elbow > 0.013 * frame.scale && elbow > middle * 0.45,
+        name + ' pinched elbow ' + elbow + ' vs ' + middle,
+      );
+    }
     assert.ok(p.every(Number.isFinite));
     let peak = 0;
     for (let i = 0; i < p.length; i++) {
@@ -153,7 +214,7 @@ for (const name of ids) {
       if (face(p, i, normal).dot(original.fromArray(rest, i)) <= 0)
         assert.fail(name + ' ' + label + ' reversed skin triangle ' + i / 3);
     }
-    if (![...channels, ...keys(proportions)].some((c) => r[c] !== 0)) {
+    if (![...channels, ...keys(shaping)].some((c) => r[c] !== 0)) {
       const litres = (1000 * (volume(p, f) - base)) / frame.scale ** 3;
       assert.ok(Math.abs(litres - r.litres) < 0.06, name + ' ' + label + ' volume drift: ' + litres);
     }
@@ -219,6 +280,16 @@ for (const name of ids) {
     skin.skeleton.dispose();
     verified++;
   }
+  for (const pattern of ['natural', 'lower', 'wide', 'close']) {
+    const free = chest.get(pattern + '-free')!,
+      held = chest.get(pattern + '-held')!;
+    assert.ok(free.drop > held.drop + 0.003 * frame.scale, name + ' ' + pattern + ' support failed to reduce drop');
+    assert.ok(
+      chest.get(pattern + '-lift')!.up > held.up + 0.008 * frame.scale,
+      name + ' ' + pattern + ' lift ineffective',
+    );
+  }
+  assert.ok(chest.get('wide-2L')!.side > chest.get('close-2L')!.side, name + ' bust distribution swapped');
   // A direction swap can leave volumes looking plausible while inflating
   // the wrong side of the arm. Check the actual registered muscle fields.
   function travel(key: string) {

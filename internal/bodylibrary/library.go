@@ -76,7 +76,7 @@ func Open(root, projectDir string) (*Library, error) {
 	for _, frame := range l.Frames {
 		for _, name := range builds {
 			key := frame + "-" + strings.ToLower(name)
-			recipe := Recipe{"gravity": true, "pattern": "front"}
+			recipe := Recipe{"gravity": true, "pattern": "front", "bustGravity": true, "bustPattern": "natural"}
 			for k := range l.Limits {
 				recipe[k] = float64(0)
 			}
@@ -115,6 +115,12 @@ func Open(root, projectDir string) (*Library, error) {
 				b.Recipe[k] = float64(0)
 			}
 		}
+		if _, present := b.Recipe["bustPattern"]; !present && b.Recipe != nil {
+			b.Recipe["bustPattern"] = "natural"
+		}
+		if _, present := b.Recipe["bustGravity"]; !present && b.Recipe != nil {
+			b.Recipe["bustGravity"] = true
+		}
 		if err := l.validate(b); err != nil {
 			return nil, err
 		}
@@ -145,13 +151,21 @@ func (l *Library) validate(b Body) error {
 	if _, ok := b.Recipe["gravity"].(bool); !ok {
 		return fmt.Errorf("%s needs gravity true or false", b.Key)
 	}
+	if _, ok := b.Recipe["bustGravity"].(bool); !ok {
+		return fmt.Errorf("%s needs bustGravity true or false", b.Key)
+	}
+	switch b.Recipe["bustPattern"] {
+	case "natural", "lower", "wide", "close":
+	default:
+		return fmt.Errorf("%s needs bustPattern natural, lower, wide or close", b.Key)
+	}
 	switch b.Recipe["pattern"] {
 	case "front", "lower", "flanks", "even":
 	default:
 		return fmt.Errorf("%s needs pattern front, lower, flanks or even", b.Key)
 	}
 	for k := range b.Recipe {
-		if _, ok := l.Limits[k]; !ok && k != "gravity" && k != "pattern" {
+		if _, ok := l.Limits[k]; !ok && k != "gravity" && k != "pattern" && k != "bustPattern" && k != "bustGravity" {
 			return fmt.Errorf("unknown body control %q", k)
 		}
 	}

@@ -173,10 +173,12 @@ func TestEarlierBodyRecipesKeepTheirShapeAndApproval(t *testing.T) {
 	}
 	b.Key = "original-guard"
 	b.Custom = true
-	controls := []string{"shoulderSpan", "upperMass", "hipSpan", "bust", "bustLift", "waistCinch"}
+	controls := []string{"shoulderSpan", "upperMass", "hipSpan", "bust", "bustSupport", "bustLift", "waistCinch"}
 	for _, k := range controls {
 		delete(b.Recipe, k)
 	}
+	delete(b.Recipe, "bustGravity")
+	delete(b.Recipe, "bustPattern")
 	doc := project{Schema: schema, Approved: []string{b.Key}, Custom: []Body{b}}
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -196,5 +198,35 @@ func TestEarlierBodyRecipesKeepTheirShapeAndApproval(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(l.File); string(got) != string(raw) {
 		t.Fatal("opening the file rewrote the project")
+	}
+	if bodies[0].Recipe["bustGravity"] != true || bodies[0].Recipe["bustPattern"] != "natural" {
+		t.Fatal("missing defaults for a legacy recipe")
+	}
+}
+
+func TestBustAndAbdomenSettingsRoundTripIndependently(t *testing.T) {
+	dir := t.TempDir()
+	l := openGame(t, dir)
+	edits := Recipe{
+		"bust": .8, "bustPattern": "wide", "bustSupport": .35, "bustLift": .45, "bustGravity": false,
+		"litres": 1.4, "pattern": "flanks", "support": .65, "gravity": true,
+	}
+	_, err := l.Save(SaveRequest{Key: "fitted", Frame: "f_med_unw", Template: "Corset", Recipe: edits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := openGame(t, dir).Lookup("fitted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range edits {
+		if saved.Recipe[key] != value {
+			t.Fatalf("%s changed from %v to %v", key, value, saved.Recipe[key])
+		}
+	}
+	for field, value := range (Recipe{"bustPattern": "flanks", "bustSupport": 1.1, "bustGravity": "off"}) {
+		if _, err := l.Save(SaveRequest{Key: "fitted", Replace: true, Recipe: Recipe{field: value}}); err == nil {
+			t.Fatalf("accepted %s=%v, which the viewer cannot display", field, value)
+		}
 	}
 }

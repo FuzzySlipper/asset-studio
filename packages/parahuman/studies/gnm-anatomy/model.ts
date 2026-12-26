@@ -13,7 +13,7 @@ import { vertexNormals } from '../../src/cloth/geometry';
 import { editable, joint, smooth, smoothDelta, preserveFolds } from './geometry';
 import { bindBones, landmarks, sculpt } from './proportions';
 
-import { arms, channels, keys, proportions, type Recipe } from './recipes';
+import { arms, channels, keys, shaping, type Recipe } from './recipes';
 export { blank, channels, examples, type Recipe } from './recipes';
 
 export interface FrameSource {
@@ -97,7 +97,7 @@ export function decode(data: FrameSource, id: string) {
     const top = Math.min(y - hip - 0.49 * (shoulderY - hip), hip + 0.945 * (shoulderY - hip) - y);
     return id.startsWith('f_') ? Math.max(short, top) : short;
   });
-  return { pack, fields, height, scale, kit, anchors: landmarks(pack, scale) };
+  return { pack, fields, height, scale, kit, anchors: landmarks(pack, scale, normal) };
 }
 export type Frame = ReturnType<typeof decode>;
 
@@ -116,6 +116,13 @@ export function evaluate({ pack, fields, scale, anchors }: Frame, r: Recipe) {
     add(c + 'Relief', r[c] * r.relief * (1 - Math.max(r.cover, 0)));
   }
   if (r.cover > 0) smoothDelta(delta, pack.skinTri, Math.round(10 * r.cover));
+  // At heroic sizes spread the concentrated loads into their neighbours
+  // before adding the continuous arm layer. Neutral recipes stay identical.
+  if (r.upperMass) {
+    const broad = delta.slice();
+    smoothDelta(broad, pack.skinTri, 28);
+    for (let i = 0; i < delta.length; i++) delta[i] += r.upperMass * (broad[i] - delta[i]);
+  }
   for (const c of channels) if (!(c in arms)) add(c, r[c]);
   for (const litres of [2, 4]) {
     const w = Math.max(0, 1 - Math.abs(litres - r.litres) / 2);
@@ -125,6 +132,24 @@ export function evaluate({ pack, fields, scale, anchors }: Frame, r: Recipe) {
       add(key + 'Wall', w * r.support);
     } else add(key, w);
   }
+  if (r.bust || r.bustLift) {
+    // A legacy pack cannot reproduce this recipe. Skipping the missing
+    // fields would export a different body under the same approved key.
+    if (!fields.bustBaseLift)
+      throw Error('Missing bust responses. Run studio parahuman bodies prepare on the Studio host to rebuild them.');
+    const target = r.bust * 2;
+    add('bustBaseLift', r.bustLift * Math.max(0, 1 - target));
+    for (const litres of [1, 2]) {
+      const w = Math.max(0, 1 - Math.abs(litres - target));
+      const prefix = 'bust_' + r.bustPattern + litres;
+      add(prefix, w);
+      if (r.bustGravity) {
+        add(prefix + 'Free', w * (1 - r.bustSupport));
+        add(prefix + 'Held', w * r.bustSupport);
+      }
+      add(prefix + 'Lift', w * r.bustLift);
+    }
+  }
   const result = pack.basePositions.map((v, i) => {
     const region = pack.regions[Math.floor(i / 3)];
     return editable(region) ? v + scale * delta[i] : v;
@@ -132,7 +157,7 @@ export function evaluate({ pack, fields, scale, anchors }: Frame, r: Recipe) {
   sculpt(pack, anchors, result, r);
   // Deeper changes around the neck and chest can squeeze several adjacent
   // creases. Stop as soon as their projected areas are positive again.
-  preserveFolds(pack, result, keys(proportions).some((key) => r[key]) ? 18 : 6);
+  preserveFolds(pack, result, keys(shaping).some((key) => r[key]) ? 18 : 6);
   return { points: result, bones: bindBones(pack, anchors, r) };
 }
 export type Surface = { points: Float32Array; bones: ExternalBodyPack['bones'] };

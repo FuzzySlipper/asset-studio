@@ -1,11 +1,12 @@
 import { muscleMaps, physiqueFields } from './physique';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { parseAspack } from '../../src/kernel/pack-reader';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { unpackExternalBodyPack, unpackExternalBodyLod } from '../../src/kernel/metahuman-kernel';
 import { openClothDevice } from '../../src/cloth/solver';
 import { abdomenFields } from './abdomen';
+import { bustFields } from './bust';
 import { readAtlas } from './atlas';
 import { armFields } from './arm';
 import { joint } from './geometry';
@@ -39,7 +40,11 @@ export async function bake(
       const extra = join(inputs, id + '.physique.gz');
       const solvePrimary = !reuse || !existsSync(cache);
       const solveBody = !reuse || !existsSync(extra);
-      if (!solvePrimary && !solveBody) continue;
+      const previous: Record<string, string> | undefined = solveBody
+        ? undefined
+        : JSON.parse(gunzipSync(readFileSync(extra)).toString());
+      const solveBust = !previous?.bustBaseLift;
+      if (!solvePrimary && !solveBody && !solveBust) continue;
       const bytes = readFileSync(gnm ? join(inputs, id + '.aspack') : join(inputs, id, 'metahuman.aspack'));
       const high = gnm ? undefined : readFileSync(join(inputs, id, 'metahuman-high.aspack'));
       const body = unpackExternalBodyPack(new Uint8Array(bytes));
@@ -58,8 +63,9 @@ export async function bake(
         }
         return fields;
       }
-      if (solveBody) {
-        const fields = encode(await physiqueFields(device, body, atlas, maps));
+      if (solveBody || solveBust) {
+        const fields = previous ?? encode(await physiqueFields(device, body, atlas, maps));
+        Object.assign(fields, encode(await bustFields(device, body)));
         writeFileSync(extra, gzipSync(JSON.stringify(fields), { level: 2 }));
         console.log(id, 'new body fields', Object.keys(fields).length);
       }

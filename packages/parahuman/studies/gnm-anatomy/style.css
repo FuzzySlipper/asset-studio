@@ -387,16 +387,19 @@ a {
 #shape .control {
   grid-template-columns: 98px minmax(0, 1fr) 44px;
 }
-#shape .row {
+#shape .row,
+#bust .row {
   margin-top: 12px;
 }
-#shape .row h2 {
+#shape .row h2,
+#bust .row h2 {
   margin-bottom: 0;
 }
 #shape > h2 {
   margin: 14px 0 0;
 }
-#shape p {
+#shape p,
+#bust p {
   font-size: 12px;
   color: var(--muted);
 }
@@ -409,6 +412,15 @@ a {
 }
 #group {
   flex-wrap: nowrap;
+}
+#bust-pattern {
+  margin: 10px 0;
+}
+#bust .control {
+  grid-template-columns: 67px minmax(0, 1fr) 56px;
+}
+#bust output {
+  white-space: nowrap;
 }
 #arms .control,
 #fat .control,

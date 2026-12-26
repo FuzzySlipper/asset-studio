@@ -22,7 +22,8 @@ const bodyUsage = `usage: studio parahuman bodies COMMAND [--project DIR] [--jso
                            for an original frame or to change the source frame.
   save KEY --frame FRAME [--template Titan|Hourglass|Corset] [--set field=value]...
                            Shape controls (0 to 1): shoulderSpan, upperMass,
-                           hipSpan, bust, bustLift and waistCinch.
+                           hipSpan, waistCinch, bust, bustSupport and bustLift.
+                           bustPattern=natural|lower|wide|close and bustGravity=true|false.
   select KEY...            Replace the approved set. --file PATH reads one key
                            per line. Use --none for a deliberately empty set.
   add KEY...               Approve shared or previously removed bodies
@@ -129,9 +130,9 @@ func runBodies(args []string) error {
 				return fmt.Errorf("expected --set field=value")
 			}
 			switch field {
-			case "pattern":
+			case "pattern", "bustPattern":
 				edits[field] = value
-			case "gravity":
+			case "gravity", "bustGravity":
 				edits[field], err = strconv.ParseBool(value)
 			default:
 				edits[field], err = strconv.ParseFloat(value, 64)

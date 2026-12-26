@@ -42,11 +42,11 @@ export const proportions = {
   shoulderSpan: 'Shoulder span',
   upperMass: 'Upper mass',
   hipSpan: 'Hip span',
-  bust: 'Bust volume',
-  bustLift: 'Bust lift',
   waistCinch: 'Waist cinch',
 };
-export type Proportion = keyof typeof proportions;
+export const bustControls = { bust: 'Volume', bustSupport: 'Support', bustLift: 'Lift' };
+export const shaping = { ...proportions, ...bustControls };
+export type Proportion = keyof typeof shaping;
 export type Channel = keyof typeof labels;
 export const keys = <T extends object>(group: T) => Object.keys(group) as (keyof T)[];
 export const channels = keys(labels);
@@ -56,22 +56,23 @@ export type Recipe = Record<Channel | Proportion, number> & {
   litres: number;
   support: number;
   gravity: boolean;
+  bustPattern: 'natural' | 'lower' | 'wide' | 'close';
+  bustGravity: boolean;
 };
 export const blank: Recipe = {
-  ...(Object.fromEntries([...channels, ...keys(proportions)].map((c) => [c, 0])) as Record<
-    Channel | Proportion,
-    number
-  >),
+  ...(Object.fromEntries([...channels, ...keys(shaping)].map((c) => [c, 0])) as Record<Channel | Proportion, number>),
   relief: 0,
   pattern: 'front',
   litres: 0,
   support: 0,
   gravity: true,
+  bustGravity: true,
+  bustPattern: 'natural',
 };
 export const limits = { ...catalog.limits, ...catalog.proportions };
 // Authoring shortcuts stay out of the project's approved defaults.
 export const templates: Record<string, Recipe> = Object.fromEntries(
-  Object.entries(catalog.templates).map(([name, edits]) => [name, { ...blank, ...edits }]),
+  Object.entries(catalog.templates).map(([name, edits]) => [name, { ...blank, ...edits } as Recipe]),
 );
 export const examples: Record<string, Recipe> = Object.fromEntries(
   Object.entries(catalog.physiques).map(([name, edits]) => [name, { ...blank, ...edits } as Recipe]),

@@ -31,6 +31,7 @@ import {
   describeFrame,
   limits,
   proportions,
+  bustControls,
   templates,
 } from './recipes';
 import { projectLibrary, type ConfiguredBody } from './project';
@@ -214,7 +215,7 @@ async function start() {
     row.append(input, out);
     get(group).append(row);
   }
-  for (const [group, list] of Object.entries({ arms, legs, trunk, fat, proportions })) {
+  for (const [group, list] of Object.entries({ arms, legs, trunk, fat, proportions, bustControls })) {
     for (const [key, label] of Object.entries(list)) {
       const channel = key as keyof typeof limits;
       const [min, max] = limits[channel];
@@ -225,6 +226,12 @@ async function start() {
   control('abdomen', 'support', 'Support', 0, 1);
   control('arms', 'relief', 'Definition', 0, 1);
   const gravity = get('gravity') as HTMLInputElement;
+  const bustGravity = get('bust-gravity') as HTMLInputElement;
+  bustGravity.onchange = () => {
+    recipe.bustGravity = bustGravity.checked;
+    example = '';
+    update();
+  };
   gravity.onchange = () => {
     recipe.gravity = gravity.checked;
     example = '';
@@ -265,10 +272,15 @@ async function start() {
       const n = Number(recipe[key]);
       input.value = String(n);
       input.nextElementSibling!.textContent =
-        key === 'litres' ? (n * frame.scale ** 3).toFixed(1) + ' L' : Math.round(n * 100) + '%';
+        key === 'litres' || key === 'bust'
+          ? (n * (key === 'bust' ? 2 : 1) * frame.scale ** 3).toFixed(key === 'bust' ? 2 : 1) + ' L'
+          : Math.round(n * 100) + '%';
     }
     gravity.checked = recipe.gravity;
     sliders.get('support')!.disabled = !recipe.gravity;
+    bustGravity.checked = recipe.bustGravity;
+    sliders.get('bustSupport')!.disabled = !recipe.bustGravity;
+    select('bust-pattern', recipe.bustPattern);
     if (meta) keys(dimensions).forEach((key, i) => select(key, name.split('_')[i]));
     else select('frame', name);
     const approved = project?.status(name, recipe);
@@ -285,7 +297,7 @@ async function start() {
     if (pair[1].update(surface)) pair[1].pose(pose, correctives.checked);
     shade(pos);
 
-    const shapeView = !get('shape').hidden;
+    const shapeView = !get('shape').hidden || !get('bust').hidden;
     const measures: [string, number][] = [['Height', frame.height]];
     if (shapeView) {
       const d = dimensionsOf(frame.anchors, pos);
@@ -344,6 +356,13 @@ async function start() {
   });
   get('clear-shape').onclick = () => {
     for (const key of keys(proportions)) recipe[key] = 0;
+    example = '';
+    update();
+  };
+  get('clear-bust').onclick = () => {
+    for (const key of keys(bustControls)) recipe[key] = 0;
+    recipe.bustGravity = true;
+    recipe.bustPattern = 'natural';
     example = '';
     update();
   };
@@ -421,7 +440,7 @@ async function start() {
   tab('shape');
   choices('focus', (key) => {
     focus = key;
-    if (key !== 'Full' && get('shape').hidden)
+    if (key !== 'Full' && get('shape').hidden && get('bust').hidden)
       tab(key === 'Arm' ? 'arms' : key === 'Belly' ? 'belly' : key === 'Legs' ? 'legs' : 'trunk');
     zoom = 1;
     if (key === 'Belly') {
@@ -447,6 +466,10 @@ async function start() {
   choices('pattern', (key) => {
     example = '';
     recipe.pattern = key as Recipe['pattern'];
+  });
+  choices('bust-pattern', (key) => {
+    example = '';
+    recipe.bustPattern = key as Recipe['bustPattern'];
   });
   get('clear').onclick = () => {
     example = 'Original';

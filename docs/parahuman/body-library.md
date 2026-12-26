@@ -24,13 +24,20 @@ Select any source frame, then open **Shape**. **Titan**, **Hourglass** and **Cor
 | Control | Recipe key | Effect |
 | --- | --- | --- |
 | Shoulder span | `shoulderSpan` | Widens the clavicles, upper rib cage and arm sockets. Both arm chains move with their shoulders. |
-| Upper mass | `upperMass` | Adds bulk around the upper chest, back, shoulders and arms. Use the torso and arm controls to bring out specific muscles. |
+| Upper mass | `upperMass` | Adds a continuous layer around the upper chest, back, shoulders and arms. As it grows, individual arm loads spread into their neighbours. The elbow gains thickness and the forearm tapers to the wrist. |
 | Hip span | `hipSpan` | Widens the pelvis and upper thighs, carrying the leg joints with them. The flare stops below the waist. |
-| Bust volume | `bust` | Adds width and depth locally over the front ribs, independently of weight and hip width. |
-| Bust lift | `bustLift` | Moves the volume upward and inward for a more supported profile. |
+| Bust volume | `bust` | Adds regional soft tissue on both sides of the chest using a precomputed NeDO pressure response. |
+| Bust support | `bustSupport` | Interpolates between free settling and a support under the lower tissue. Available when gravity is on. |
+| Bust lift | `bustLift` | Raises the tissue and draws it inward. Lift also acts on the original shape at zero added volume. |
 | Waist cinch | `waistCinch` | Pulls in the lower ribs and waist, tapering out to the pelvis. Use the resulting body as the surface underneath a fitted garment. |
 
-All six controls run from 0 to 1. Zero preserves the existing tissue solve. **Reset shape** clears only these six controls. Use **Clear edits** in the expanded preset controls to restore the unedited frame. The Shape panel measures approximate rest-pose widths and chest depth in centimetres. These are straight-line dimensions, not circumferences. **Pin left** keeps a reference through edits and pose changes.
+All seven numeric controls run from 0 to 1. **Reset shape** clears the four structural controls. **Reset bust** clears the chest edits. Use **Clear edits** in the expanded preset controls to restore the unedited frame. The Shape and Bust panels measure approximate rest-pose widths and chest depth in centimetres. **Pin left** keeps a reference through edits and pose changes.
+
+### Compare soft tissue at a fixed volume
+
+Pick **Hourglass** and then **Torso → Side → Raise**. In **Bust**, set support and lift to zero, leave **Settle under gravity** checked and pin the result. Increase support to see how the lower tissue is held. Add lift to bring it up and inward. Compare **Natural**, **Low**, **Wide** and **Close** to change the pressure distribution. Uncheck gravity to inspect the initial inflated shape. The belly has separate controls.
+
+The displayed litres are a combined target for both sides before settling. A recipe value of `bust=1` targets two litres at 1.70 m, scaled by the cube of relative stature. `bustPattern` accepts `natural`, `lower`, `wide` and `close`. `bustGravity` defaults to `true`. The original skin already has its own shape, so only the change in settling due to additional tissue is applied. These are static authoring approximations. Game physics are unnecessary.
 
 For a corseted outfit, save the unbound and dressed builds under separate keys. Fit the clothing to the dressed mesh. The cinch is a static shape and has no garment geometry or pressure simulation. Check arm clearance, folds and clothing fit on the poses the game uses.
 
@@ -59,6 +66,8 @@ studio parahuman bodies save champion --frame m_med_nrw --template Titan
 studio parahuman bodies save scout --frame f_med_unw --template Hourglass
 studio parahuman bodies save courtier --frame f_med_unw --template Corset --set waistCinch=0.75
 studio parahuman bodies save scout-formal --from scout --set bustLift=0.9 --set waistCinch=0.8
+studio parahuman bodies save scout-soft --from scout --set bust=0.75 --set bustPattern=lower \
+  --set bustSupport=0.1 --set bustLift=0 --set bustGravity=true
 ```
 
 ### Example with exactly 30 approvals
@@ -102,3 +111,5 @@ The regular `pnpm build` and Go build include the editor and batch worker. The c
 ```
 
 A fresh solve uses the [local MetaHuman extractor](body-kernels.md#metahuman-base-extraction-local-ue-install) and downloads the muscle atlas on first use. Set `METAHUMAN_FIXED_DIR` if automatic discovery misses the DNA directory. The portable HTML or GLB download alone does not contain the build folder. To check availability, run `studio parahuman bodies list --json | jq .ready`. After preparation the editor and exports use the saved responses, with no live NeDO solve or running Unreal Editor.
+
+For study builds predating the Bust tab, run `node packages/parahuman/studies/gnm-anatomy/build.mjs --reuse` before `prepare --from` to add the missing responses. Older saved recipes inherit Natural distribution, gravity and zero support. Re-export custom builds that used upper mass, bust volume or lift to pick up the revised shapes.
