@@ -4,9 +4,10 @@ import { globe, type Eye } from './eyes';
 import type { Mesh } from './model';
 import { poses, type Pose } from './sequences';
 
-export function contacts(meshes: Mesh[]) {
-  const head = meshes[0],
-    anatomy = head.anatomy!;
+// Both the live blink fit and the export reducer need the outer lid,
+// excluding the cap that closes the socket inside the head.
+export function lidTopology(head: Mesh) {
+  const anatomy = head.anatomy!;
   const next: Set<number>[] = Array.from({ length: head.offset + head.count }, () => new Set());
   const tri = Uint16Array.from(head.triangles, (i) => head.map[i] + head.offset);
   for (let i = 0; i < tri.length; i += 3)
@@ -21,6 +22,13 @@ export function contacts(meshes: Mesh[]) {
   const edge = new Set(anatomy.eyes.flatMap((e) => [...e.upper, ...e.lower]));
   const exterior = new Set([anatomy.bridge]);
   for (const i of exterior) for (const j of next[i]) if (!edge.has(j)) exterior.add(j);
+  return { next, edge, exterior };
+}
+
+export function contacts(meshes: Mesh[]) {
+  const head = meshes[0],
+    anatomy = head.anatomy!;
+  const { next, exterior } = lidTopology(head);
   const lids = anatomy.eyes.map((e) =>
     lidContact(meshes, e, neighborhood(next, e.upper, e.lower, e.inner, exterior)),
   );

@@ -80,8 +80,16 @@
         <p id="note"></p>
         <div id="game-export" class="row">
           <select id="game-profile" aria-label="Parahuman rig">
-            <option value="mpfb-123">Parahuman · full body</option>
-            <option value="mpfb-57-fps">FPS · limbs only</option>
+            <option value="mpfb-123">Full body</option>
+            <option value="mpfb-57-fps">FPS limbs</option>
+          </select>
+          <select id="game-budget" aria-label="Game GLB triangle budget" title="Target triangles for the whole export">
+            <option value="">Original</option>
+            <option value="60000">60k tris</option>
+            <option value="30000">30k tris</option>
+            <option value="15000">15k tris</option>
+            <option value="8000">8k tris</option>
+            <option value="4000">4k tris</option>
           </select>
           <button id="game" title="Export A on the selected Motion Builder rig">Game GLB</button>
         </div>
@@ -214,7 +222,8 @@
             start the FLAC at the beginning of the Speech clip.
           </p>
           <p>
-            Game GLB fits A to Motion Builder. Full body keeps eye joints, blink and two talking shapes.
+            Game GLB fits A to Motion Builder. Original keeps the source geometry. Pick a triangle budget to
+            simplify the exported copy. Full body keeps eye joints, blink and two talking shapes.
             FPS exports arms and legs on the 57-joint profile. Use the GLB as your reference rig
             for a matching motion pack. Neither includes study animation or the preview outfit.
           </p>

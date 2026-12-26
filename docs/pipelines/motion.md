@@ -7,13 +7,13 @@
 
 ### Fitted MetaHuman characters
 
-In the [character study](../../packages/parahuman/studies/metahuman-faces/README.md#game-glb-and-motion-builder) choose **Parahuman · full body → Game GLB** and use the result as the reference. The full profile is still named `mpfb-123` and contains 125 joints including the eyes. Bake once per distinct bind pose. The separate **Animated character GLB** uses the original 342 joints.
+In the [character study](../../packages/parahuman/studies/metahuman-faces/README.md#game-glb-and-motion-builder) choose **Full body → Game GLB** and use the result as the reference. The full profile is still named `mpfb-123` and contains 125 joints including the eyes. Bake once per distinct bind pose. The separate **Animated character GLB** uses the original 342 joints.
 
 ```bash
 studio motion bake docs/motion/specs/walk.motion.json --reference-rig actor.glb --rig mpfb-123 --skeleton-only --out walk.glb
 ```
 
-For an existing camera-relative pack, export **FPS · limbs only**, then use that GLB as the reference for `studio motion retarget --all-clips --first-person --rig mpfb-57-fps`. Set the source forward axis, source eye anchor and target eye anchor in metres. The latter is stored in `asset.extras.eyeMidpoint`. Verify grip and trigger contact separately.
+For an existing camera-relative pack, export **FPS limbs**, then use that GLB as the reference for `studio motion retarget --all-clips --first-person --rig mpfb-57-fps`. Set the source forward axis, source eye anchor and target eye anchor in metres. The latter is stored in `asset.extras.eyeMidpoint`. Verify grip and trigger contact separately.
 
 ### Before placing a first-person weapon
 
@@ -59,6 +59,7 @@ studio motion bake     <spec.motion.json> --rig mpfb-123 --skeleton-only --refer
 
 ## Dev Log
 
+- 2026-12-26: The character study now labels its two Game GLB profiles Full body and FPS limbs. The five mesh budgets keep one bind per profile. The comparison pairs the source with the selected budget on a shared clock for testing poses.
 - 2026-12-26: Preserve reference rest transforms on matching MPFB rigs and carry unkeyed palm joints with the wrist. Reopened 76 first-person clips on each of three builds. Worst middle knuckle displacement was 0.47 mm and finger axis error was 0.13 degrees over 39,930 hand samples at 60 Hz. This measures joints only. Weapon contact needs a separate grip test.
 - 2026-12-24: Documented the 125-bone Parahuman character clip route (`extract` → `motion-spec/1` → `validate --strict` → `bake --reference-rig` → unprimed critique), the raw `studio motion retarget` Mixamo `Armature.001` / Z-up `Armature` limitation, and the `>= 4 s` loop blink-rate rule (applied to fighters 457/459/460/466/469/470).
 

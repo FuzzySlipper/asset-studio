@@ -12,7 +12,7 @@ export interface ReductionPlan {
 }
 
 /** Retain complete vertices, including every morph, weight and UV seam. */
-function compact(indices: Uint32Array): ReductionPlan {
+export function compact(indices: Uint32Array): ReductionPlan {
   const source = Uint32Array.from(new Set(indices));
   const map = new Map<number, number>();
   source.forEach((v, i) => map.set(v, i));
@@ -43,7 +43,7 @@ export function applyReduction(geometry: BufferGeometry, plan: ReductionPlan): B
 
 // A collapse near a thin fold or fingertip can turn a closed surface into a
 // doubled sheet. Mark that neighborhood for the next pass in welded space.
-function openCorners(tri: Uint32Array, uvMap: Uint16Array | Uint32Array, count: number): Set<number> {
+export function openCorners(tri: Uint32Array, uvMap: Uint16Array | Uint32Array, count: number, allowBoundary = false): Set<number> {
   const edges = new Set<number>(), bad = new Set<number>();
   for (let t = 0; t < tri.length; t += 3) {
     for (let j = 0; j < 3; j++) {
@@ -53,6 +53,7 @@ function openCorners(tri: Uint32Array, uvMap: Uint16Array | Uint32Array, count: 
       edges.add(key);
     }
   }
+  if (allowBoundary) return bad;
   for (const key of edges) {
     const a = Math.floor(key / count), b = key % count;
     if (!edges.has(b * count + a)) { bad.add(a); bad.add(b); }

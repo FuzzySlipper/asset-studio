@@ -766,6 +766,7 @@ async function start() {
       points = result(frame, 0),
       r = effective(0);
     const take = animated ? motion.recording?.take : undefined;
+    const triangles = profile ? Number((get('game-budget') as HTMLSelectElement).value) || undefined : undefined;
     try {
       notice('Baking character…');
       const maps = texturing ? await skinMaps(frame.name) : undefined;
@@ -778,7 +779,7 @@ async function start() {
         maps,
         animated || profile ? rig() : undefined,
         take,
-        profile ? { profile, template: catalog.rigs } : undefined,
+        profile ? { profile, template: catalog.rigs, triangles } : undefined,
       );
       download(
         file,
@@ -786,6 +787,7 @@ async function start() {
           '-' +
           body.build.key +
           (profile ? '-' + profile : take ? '-synced' : animated ? '-animated' : '') +
+          (triangles ? '-' + triangles / 1000 + 'k' : '') +
           '.glb',
         'model/gltf-binary',
       );

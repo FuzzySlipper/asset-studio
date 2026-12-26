@@ -179,14 +179,14 @@ export async function checkCharacters(
       const f = fitted(faces[index], body, c.registration, meshes[0]);
       const recipe = resolveTissue(looks.Open, all, shaped);
       const { points } = evaluate(model, f, recipe);
-      await checkGame(c.rigs, meshes, f.name, body, recipe, points, animate);
+      await checkGame(c.rigs, meshes, f.name, body, recipe, points, animate, index);
       await roundTrip(meshes, f, body, points, recipe, asset);
       if (index % 6 === 0) await roundTrip(meshes, f, body, points, recipe, asset, animate, takes[index / 6]);
     } else {
       const f = fitted(faces[index], body, c.registration, meshes[0]);
-      await checkGame(c.rigs, meshes, f.name, body, r, evaluate(model, f, r).points, animate);
+      await checkGame(c.rigs, meshes, f.name, body, r, evaluate(model, f, r).points, animate, index);
     }
     console.log(id, 'character fits passed');
   }
-  console.log(pairs, 'character fits, six static, three animated and 36 game GLBs checked');
+  console.log(pairs, 'character fits, six static, three animated, 36 original and 36 reduced game GLBs checked');
 }

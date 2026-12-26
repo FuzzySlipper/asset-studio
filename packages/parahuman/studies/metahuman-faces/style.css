@@ -304,9 +304,10 @@ select {
 #game-export {
   margin: 9px 0 3px;
 }
-#game-profile {
+#game-export select {
   min-width: 0;
   font-size: 12px;
+  padding-inline: 5px;
 }
 #game-export #game {
   color: #b9eee4;

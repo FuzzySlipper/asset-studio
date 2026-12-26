@@ -60,68 +60,99 @@ export async function checkGame(
   recipe: Recipe,
   points: Float32Array,
   animate: Animator,
+  index: number,
 ) {
   const pivots = eyePositions(body, shapes[0], points);
   const world = joined(body, shapes[0], points).points;
-  for (const profile of ['mpfb-123', 'mpfb-57-fps'] as const) {
-    const bytes = await exportCharacter(shapes, points, name, recipe, body, undefined, animate, undefined, {
-      profile,
-      template,
-    });
-    const { scene, parser, animations } = await new GLTFLoader().parseAsync(bytes, '');
-    const fps = profile === 'mpfb-57-fps';
-    const { asset, skins, meshes } = parser.json;
-    assert.equal(asset.extras.rigProfile, profile);
-    assert.equal(skins.length, 1);
-    assert.equal(meshes.length, fps ? 1 : 4);
-    assert.equal(animations.length, 0);
-    const skin = scene.getObjectByName('Character') as SkinnedMesh;
-    const { bones } = skin.skeleton;
-    assert.equal(bones.length, fps ? 57 : 125);
-    const spec = fps ? template.fps : template.standard;
-    assert.deepEqual(
-      bones.map((b) => b.userData.name),
-      spec.map((b) => b.name),
-    );
-    for (const [i, b] of bones.entries()) if (spec[i].parent) assert.equal(b.parent!.userData.name, spec[i].parent);
-    const weights = skin.geometry.getAttribute('skinWeight'),
-      joints = skin.geometry.getAttribute('skinIndex');
-    const p = new Vector3(),
-      q = new Vector3();
-    for (let i = 0; i < weights.count; i++) {
-      let sum = 0;
-      for (let k = 4 * i; k < 4 * i + 4; k++) {
-        if (!(weights.array[k] >= 0 && joints.array[k] < bones.length)) assert.fail('invalid weight or joint');
-        sum += weights.array[k];
+  const target = [4000, 8000, 15000, 30000, 60000][index % 5];
+  const positionKey = (v: Vector3) => v.toArray().join(',');
+  const positions = new Set<string>();
+  const point = new Vector3();
+  for (let i = 0; i < world.length; i += 3) positions.add(positionKey(point.fromArray(world, i)));
+  for (const profile of ['mpfb-123', 'mpfb-57-fps'] as const)
+    for (const triangles of [undefined, target]) {
+      const bytes = await exportCharacter(shapes, points, name, recipe, body, undefined, animate, undefined, {
+        profile,
+        template,
+        triangles,
+      });
+      const { scene, parser, animations } = await new GLTFLoader().parseAsync(bytes, '');
+      const fps = profile === 'mpfb-57-fps';
+      const { asset, skins, meshes } = parser.json;
+      assert.equal(asset.extras.rigProfile, profile);
+      assert.equal(skins.length, 1);
+      assert.equal(meshes.length, fps ? 1 : 4);
+      assert.equal(animations.length, 0);
+      const skin = scene.getObjectByName('Character') as SkinnedMesh;
+      const { bones } = skin.skeleton;
+      assert.equal(bones.length, fps ? 57 : 125);
+      const spec = fps ? template.fps : template.standard;
+      assert.deepEqual(
+        bones.map((b) => b.userData.name),
+        spec.map((b) => b.name),
+      );
+      for (const [i, b] of bones.entries()) if (spec[i].parent) assert.equal(b.parent!.userData.name, spec[i].parent);
+      const weights = skin.geometry.getAttribute('skinWeight'),
+        joints = skin.geometry.getAttribute('skinIndex');
+      const p = new Vector3(),
+        q = new Vector3();
+      const retained = new Set<string>();
+      if (triangles) {
+        let count = 0;
+        scene.traverse((o) => {
+          if (o instanceof Mesh) count += o.geometry.index!.count / 3;
+        });
+        assert.equal(count, asset.extras.triangles);
+        assert.ok(count <= triangles + 2 && count > triangles * 0.75, name + ' unexpected triangle count ' + count);
       }
-      if (Math.abs(sum - 1) > 1e-6) assert.fail('unnormalized game skin');
-      if (!fps) {
-        p.fromArray(world, 3 * body.frame.pack.uvMap[i]);
-        if (!(p.distanceTo(skin.getVertexPosition(i, q)) < 1e-5)) assert.fail('game bind changed shape');
+      for (let i = 0; i < weights.count; i++) {
+        let sum = 0;
+        for (let k = 4 * i; k < 4 * i + 4; k++) {
+          if (!(weights.array[k] >= 0 && joints.array[k] < bones.length)) assert.fail('invalid weight or joint');
+          sum += weights.array[k];
+        }
+        if (Math.abs(sum - 1) > 1e-6) assert.fail('unnormalized game skin');
+        if (triangles) {
+          p.fromBufferAttribute(skin.geometry.getAttribute('position'), i);
+          const key = positionKey(p);
+          if (!positions.has(key) || !(p.distanceTo(skin.getVertexPosition(i, q)) < 1e-5))
+            assert.fail('reduced game bind changed a retained point');
+          retained.add(key);
+        } else if (!fps) {
+          p.fromArray(world, 3 * body.frame.pack.uvMap[i]);
+          if (!(p.distanceTo(skin.getVertexPosition(i, q)) < 1e-5)) assert.fail('game bind changed shape');
+        }
       }
+      if (fps) {
+        assert.ok(weights.count < world.length / 3);
+        assert.equal(skin.morphTargetInfluences, undefined);
+        moveLimbs(skin);
+      } else {
+        if (triangles) {
+          const head = shapes[0],
+            { eyes, seal } = head.anatomy!;
+          for (const i of [...seal, ...eyes.flatMap((e) => [...e.upper, ...e.lower])]) {
+            p.fromArray(world, 3 * (i - head.offset));
+            assert.ok(retained.has(positionKey(p)), name + ' lost a contact vertex ' + i);
+          }
+        }
+        const mouth = scene.getObjectByName(shapes[1].name) as SkinnedMesh;
+        moveMorph(skin, 'blink_L', 1);
+        moveMorph(skin, 'blink_R', -1);
+        for (const key of ['mouth_open', 'mouth_oh']) for (const part of [skin, mouth]) moveMorph(part, key);
+        for (const [i, eye] of ['eye.L', 'eye.R'].entries()) {
+          const joint = bones.find((b) => b.userData.name === eye)!;
+          assert.ok(joint.getWorldPosition(p).distanceTo(pivots[i]) < 1e-5);
+          const globe = scene.getObjectByName(shapes[i + 2].name) as SkinnedMesh;
+          globe.getVertexPosition(0, p);
+          joint.rotateY(0.3);
+          scene.updateMatrixWorld(true);
+          assert.ok(globe.getVertexPosition(0, q).distanceTo(p) > 0.00001);
+        }
+      }
+      skin.skeleton.dispose();
+      scene.traverse((o) => {
+        if (o instanceof Mesh) o.geometry.dispose();
+      });
     }
-    if (fps) {
-      assert.ok(weights.count < world.length / 3);
-      assert.equal(skin.morphTargetInfluences, undefined);
-      moveLimbs(skin);
-    } else {
-      const mouth = scene.getObjectByName(shapes[1].name) as SkinnedMesh;
-      moveMorph(skin, 'blink_L', 1);
-      moveMorph(skin, 'blink_R', -1);
-      for (const key of ['mouth_open', 'mouth_oh']) for (const part of [skin, mouth]) moveMorph(part, key);
-      for (const [i, eye] of ['eye.L', 'eye.R'].entries()) {
-        const joint = bones.find((b) => b.userData.name === eye)!;
-        assert.ok(joint.getWorldPosition(p).distanceTo(pivots[i]) < 1e-5);
-        const globe = scene.getObjectByName(shapes[i + 2].name) as SkinnedMesh;
-        globe.getVertexPosition(0, p);
-        joint.rotateY(0.3);
-        scene.updateMatrixWorld(true);
-        assert.ok(globe.getVertexPosition(0, q).distanceTo(p) > 0.00001);
-      }
-    }
-    skin.skeleton.dispose();
-    scene.traverse((o) => {
-      if (o instanceof Mesh) o.geometry.dispose();
-    });
-  }
 }

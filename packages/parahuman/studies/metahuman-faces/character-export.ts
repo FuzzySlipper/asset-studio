@@ -8,6 +8,7 @@ import type { Animator } from './motion';
 import { clips } from './motion-export';
 import type { Take } from './lip-sync';
 import { prepareGame, type GameExport } from './game-export';
+import { reduceGame } from './game-lod';
 
 // Write the original atlas bytes through Three's binary writer. This works
 // in both Node and the browser and avoids re-encoding normal channels via
@@ -116,19 +117,22 @@ export async function exportCharacter(
       // Otherwise an export labelled for Motion Builder would carry the native rig.
       if (!animate) throw Error('Game export needs the facial rig to build the control shapes.');
       disposeGame = prepareGame(game, body, meshes, points, mesh, parts, animate);
+      const animations = game.demo?.(mesh) ?? [];
+      const triangles = game.triangles
+        ? await reduceGame(mesh, game.triangles, body.frame.pack, meshes[0], game.profile === 'mpfb-57-fps')
+        : undefined;
       exporter.register((writer) => ({
         afterParse() {
           const { json } = writer as unknown as {
             json: { asset: { extras: object }; skins: object[]; nodes: { skin?: number }[] };
           };
-          json.asset.extras = { rigProfile: game.profile, eyeMidpoint: mesh.userData.eyeAnchorRest };
+          json.asset.extras = { rigProfile: game.profile, eyeMidpoint: mesh.userData.eyeAnchorRest, triangles };
           // All parts bind to this one skeleton in the same model space.
           // Three emits a separate skin for each identical binding.
           for (const node of json.nodes) if (node.skin !== undefined) node.skin = 0;
           json.skins.length = 1;
         },
       }));
-      const animations = game.demo?.(mesh) ?? [];
       return (await exporter.parseAsync(mesh, { binary: true, trs: true, animations })) as ArrayBuffer;
     }
     for (const part of parts) head.attach(part);

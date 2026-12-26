@@ -72,12 +72,12 @@ All exports use metres. **Character GLB** and **Animated character GLB** keep th
 
 ## Game GLB and Motion Builder
 
-Fit a body to A, choose a rig under the body selectors and press **Game GLB**. Swap to export B. Save the character recipe alongside the GLB if you want to revise it. The exported surface stays at LOD 0. This step reduces the rig and facial controls, leaving mesh reduction to a later step.
+Fit a body to A, choose a rig and triangle budget under the body selectors, then press **Game GLB**. Swap to export B. Save the character recipe alongside the GLB if you want to revise it. **Original** keeps the full surface. A triangle target reduces only the exported mesh, leaving the authoring surface, atlas, animation rig and recipe intact.
 
 | Menu choice | Motion profile | Result |
 | --- | --- | --- |
-| Parahuman · full body | `mpfb-123` | 125 joints including `eye.L` and `eye.R`, four skin influences, four facial controls |
-| FPS · limbs only | `mpfb-57-fps` | 57 joints, trimmed arms and legs, no face. Each cut edge travels with its limb |
+| Full body | `mpfb-123` | 125 joints including `eye.L` and `eye.R`, four skin influences, four facial controls |
+| FPS limbs | `mpfb-57-fps` | 57 joints, trimmed arms and legs, no face. Each cut edge travels with its limb |
 
 The fit takes joint axes and hierarchy from the Studio Parahuman rig and joint centres from the edited body and sockets. It combines the source weights before reducing to four. The five spine joints become four, two neck joints become one and passive correctives share weight with nearby joints. This approximates the source bends. Check shoulders, hand grips and costume contact in the poses you intend to ship.
 
@@ -86,6 +86,7 @@ The fit takes joint axes and hierarchy from the Studio Parahuman rig and joint c
 ```bash
 study=packages/parahuman/studies/metahuman-faces
 node "$study/game.mjs" --recipe actor.character.json --out build/actor.glb
+node "$study/game.mjs" --recipe actor.character.json --triangles 15000 --out build/actor-15k.glb
 ./bin/studio motion bake docs/motion/specs/walk.motion.json --rig mpfb-123 \
   --reference-rig build/actor.glb --skeleton-only --out build/walk.glb
 node "$study/game.mjs" --recipe actor.character.json --rig mpfb-57-fps --out build/limbs.glb
@@ -95,6 +96,22 @@ Use `--study DIR` for a different prepared face directory. Both profiles record 
 
 **Face controls.** Rotate the eye bones around their fitted pivots. Drive `blink_L` and `blink_R` independently from 0 to 1. For simple talking, use `mouth_open` for the jaw and blend in `mouth_oh` for rounded vowels. Set both oral targets on the teeth mesh and skin together. Rusty Engine resolves the matching names to the same weight. Use `Animation.ReadMorphTargets` to look up their order and `Animation.SetMorphWeights` to set them on the instance. Its current pose player samples joint keys and expects the product to drive the facial weights.
 
+### Choosing a triangle budget
+
+The target covers all parts together, including eyes, mouth and any demo wardrobe. Counts are approximate and recorded in `asset.extras.triangles` on reduced exports. The exporter never adds triangles to reach a budget. All resolutions of the same fitted character can play the same clip pack.
+
+The examples started at 119,534–120,878 triangles each. The following are visual starting points from those four builds. Choose by screen coverage and retest on the game's actual cameras.
+
+| Target | What to check |
+| --- | --- |
+| 60k | Portraits and very close talking shots. Keeps most of the lid, lip, ear and hair detail. |
+| 30k | Nearby characters. Check the hairline and fingertips during a wave. |
+| 15k | Full-body gameplay. Strong silhouettes, visible simplification of curls, teeth and fingers in close view. |
+| 8k | Distant characters. The ear and nose outlines and palm shape become angular. |
+| 4k | Small background figures. Check for changes to identity, particularly in profile. |
+
+The reduction keeps source vertices with their original UVs, normals and joint weights. It sets separate budgets for head, hands and body, locking their shared boundaries. The eyelid and lip margins stay paired. Extra support loops and a small outward correction in the closed blink compensate for the flatter triangles over the cornea. Demo boots use the continuous shoe form below 50k and omit the laces and lining below 12k. No texture resizing, animation compression or runtime distance switching is applied.
+
 ### Four demo characters
 
 The local demo bake requires FFmpeg, Studio's wardrobe hair and MPFB packs, the CLI and the built Node worker. Use a fresh directory or one reserved for regenerated examples. Add `--only isaiah` to rebuild one character.
@@ -103,9 +120,12 @@ The local demo bake requires FFmpeg, Studio's wardrobe hair and MPFB packs, the 
 pnpm --filter @asset-studio/motion build
 pnpm --filter @asset-studio/node-worker build
 node packages/parahuman/studies/metahuman-faces/game.mjs --demo --out workspace/metahuman-faces/parahuman
+node packages/parahuman/studies/metahuman-faces/game.mjs --demo --compare --out workspace/metahuman-faces/comparison
 ```
 
 [The cast](demo-cast.json) pairs Bruce with Heavy, Zuri with Original, Isaiah with Titan and Jelena with Sprinter. Each directory contains a dressed `ID.glb` with **Walk**, **Wave**, **Crouch**, **Standing-Idle** and a silent **LookAndTalk** preview. Open it directly in a glTF player. The companion `ID_clips.glb` has just the skeleton and four body clips for testing external playback. The face example also supplies `ID.face.json`. Interpolate the named columns between adjacent sample times in seconds for Engine playback. The edited `ID.character.json` reopens the underlying resting shape in Studio. Hair, eyebrows, fitted boots and painted training clothes are demo additions.
+
+Use `--triangles 15000` with `--demo` to bake a single budget. Use `--compare` for the originals and five reduced versions. Open the resulting `index.html` directly. The left side shows the source. Switch the budget on the right at the same animation time, drag either view to orbit both, or choose **Wireframe**. **Blink** and **Vowel** pause at useful frames. **Save GLB** saves the mesh for that side including all five clips. This portable comparison embeds all selected GLBs. A single-character bake with `--only` makes a smaller page.
 
 These are baked assets for comparing against the rusty-parahuman demo cast in Engine. Keep them separate from `parahuman/1` procedural recipes, generated runtime packs and approved golden sheets.
 
@@ -129,8 +149,7 @@ Automatic analysis uses `xsada_face_base_fp32_v2_0_0.uasset` from the engine's S
 
 ## How it works
 
-- Both game profiles are reloaded on all 18 frames. The checks cover the joint hierarchy, weight bounds and sums, rest pose, socket pivots, blinking, oral movement and independent translation of all four FPS limbs.
-
+- Both game profiles are reloaded at original and reduced detail on all 18 frames. The checks cover triangle counts, retained contact vertices, the joint hierarchy, weight bounds and sums, rest pose, socket pivots, blinking, oral movement and independent translation of all four FPS limbs.
 - The source reader decodes the evaluated face state stored in each preset. The shared DNA supplies geometry layout and UVs. The head model couples 870 joint positions, 24,049 welded skin vertices, teeth and both eye meshes. The face states are in common identity coordinates before alignment to any particular body.
 - Jaw, chin and cheekbone controls use a regularized least-squares fit to the local geometry and bind-pose PCA basis. The other structural controls apply geometric constraints registered to the preset's own landmarks, pivots and ear skinning weights. The model approximates skeletal support without explicit skull geometry.
 - The eye fit samples the actual surface along rays from each eye joint. The margin moves along the new ray with the original signed clearance. The thicker fold follows the lid and blends into surrounding skin. The source cap behind the visible eyelid is occluded in the section view. The coupling ratios are authoring choices, not anatomical measurements.

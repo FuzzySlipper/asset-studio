@@ -55,7 +55,12 @@ export function baker(root: string, study: string) {
       }),
     );
   }
-  async function bake(pair: Comparison, profile: GameRig, cast?: { style: Uniform; clips: Uint8Array }) {
+  async function bake(
+    pair: Comparison,
+    profile: GameRig,
+    cast?: { style: Uniform; clips: Uint8Array },
+    triangles?: number,
+  ) {
     const { first: name } = pair,
       build = pair.bodies[0]!;
     const frame = decodeBody(loadSource(join(dataRoot, '.bodies'), build.frame), build.frame);
@@ -80,6 +85,7 @@ export function baker(root: string, study: string) {
         eyePositions(body, meshes[0], points),
         maps,
         meshes[0].anatomy!.brows,
+        triangles,
       );
       const motion = await demoMotion(cast.clips, meshes[1].name);
       demo = (skin: SkinnedMesh) => {
@@ -90,6 +96,7 @@ export function baker(root: string, study: string) {
     return new Uint8Array(
       await exportCharacter(meshes, points, name, r, body, maps, animate, undefined, {
         profile,
+        triangles,
         template: catalog.rigs,
         demo,
       }),

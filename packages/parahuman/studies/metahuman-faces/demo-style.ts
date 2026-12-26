@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { buildLastedShoes } from '../../src/kernel/lasted-shoes';
+import { applyReduction, compact } from '../../src/kernel/reduction';
 import { vertexNormals } from '../../src/cloth/geometry';
 import { join } from 'node:path';
 import {
@@ -210,7 +211,7 @@ function jersey(body: Body, style: Uniform, image: Uint8Array, brows: number[][]
   return { map, hem };
 }
 
-function boots(skin: SkinnedMesh, body: Body) {
+function boots(skin: SkinnedMesh, body: Body, triangles?: number) {
   const { pack } = body.frame;
   const at = (name: string) =>
     new Vector3().fromArray(body.surface.bones.find((b) => b.name === name)!.world, 12).toArray();
@@ -230,8 +231,26 @@ function boots(skin: SkinnedMesh, body: Body) {
     { style: 'laced-boots', heel: 0.32, shaft: 1.45, quality: 'low' },
   );
   const ids = new Map(skin.skeleton.bones.map((b, i) => [b.name, i]));
+  const form = shoes[0].shoe!;
+  // Independent collapses along overlapping leather panels can leave
+  // daylight through the boot. Switch to the same last's continuous
+  // outer surface before reducing a small character.
+  const simple = triangles !== undefined && triangles < 50000;
   for (const s of shoes) {
+    if (simple && triangles < 12000 && (s.name.endsWith('laces') || s.name.endsWith('lining'))) continue;
     const geo = new BufferGeometry();
+    if (simple && s.name === 'garment.boots') {
+      const [left, right] = form.forms;
+      const count = left.points.length / 3;
+      s.positions = new Float32Array([...left.points, ...right.points]);
+      s.indices = new Uint32Array([...left.tris, ...right.tris.map((i) => i + count)]);
+      s.normals = vertexNormals(s.positions, s.indices);
+      s.shares = {
+        names: [left.names, right.names],
+        bones: Array.from({ length: s.positions.length / 3 }, (_, i) => (i < count ? 0 : 1)),
+        shares: new Float32Array([...left.shares, ...right.shares]),
+      };
+    }
     geo.setAttribute('position', new BufferAttribute(s.positions, 3));
     // A few corners at the toe and heel collapse at low detail. Give
     // them their neighbour's normal on the same face to avoid a hard glint.
@@ -255,12 +274,12 @@ function boots(skin: SkinnedMesh, body: Body) {
     geo.setAttribute('skinIndex', new BufferAttribute(indices, 4));
     geo.setAttribute('skinWeight', new BufferAttribute(weights, 4));
     const color = s.name.endsWith('laces') ? '#c8b595' : s.name.endsWith('sole') ? '#18181c' : '#53392d';
-    const shoe = new SkinnedMesh(geo, new MeshStandardMaterial({ color, roughness: 0.75 }));
+    const surface = simple && s.name === 'garment.boots' ? applyReduction(geo, compact(s.indices)) : geo;
+    const shoe = new SkinnedMesh(surface, new MeshStandardMaterial({ color, roughness: 0.75 }));
     shoe.name = s.name;
     skin.add(shoe);
     shoe.bind(skin.skeleton);
   }
-  const form = shoes[0].shoe!;
   const p = body.surface.points,
     idx: number[] = [];
   const inside = (id: number) => form.hides(p[3 * id], p[3 * id + 1], p[3 * id + 2]);
@@ -280,6 +299,7 @@ export async function uniform(
   eyes: Vector3[],
   maps: { colorBytes: Uint8Array },
   brows: number[][],
+  triangles?: number,
 ) {
   const hair = await hairpiece(root, style, body, eyes);
   const { map, hem } = jersey(body, style, maps.colorBytes, brows);
@@ -311,7 +331,7 @@ export async function uniform(
       pos.setXYZ(i, surface[k], surface[k + 1], surface[k + 2]);
       normal.setXYZ(i, n[k], n[k + 1], n[k + 2]);
     }
-    boots(skin, body);
+    boots(skin, body, triangles);
     skin.skeleton.getBoneByName('head')!.attach(hair);
   };
 }

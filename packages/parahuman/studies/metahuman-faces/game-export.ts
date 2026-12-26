@@ -17,6 +17,7 @@ import { smooth } from '../gnm-anatomy/geometry';
 export interface GameExport {
   profile: GameRig;
   template: GameTemplate;
+  triangles?: number;
   demo?: (skin: SkinnedMesh) => AnimationClip[];
 }
 
