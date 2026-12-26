@@ -113,7 +113,8 @@ Renaming a model also renames it in the props made of it.
 The mesh of a model is called `<model>_model`, and its cubes `<model>`. The Engine's `rusty` packs the objects and refuses what would
 fall apart, such as cubes that touch only by an edge. Nothing is written then, nor where the export would go over anything but an earlier
 export of the same set: other definitions in `<set>.json`, a file that is there already, or a definition or an asset's file that
-another file beside it has. Keep the source in a folder the game does not load, such as the module's `source/`.
+another file beside it has. A file that the set's earlier export made and that it no longer has, such as the mesh of a prop that is
+breakable now, is removed. Keep the source in a folder the game does not load, such as the module's `source/`.
 
 ### Models
 

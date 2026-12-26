@@ -260,6 +260,9 @@ func runVoxelExportPropSet(args []string) error {
 	for _, path := range made.Paths() {
 		fmt.Println("  " + path)
 	}
+	if len(made.Removed) > 0 {
+		fmt.Println("removed from the export before: " + strings.Join(made.Removed, ", "))
+	}
 	if len(made.Elsewhere) > 0 {
 		fmt.Println("made elsewhere: " + strings.Join(made.Elsewhere, ", "))
 	}

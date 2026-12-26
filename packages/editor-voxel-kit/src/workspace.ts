@@ -31,6 +31,8 @@ interface Exported {
   files: string[];
   objects: string[];
   meshes: string[];
+  /** Files of the export before that it no longer has. */
+  removed: string[];
   warnings: string[];
 }
 
@@ -136,7 +138,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
             ? async (set) => {
                 const made = await call<Exported>(`${url}/export`, { method: 'POST', body: JSON.stringify({ set }) });
                 const [objects, meshes] = [made.objects.length, made.meshes.length];
-                return [`Wrote ${set}.json to ${made.folder}, with ${objects} breakable ${objects === 1 ? 'object' : 'objects'} and ${meshes} ${meshes === 1 ? 'mesh' : 'meshes'}.`, ...made.warnings].join(' ');
+                return [`Wrote ${set}.json to ${made.folder}, with ${objects} breakable ${objects === 1 ? 'object' : 'objects'} and ${meshes} ${meshes === 1 ? 'mesh' : 'meshes'}.`, ...(made.removed.length ? [`Removed ${made.removed.join(' and ')}, which it no longer has.`] : []), ...made.warnings].join(' ');
               }
             : undefined,
         validate: (now) => call<KitReport>(`${url}/validate`, { method: 'POST', body: JSON.stringify({ files: now }) }),

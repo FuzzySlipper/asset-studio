@@ -235,6 +235,24 @@ func (s *Store) WriteRaw(relPath string, data []byte, allowReadOnly bool) error 
 	return nil
 }
 
+// Remove deletes a file confined within rootDir and outside read-only mounts. One that is not there is no error.
+func (s *Store) Remove(relPath string) error {
+	abs, err := s.resolveConfined(relPath)
+	if err != nil {
+		return err
+	}
+	if s.isReadOnly(abs) {
+		return fmt.Errorf("%w: %s", ErrReadOnly, relPath)
+	}
+	l := s.lockFor(abs)
+	l.Lock()
+	defer l.Unlock()
+	if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // IsReadOnlyPath reports whether relPath falls inside a configured read-only mount.
 func (s *Store) IsReadOnlyPath(relPath string) bool {
 	abs, err := s.resolveConfined(relPath)

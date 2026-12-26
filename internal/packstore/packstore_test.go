@@ -2,6 +2,7 @@ package packstore
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -43,5 +44,31 @@ func TestPackStoreAtomicWriteAndConfinement(t *testing.T) {
 	var gotAgain map[string]any
 	if err := ps.ReadJSON(filepath.Join("defs", "prefabs.json"), &gotAgain); err != nil || gotAgain["id"] != "brazier" {
 		t.Fatalf("expected ReadJSON to succeed inside readonly mount, got err=%v doc=%+v", err, gotAgain)
+	}
+}
+
+func TestRemoveStaysInsideAndOffReadOnlyMounts(t *testing.T) {
+	outer := t.TempDir()
+	root := filepath.Join(outer, "root")
+	store := New(root)
+	store.SetReadOnlyPaths([]string{filepath.Join(root, "kept")})
+	for _, name := range []string{"root/a.txt", "root/kept/b.txt", "c.txt"} {
+		at := filepath.Join(outer, name)
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, fine := range map[string]bool{"a.txt": true, "none.txt": true, "kept/b.txt": false, "../c.txt": false} {
+		if err := store.Remove(path); (err == nil) != fine {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	for name, there := range map[string]bool{"root/a.txt": false, "root/kept/b.txt": true, "c.txt": true} {
+		if _, err := os.Stat(filepath.Join(outer, name)); (err == nil) != there {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

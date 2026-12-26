@@ -380,8 +380,14 @@ func (s *Server) handleExportVoxelProps(rt *ProjectRuntime, ref voxelKitFileRef,
 			return
 		}
 	}
+	for _, file := range made.Removed {
+		if err := rt.PackStore.Remove(ref.Export + "/" + file); err != nil {
+			writeVoxelKitError(w, err)
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "set": made.ID, "folder": ref.Export, "files": made.Paths(), "objects": made.Objects, "meshes": made.Meshes,
-		"elsewhere": made.Elsewhere, "warnings": made.Warnings,
+		"elsewhere": made.Elsewhere, "removed": made.Removed, "warnings": made.Warnings,
 	})
 }

@@ -156,6 +156,57 @@ func TestExportPropSet(t *testing.T) {
 	if result, said := run(far, "--output", filepath.Join(dir, "far")); said != "" || len(result["meshes"].([]any)) != 0 || len(result["elsewhere"].([]any)) != 2 {
 		t.Errorf("an asset of another module: %v %s", result, said)
 	}
+	// A prop goes from a mesh to cubes and back, with its model changed between, and at last to another module's asset.
+	cycle := func(prop, models string) (map[string]any, string) {
+		t.Helper()
+		text := strings.TrimSuffix(strings.TrimSpace(models), "]") + `, {"type": "prop_set", "id": "cycle", "name": "Cycle", "surfaces": "set", "props": {"drum": ` + prop + "}}]"
+		return run(put("turns/source/props.json", text, 0o644), "--output", filepath.Join(dir, "turns"))
+	}
+	put("turns/module.json", `{"id": "turns"}`, 0o644)
+	const cubes, glb = "objects/drum.cubeobject", "meshes/props/drum.glb"
+	changed := strings.Replace(voxelTestModels, `"cube": 0.0625`, `"cube": 0.125`, 1)
+	for _, step := range []struct{ what, prop, models, has, removed string }{
+		{"a mesh", `{"mesh": "drum_model"}`, voxelTestModels, glb, ""},
+		{"cubes", `{"object": "drum"}`, voxelTestModels, cubes, glb},
+		{"a mesh again, of another size", `{"mesh": "drum_model"}`, changed, glb, cubes},
+		{"cubes again", `{"object": "drum"}`, changed, cubes, glb},
+		{"a mesh for the third time", `{"mesh": "drum_model"}`, voxelTestModels, glb, cubes},
+		{"an asset of another module", `{"mesh": "other:drum_model"}`, voxelTestModels, "", glb},
+	} {
+		result, said := cycle(step.prop, step.models)
+		if said != "" {
+			t.Errorf("%s: %s", step.what, said)
+			continue
+		}
+		if removed := result["removed"].([]any); len(removed) != min(1, len(step.removed)) || len(removed) == 1 && removed[0] != step.removed {
+			t.Errorf("%s: removed %v", step.what, removed)
+		}
+		for _, file := range []string{cubes, glb} {
+			if _, err := os.Stat(filepath.Join(dir, "turns", file)); (err == nil) != (file == step.has) {
+				t.Errorf("%s: %s: %v", step.what, file, err)
+			}
+		}
+	}
+	// One that names its own module's asset, which nothing makes any more, is told so.
+	if _, said := cycle(`{"mesh": "drum_model"}`, voxelTestModels); said != "" {
+		t.Error(said)
+	}
+	for _, name := range []string{"drum_model", "turns:drum_model"} {
+		if _, said := cycle(`{"mesh": "`+name+`"}`, `[{"type": "surface_set", "id": "set", "surfaces": {}}]`); !strings.Contains(said, "no model here makes") {
+			t.Errorf("%s without its model: %q", name, said)
+		}
+	}
+	// A GLB of the same name that something else wrote is neither written over nor removed.
+	put("turns/"+glb, "theirs", 0o644)
+	for _, prop := range []string{`{"mesh": "drum_model"}`, `{"object": "drum"}`} {
+		if _, said := cycle(prop, voxelTestModels); !strings.Contains(said, "no earlier export") {
+			t.Errorf("over a GLB of others: %q", said)
+		}
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "turns", glb)); string(raw) != "theirs" {
+		t.Error("the GLB of others was changed")
+	}
+
 	fresh := filepath.Join(dir, "fresh")
 	refused("an old packer", "does not pack", source, "--output", fresh, "--rusty", old)
 	refused("no such set", "it has things", source, "--output", fresh, "--set", "thing")
