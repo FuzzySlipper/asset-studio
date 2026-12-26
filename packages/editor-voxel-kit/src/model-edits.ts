@@ -1,7 +1,7 @@
 /** Changes to models and props, each giving new texts that differ from the old ones only where the change is. */
 import { printJson, removeJson, setJson, setJsonList } from './json-text.js';
 import type { KitDocument, KitFile, Placed } from './model.js';
-import { BODY, DEFAULT_CUBE, entryOf, isObject, legendEntry, writeLayers, type BoxSpec, type ClipSpec, type LampSpec, type LegendEntry, type ModelBody, type PartSpec, type PlacedShape, type VoxelModelSpec } from './voxel-model.js';
+import { BODY, DEFAULT_CUBE, entryOf, isObject, legendEntry, writeLayers, type BoxSpec, type ClipSpec, type LampSpec, type LegendEntry, type ModelBody, type PartSpec, type PictureSpec, type PlacedShape, type VoxelModelSpec } from './voxel-model.js';
 
 function edited(document: KitDocument, file: number, edit: (text: string) => string): KitFile[] {
   return document.files.map((one, index) => (index === file ? withText(one, edit(one.text)) : one));
@@ -73,8 +73,8 @@ export function putPart(document: KitDocument, model: Placed<VoxelModelSpec>, ma
   return files;
 }
 
-/** An entry of the model's `parts`, `clips` or `lamps`, or undefined to take it away, with the field once it is empty. */
-export function putNamed(document: KitDocument, model: Placed<VoxelModelSpec>, field: 'parts' | 'clips' | 'lamps', name: string, value: PartSpec | ClipSpec | LampSpec | undefined): KitFile[] {
+/** An entry of the model's `parts`, `clips`, `lamps` or `pictures`, or undefined to take it away, with the field once it is empty. */
+export function putNamed(document: KitDocument, model: Placed<VoxelModelSpec>, field: 'parts' | 'clips' | 'lamps' | 'pictures', name: string, value: PartSpec | ClipSpec | LampSpec | PictureSpec | undefined): KitFile[] {
   const given = model.spec[field];
   const there = isObject(given) ? given : null;
   return edited(document, model.file, (text) => {

@@ -21,6 +21,7 @@ import (
 type voxelKitProofJob struct {
 	Files    []voxelKitJobFile  `json:"files"`
 	Textures map[string]string  `json:"textures"`
+	Images   map[string]string  `json:"images"`
 	Kit      string             `json:"kit,omitempty"`
 	Set      string             `json:"set,omitempty"`
 	Model    string             `json:"model,omitempty"`
@@ -87,6 +88,11 @@ func renderVoxelKitProof(doc *voxelkit.Document, job voxelKitProofJob, timeout t
 			job.Textures[id] = "/textures?id=" + url.QueryEscape(id)
 		}
 	}
+	images := doc.Images()
+	job.Images = map[string]string{}
+	for name := range images {
+		job.Images[name] = "/images?name=" + url.QueryEscape(name)
+	}
 	if job.azimuth != nil && job.elevation != nil {
 		job.Light = map[string]float64{"azimuthDeg": *job.azimuth, "elevationDeg": *job.elevation}
 	}
@@ -116,6 +122,14 @@ func renderVoxelKitProof(doc *voxelkit.Document, job voxelKitProofJob, timeout t
 			return
 		}
 		http.ServeFile(w, r, texture.Path)
+	})
+	mux.HandleFunc("GET /images", func(w http.ResponseWriter, r *http.Request) {
+		path, ok := images[r.URL.Query().Get("name")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFile(w, r, path)
 	})
 	mux.HandleFunc("POST /result", func(w http.ResponseWriter, r *http.Request) {
 		var result voxelKitProofResult

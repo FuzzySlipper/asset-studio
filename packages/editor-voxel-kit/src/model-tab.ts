@@ -33,7 +33,7 @@ import {
   groundOf,
   halved,
   indexOf,
-  lampMarks,
+  namedMarks,
   mirroredCubes,
   modelOfBody,
   onCubes,
@@ -202,6 +202,7 @@ export class ModelTab implements LabTab {
       onMark: (mark) => this.work?.model && this.editable() && lab.apply(putMark(lab.document, this.work.model, mark.mark, mark), this.work.key),
       onPart: (part, spec) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'parts', part, spec), this.work.key),
       onLamp: (name, lamp) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'lamps', name, lamp), this.work.key),
+      onPicture: (name, picture) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'pictures', name, picture), this.work.key),
       colorOf: (surface) => this.colorOf(surface),
     });
     this.exporter = new ExportPanel(
@@ -448,7 +449,7 @@ export class ModelTab implements LabTab {
     const { body, model } = work;
     const counts = new Array<number>(body.marks.length + 1).fill(0);
     for (const slot of body.grid.cells) counts[slot] += 1;
-    const lit = lampMarks(body.lamps);
+    const named = namedMarks(body);
     fill(
       this.palette,
       body.marks.map((mark, at) => {
@@ -482,7 +483,7 @@ export class ModelTab implements LabTab {
           model && part,
           h('span', { class: 'as-vk-quiet as-vk-count' }, `× ${counts[at + 1]}`),
           model && button('Split', `Another mark of ${mark.surface}, for cubes that are of another part, turned, or held`, () => this.addMark(mark)),
-          model && !counts[at + 1] && !lit.has(mark.mark) && button('Delete', 'Nothing is drawn with it', () => this.editable() && this.lab.apply(putMark(this.lab.document, model, mark.mark, null), work.key)),
+          model && !counts[at + 1] && !named.has(mark.mark) && button('Delete', 'Nothing is drawn with it', () => this.editable() && this.lab.apply(putMark(this.lab.document, model, mark.mark, null), work.key)),
         );
       }),
     );
@@ -848,7 +849,7 @@ export class ModelTab implements LabTab {
     const { work } = this;
     if (!work || this.stages.hidden) return;
     const grid = this.seen(this.stroke?.draft ?? this.sketch ?? work.body.grid);
-    const scene = modelScene({ ...work.body, grid }, work.set, { worn: Boolean(work.shape) && this.lab.view.worn && !this.cut, uncut: Boolean(work.model) });
+    const scene = modelScene({ ...work.body, grid, ...(this.cut && { pictures: undefined }) }, work.set, { worn: Boolean(work.shape) && this.lab.view.worn && !this.cut, uncut: Boolean(work.model), file: work.model ? this.lab.document.files[work.model.file].path : undefined });
     await this.row.show(0, scene, work.set, this.fitted !== work.key);
     this.fitted = work.key;
     this.outline();

@@ -85,6 +85,21 @@ export interface PartSpec {
   joint?: JointSpec;
 }
 
+export type Side = 'north' | 'east' | 'south' | 'west' | 'top' | 'under';
+
+/** A picture over one side of some cubes, in the game: a label, a painting, a screen. */
+export interface PictureSpec {
+  side: Side;
+  /** Those that show it, the first of them on each line of sight. It is stretched to the box about these. */
+  marks: string[];
+  /** What the game calls the picture; the name of its place where it is not said. */
+  shows?: string;
+  /** Quarter turns by the clock, for whoever looks at the side, of one on the top or under it, which has its upper edge to the north. */
+  turn?: number;
+  /** An image to show here, from the folder of the model's file. */
+  image?: string;
+}
+
 export interface VoxelModelSpec {
   type: 'voxel_model';
   id: string;
@@ -107,6 +122,7 @@ export interface VoxelModelSpec {
   clips?: Record<string, ClipSpec>;
   /** Lights that go with cubes, in the game. */
   lamps?: Record<string, LampSpec>;
+  pictures?: Record<string, PictureSpec>;
 }
 
 /** One box of a prop, in cells from the middle of its cell at the floor. Without a surface it cuts. */
@@ -157,6 +173,7 @@ export interface ModelBody {
   parts: Record<string, PartSpec>;
   clips: Record<string, ClipSpec>;
   lamps?: Record<string, LampSpec>;
+  pictures?: Record<string, PictureSpec>;
 }
 
 const isEmpty = (mark: string | undefined): boolean => mark === undefined || mark === '.' || mark === ' ';
@@ -217,6 +234,17 @@ function soundLamps(lamps: unknown): Record<string, LampSpec> | undefined {
   return Object.fromEntries(Object.entries(lamps).map(([name, lamp]) => [name, sound(isObject(lamp) ? lamp : {})]));
 }
 
+/** The pictures of a file, as {@link soundParts}. */
+function soundPictures(pictures: unknown): Record<string, PictureSpec> | undefined {
+  if (!isObject(pictures)) return undefined;
+  const sound = (picture: Loose): PictureSpec =>
+    mended<PictureSpec>(picture, {
+      side: picture.side as string in FACES ? picture.side : 'south', turn: count(picture.turn), shows: text(picture.shows), image: text(picture.image),
+      marks: Array.isArray(picture.marks) ? picture.marks.filter((mark) => typeof mark === 'string') : [],
+    });
+  return Object.fromEntries(Object.entries(pictures).map(([name, picture]) => [name, sound(isObject(picture) ? picture : {})]));
+}
+
 /** The clips of a file, as {@link soundParts}, with the motions that there are. */
 function soundClips(clips: unknown): Record<string, ClipSpec> {
   if (!isObject(clips)) return {};
@@ -244,7 +272,7 @@ export function readModel(spec: VoxelModelSpec, cube = spec.cube ?? DEFAULT_CUBE
     }
   }
   const [x, z, y] = place(spec.min) ?? defaultMin(spec.size);
-  return { id: spec.id, cube, stands: spec.stands, corner: [x, y, z], grid, marks, parts: soundParts(spec.parts), clips: soundClips(spec.clips), lamps: soundLamps(spec.lamps) };
+  return { id: spec.id, cube, stands: spec.stands, corner: [x, y, z], grid, marks, parts: soundParts(spec.parts), clips: soundClips(spec.clips), lamps: soundLamps(spec.lamps), pictures: soundPictures(spec.pictures) };
 }
 
 /** The layers that draw a grid, equal ones above each other as one. */
@@ -699,9 +727,71 @@ export function boundsOf(grid: VoxelGrid): CubeBox | null {
   return to[0] ? { from, to } : null;
 }
 
-/** The marks that lamps name, some of which nothing is drawn with before one is out. */
-export function lampMarks(lamps: Record<string, LampSpec> | undefined): Set<string> {
-  return new Set(Object.values(lamps ?? {}).flatMap(({ marks, spent }) => [...(marks ?? []), ...Object.entries(spent ?? {}).flat()]));
+/** The marks that lamps and pictures name. Nothing is drawn with some of them before a lamp is out. */
+export function namedMarks({ lamps, pictures }: Pick<ModelBody, 'lamps' | 'pictures'>): Set<string> {
+  return new Set([
+    ...Object.values(lamps ?? {}).flatMap(({ marks, spent }) => [...(marks ?? []), ...Object.entries(spent ?? {}).flat()]),
+    ...Object.values(pictures ?? {}).flatMap(({ marks }) => marks),
+  ]);
+}
+
+/** Along which axis of a grid whoever looks at a side sees it, whether that is the high side, and which ways are to their right and down for a picture on it. */
+export const FACES: Record<Side, { axis: 0 | 1 | 2; high: boolean; right: Size3; down: Size3 }> = {
+  north: { axis: 2, high: false, right: [-1, 0, 0], down: [0, -1, 0] },
+  east: { axis: 0, high: true, right: [0, 0, -1], down: [0, -1, 0] },
+  south: { axis: 2, high: true, right: [1, 0, 0], down: [0, -1, 0] },
+  west: { axis: 0, high: false, right: [0, 0, 1], down: [0, -1, 0] },
+  top: { axis: 1, high: true, right: [1, 0, 0], down: [0, 0, 1] },
+  under: { axis: 1, high: false, right: [-1, 0, 0], down: [0, 0, 1] },
+};
+
+/** Where a picture is on a body. */
+export interface PicturePlace {
+  /** The cubes that show it, and the box about them that it is stretched to. */
+  cubes: Size3[];
+  from: Size3;
+  to: Size3;
+  right: Size3;
+  down: Size3;
+}
+
+export function placeOf({ grid, marks }: Pick<ModelBody, 'grid' | 'marks'>, { side, marks: shown, turn }: PictureSpec): PicturePlace | null {
+  const { axis, high, right, down } = FACES[side];
+  const slots = new Set(marks.flatMap(({ mark }, at) => (shown.includes(mark) ? [at + 1] : [])));
+  const first = new Map<string, Size3>();
+  for (let z = 0; z < grid.size[2]; z += 1) {
+    for (let y = 0; y < grid.size[1]; y += 1) {
+      for (let x = 0; x < grid.size[0]; x += 1) {
+        if (!slots.has(grid.get(x, y, z))) continue;
+        const cube: Size3 = [x, y, z];
+        const line = cube.filter((_, other) => other !== axis).join();
+        const known = first.get(line);
+        if (!known || high === cube[axis] > known[axis]) first.set(line, cube);
+      }
+    }
+  }
+  const cubes = [...first.values()];
+  if (!cubes.length) return null;
+  const edges = (pick: (...all: number[]) => number, more: number) => [0, 1, 2].map((one) => cubes.reduce((edge, cube) => pick(edge, cube[one] + more), cubes[0][one] + more)) as Size3;
+  let ways: [Size3, Size3] = [right, down];
+  // By the clock for whoever looks: what was to the right goes down.
+  for (let quarter = 0; axis === 1 && quarter < ((turn ?? 0) & 3); quarter += 1) ways = [ways[1], ways[0].map((way) => -way || 0) as Size3];
+  return { cubes, from: edges(Math.min, 0), to: edges(Math.max, 1), right: ways[0], down: ways[1] };
+}
+
+/** How many cubes a picture's place is across and high. */
+export function shapeOf({ from, to, right, down }: PicturePlace): [number, number] {
+  return [right, down].map((way) => way.reduce((sum, one, axis) => sum + Math.abs(one) * (to[axis] - from[axis]), 0)) as [number, number];
+}
+
+/** The path of a file that is named from the folder of another, which may be a URL. */
+export function besideFile(file: string, path: string): string {
+  const parts = file.split('/').slice(0, -1);
+  for (const part of path.split('/')) {
+    if (part === '..' && parts.length && parts[parts.length - 1] !== '..') parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+  return parts.join('/');
 }
 
 /** What is placed in a body, its pivots and lights, taken elsewhere. */
@@ -747,8 +837,8 @@ export function modelOfBody(body: ModelBody, surfaces: string, extra: Partial<Vo
   const size: East = [width, depth, height];
   const min: East = [corner[0], corner[2], corner[1]];
   const plain = defaultMin(size).every((edge, axis) => edge === min[axis]);
-  const spent = lampMarks(body.lamps);
-  const used = body.marks.filter(({ mark }, at) => body.grid.cells.includes(at + 1) || spent.has(mark));
+  const named = namedMarks(body);
+  const used = body.marks.filter(({ mark }, at) => body.grid.cells.includes(at + 1) || named.has(mark));
   const some = <T extends object>(field: string, value: T | undefined) => (value && Object.keys(value).length ? { [field]: value } : {});
   return {
     type: 'voxel_model',
@@ -764,6 +854,7 @@ export function modelOfBody(body: ModelBody, surfaces: string, extra: Partial<Vo
     ...some('parts', body.parts),
     ...some('clips', body.clips),
     ...some('lamps', body.lamps),
+    ...some('pictures', body.pictures),
   };
 }
 

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -152,6 +154,7 @@ func (c checker) checkModel(d *Document, model Definition) {
 		c.warn(".legend", "No cube is \"held\", so in a game nothing holds it to its %s.", stands)
 	}
 	lit := c.checkLamps(spec, legend, used)
+	c.checkPictures(spec, legend, used)
 	for mark := range used {
 		drawn[partOf[mark]] = true
 	}
@@ -322,6 +325,75 @@ func (c checker) checkLamps(spec, legend map[string]any, used map[string]bool) m
 		}
 	}
 	return named
+}
+
+// checkPictures checks the places for pictures. Images are the lab's only, so one that is not there is no problem of the model.
+func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool) {
+	pictures, _ := c.object(spec, "pictures", "", false)
+	on := map[string]string{} // side and mark to the picture that is there
+	for _, name := range names(pictures) {
+		at := ".pictures." + name
+		picture, ok := pictures[name].(map[string]any)
+		if !ok {
+			c.problem(at, "A picture is an object with the \"side\" and the \"marks\" of the cubes that show it.")
+			continue
+		}
+		side, there := c.text(picture, "side", at, true)
+		level := side == "top" || side == "under"
+		if there && !level && side != "north" && side != "east" && side != "south" && side != "west" {
+			c.problem(at+".side", "'%s' is no side; there are east, north, south, top, under and west.", side)
+		}
+		if turn, there := c.integer(picture, "turn", at, false); there && (turn < 0 || turn > 3) {
+			c.problem(at+".turn", "turn is how many quarter turns it is given by the clock, 0 to 3, not %d.", turn)
+		} else if turn != 0 && !level {
+			c.problem(at+".turn", "Only a picture on the top or under is turned. Turn the image instead.")
+		}
+		shown := false
+		marks, _ := c.list(picture, "marks", at, true)
+		for i, value := range marks {
+			mark, _ := value.(string)
+			if _, there := legend[mark]; !there {
+				c.problem(fmt.Sprintf("%s.marks[%d]", at, i), "'%v' is not a mark of the model's legend.", value)
+				continue
+			}
+			shown = shown || used[mark]
+			if other, taken := on[side+mark]; taken && other != name && used[mark] {
+				c.problem(fmt.Sprintf("%s.marks[%d]", at, i), "The cubes of '%s' show '%s' on that side already.", mark, other)
+			}
+			on[side+mark] = name
+		}
+		if used != nil && !shown {
+			c.problem(at+".marks", "No cube of the model shows it.")
+		}
+		c.text(picture, "shows", at, false)
+		if image, _ := c.text(picture, "image", at, false); image != "" {
+			if path := filepath.Join(filepath.Dir(c.file), filepath.FromSlash(image)); filepath.IsAbs(image) || !isFile(path) {
+				c.warn(at+".image", "The lab has no image at %s.", path)
+			}
+		}
+	}
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// Images are the files that the models of a document show in their places for pictures and that there are, by what they are called
+// from the folder of the model's file.
+func (d *Document) Images() map[string]string {
+	images := map[string]string{}
+	for _, model := range d.Models {
+		pictures, _ := model.JSON["pictures"].(map[string]any)
+		for _, value := range pictures {
+			picture, _ := value.(map[string]any)
+			image := text(picture["image"])
+			if path := filepath.Join(filepath.Dir(d.Files[model.File].Path), filepath.FromSlash(image)); image != "" && isFile(path) {
+				images[filepath.ToSlash(filepath.Clean(filepath.FromSlash(image)))] = path
+			}
+		}
+	}
+	return images
 }
 
 func listedSet(set map[string]bool) string {

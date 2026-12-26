@@ -107,10 +107,14 @@ pushed, breaks and burns:
 - *Parts*: of one piece with their parent, glued to it with a share of the strength that its cubes have, lying loose on it, as books
   on a shelf, or on a hinge. A part needs cubes; name it beside a mark. A new name for a part takes its joint and its motions along.
 - *Lights*: which cubes shine, and how. A light goes out when those are gone, and what is left of them becomes what "out" says.
+- *Pictures*: a painting, a poster, a label or a screen over one side of some cubes. "Split" a mark first, so that only the
+  cubes of the picture have it: the image is stretched to the box about all of them. "Shows" is what the game calls the picture;
+  "here" is an image to see in the view, from the folder of the file. Without one the view shows a grey
+  panel, and "Cut away" leaves pictures out.
 
 While this is open, the view shows the axis of each hinge in green and the place of each light in yellow.
 
-A GLB and prop boxes leave all of this out. For a game, `rusty asset cube-objects` packs the file.
+A GLB and prop boxes leave all of this out, pictures too. For a game, `rusty asset cube-objects` packs the file.
 
 **Export** makes a GLB or `prop_shapes` boxes. "As exported" shows the GLB itself in place of the cubes, and plays its clips.
 
@@ -146,6 +150,7 @@ The Rusty Engine reads what `rusty asset cube-objects` packs of it, with these b
   "legend": {
     "p": { "surface": "brass", "held": true },
     "w": { "surface": "oak", "part": "door", "turn": 1, "variant": 2 },
+    "t": "oak",
     "l": "lamp_glass",
     "d": "dark_glass"
   },
@@ -156,6 +161,10 @@ The Rusty Engine reads what `rusty asset cube-objects` packs of it, with these b
   },
   "lamps": {
     "light": { "marks": ["l"], "spent": { "l": "d" }, "color": "#ffd9a0", "candela": 20, "reach": 6, "aim": [0, 0, -1], "angle": 60, "at": [0, 3, 2] }
+  },
+  "pictures": {
+    "label": { "side": "south", "marks": ["p"], "shows": "wine", "image": "../art/labels/wine.png" },
+    "map": { "side": "top", "marks": ["t"], "turn": 1 }
   }
 }
 ```
@@ -165,6 +174,14 @@ ceiling (where up is 0). A joint is to the part's `parent`, the body where none 
 a hinge, whose axis goes `east`, `south` or `up` through the `pivot`. Its angles are in degrees from how the model is drawn, by the right hand
 about the axis, with x to the east, y up and z to the south. A lamp shines every way without an `aim`, and from amid its cubes without an `at`; `angle` is the
 whole cone.
+
+A picture lies on the `side` (`north`, `east`, `south`, `west`, `top` or `under`) of the first cubes of its `marks` that are met from there, one
+on each line of sight, and is stretched to the box about these. Give the image the shape of that box; the lab says how many cubes it is across and
+high. It has as many pixels as you like and is never mirrored: its upper edge is up, and on the top and under it is to the north, or as
+many quarter turns from there by the clock as `turn` says, for whoever looks at that side. What covers a cube covers its part of the picture, and
+a cube that breaks takes its part along. A picture may go over several parts, such as the two doors of a cupboard, and comes apart with them. A
+cube shows one picture on each of its sides. `shows` is the name by which the game gives the image, the place's own (`label`) where it is left
+out; a game may show another there. `image` is for the lab and `studio voxel render` only. The Engine doesn't read it.
 
 ## CLI
 
@@ -222,4 +239,4 @@ studio export-embed ./vendor/asset-studio --only voxel-kit
 
 `companions` takes the URLs of other files with the surface set or the textures, parted by spaces. The element saves by downloading, and
 sends `as-voxel-kit-change` with `{ files, dirty }` on every change. The checks need the CLI or Studio; models can be drawn and exported without either.
-To save elsewhere, use `mountVoxelKitLab(container, { files, texture, save, validate })` from the same bundle.
+To save elsewhere, use `mountVoxelKitLab(container, { files, texture, image, save, validate })` from the same bundle.

@@ -8,7 +8,7 @@ const Base = globalThis.HTMLElement ?? (class {} as typeof HTMLElement);
 
 /**
  * Attributes: `src`, the URL of a file with a kit or a surface set; `companions`, URLs of files with the set or textures
- * it uses, parted by spaces; `route`, what to open. Textures are found beside the file that defines them. `open` gives
+ * it uses, parted by spaces; `route`, what to open. Textures and images are found from the file that names them. `open` gives
  * it files from anywhere else. It sends `as-voxel-kit-change` whenever the files change, with `{ files, dirty }`.
  */
 export class AsVoxelKitLabElement extends Base {
@@ -65,6 +65,7 @@ export class AsVoxelKitLabElement extends Base {
       this.open({
         files,
         texture: (_, asset) => asset && { url: new URL(asset.file, asset.definedIn).href, nearest: asset.nearest },
+        image: (url) => ({ url, nearest: false }),
         route: this.getAttribute('route') ?? undefined,
       });
     } catch (error) {
