@@ -3,6 +3,7 @@ import { BufferAttribute, BufferGeometry, Matrix4, SkinnedMesh, Vector3, type Me
 import type { HumanMaterials } from '../palette';
 import { wearsWaistcoat, type HumanParams } from '../params';
 import { PointGrid, SurfaceGrid } from './geometry';
+import { even, gatherSleeve } from './gather';
 import { clearGuard, GUARD_PLACES, growPatch, holdCloth, raiseShell, type GuardBody, type GuardPatch, type GuardPlace, type GuardShell } from './guards';
 import { cutCollar, cutPieces, isTailoredPiece, type PieceMesh, type PieceStyle } from './pieces';
 import { contactSurface, mergeSurfaces } from './tailoring';
@@ -348,6 +349,35 @@ function moveWith(geo: BufferGeometry, v: number, patch: GuardPatch, i: number, 
   for (const name of sets.flat()) geo.attributes[name].needsUpdate = true;
 }
 
+/** Let cloth move as one with the cloth around it, as far as `much` allows at each point. */
+function evenSkin(geo: BufferGeometry, much: Float32Array, id: Uint32Array, reach: number): void {
+  const own = skinned(geo), slot = new Map<number, number>();
+  for (let j = 0; j < own.weights.length; j++) if (own.weights[j] > 0 && !slot.has(own.bones[j])) slot.set(own.bones[j], slot.size);
+  const B = slot.size, bones = [...slot.keys()], mix = new Float32Array(much.length * B);
+  for (let j = 0; j < own.weights.length; j++) if (own.weights[j] > 0) mix[Math.floor(j / PER) * B + slot.get(own.bones[j])!] += own.weights[j];
+  even(mix, B, id, own.tris, much, reach, own.points);
+  for (let v = 0; v < much.length; v++) if (much[v] > 0) {
+    const top = bones.map((bone, b): [number, number] => [bone, mix[v * B + b]]).sort((a, b) => b[1] - a[1]).slice(0, PER), total = top.reduce((s, [, w]) => s + w, 0) || 1;
+    for (let j = 0; j < PER; j++) {
+      const [ids, shares] = SKIN[j >> 2];
+      geo.attributes[ids].setComponent(v, j & 3, top[j]?.[1] ? top[j][0] : 0);
+      geo.attributes[shares].setComponent(v, j & 3, (top[j]?.[1] ?? 0) / total);
+    }
+  }
+  for (const name of SKIN.flat()) geo.attributes[name].needsUpdate = true;
+}
+
+/** Which points of the skin move mostly with one limb. */
+function limbSkin({ points, bones, weights }: Skinned, names: readonly string[], limb: RegExp): number[] {
+  const on = names.map((n) => limb.test(n)), out: number[] = [];
+  for (let v = 0; v < points.length / 3; v++) {
+    let sum = 0;
+    for (let j = v * PER; j < (v + 1) * PER; j++) if (on[bones[j]]) sum += weights[j];
+    if (sum > 0.5) out.push(v);
+  }
+  return out;
+}
+
 /** Hold a garment down under the guards worn over it, and let it pass over the others. */
 function fitToGuards(name: string, geo: BufferGeometry, garment: SkinnedMesh, guards: Guards, thick = 0): void {
   const cloth = geo.attributes.position.array as Float32Array, tris = Uint32Array.from(geo.index!.array), names = garment.skeleton?.bones.map((b) => b.name) ?? [];
@@ -358,6 +388,9 @@ function fitToGuards(name: string, geo: BufferGeometry, garment: SkinnedMesh, gu
       continue;
     }
     const limb = names.map((n) => LIMB[patch.place].test(n) && n.endsWith(`_${patch.side}`)), all = patch.place === 'shoulders', B = patch.bones.length, share = new Float32Array(names.length);
+    const { arm } = patch.outline, marks = arm && sleeves.get(geo), uv = geo.attributes.uv?.array;
+    const under = Math.max(...lids.values()) > lid, onArm = arm ? limbSkin(guards.skin, names, new RegExp(`^(h_)?(upperarm|bicep|armtop|elbow|lowerarm|forearm|hand)\\w*_${patch.side}$`)) : [], armSkin = Float32Array.from(onArm.flatMap((v) => [0, 1, 2].map((k) => guards.skin.points[v * 3 + k])));
+    const gathered = marks && uv ? gatherSleeve(cloth, { uv, tris, marks, side: patch.side, under }, arm, armSkin, lid) : null;
     holdCloth(cloth, patch, lid, (v, i) => {
       // A shoulder has no limb of its own. The chest beside it does not move as it does.
       if (all) patch.bones.forEach((bone, b) => { share[bone] = patch.shares[i * B + b]; });
@@ -367,7 +400,9 @@ function fitToGuards(name: string, geo: BufferGeometry, garment: SkinnedMesh, gu
         sum += all ? Math.min(w, share[bone]) : limb[bone] ? w : 0;
       }
       return sum;
-    }, (v, i, share, stiff) => moveWith(geo, v, patch, i, share, stiff, guards));
+    }, (v, i, share, stiff) => moveWith(geo, v, patch, i, share, stiff, guards), gathered?.held);
+    // Cloth that bends over a longer stretch sinks deeper into the crook of the elbow. A sleeve under another one has to.
+    if (gathered) evenSkin(geo, gathered.puff, gathered.id, under ? 0.05 : 0.02);
   }
 }
 

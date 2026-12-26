@@ -5,6 +5,7 @@
  * guard's thickness, and it keeps the skin weights of the skin under it, so it bends with the body instead
  * of cutting into it. Clothes under a guard are held down on the patch the way straps would hold them.
  */
+import type { ArmAxis } from './gather';
 import { coincident, meanEdge, neighbours, spreadLift, subdivide, subdividePoints, SurfaceGrid, vertexNormals, type Points, type Triangles } from './geometry';
 import { lineCloth, type Lining } from './thickness';
 
@@ -69,6 +70,8 @@ interface Outline {
   /** Where the point lies along the plates (m), and how far apart their joints are. */
   plate: (p: V3, field: number) => number;
   joints: number[];
+  /** The forearm under a bracer, which wide sleeves are gathered around. */
+  arm?: ArmAxis;
   /** Flat layout, in metres. `turn` is the full width of a guard that goes all the way round. */
   flat: (p: V3) => [number, number];
   turn?: number;
@@ -111,7 +114,7 @@ function outlineOf(place: GuardPlace, side: 'l' | 'r', body: GuardBody, limbSkin
       // The layout opens along the inside of the arm.
       const out = unit(arm.off(plus(elbow, [x, 0.6, 0]))), front = cross(unit(sub(wrist, elbow)), out);
       return {
-        limb, stiff: 1, turn: 2 * Math.PI * r,
+        limb, stiff: 1, turn: 2 * Math.PI * r, arm: { from: elbow, along: unit(sub(wrist, elbow)), up: unit(sub(shoulder, elbow)), out, front, start: 0.2 * L, end: 0.9 * L },
         field: (p) => Math.min(arm.along(p) - 0.2 * L, 0.9 * L - arm.along(p)),
         plate: (p) => arm.along(p) - 0.2 * L,
         joints: [1, 2].map((k) => (k * 0.7 * L) / 3),
@@ -507,7 +510,7 @@ function nearestOn({ points }: GuardPatch, reach: number): { near: (q: V3) => bo
 
 /** Hold the cloth under a guard down, `lid` above the patch, and let it go beyond the edge. `onLimb` tells how much of a cloth point belongs to the limb.
  * `follow` is told how closely a held point has to move with the skin under it, and how much of that is with point `i` of the stiff patch. */
-export function holdCloth(cloth: Points, patch: GuardPatch, lid: number, onLimb: (v: number, i: number) => number, follow: (v: number, i: number, share: number, stiff: number) => void): void {
+export function holdCloth(cloth: Points, patch: GuardPatch, lid: number, onLimb: (v: number, i: number) => number, follow: (v: number, i: number, share: number, stiff: number) => void, gathered: Float32Array | null = null): void {
   const { points, normals, field } = patch, find = nearestOn(patch, 0.13);
   for (let v = 0; v < cloth.length / 3; v++) {
     const q = at(cloth, v);
@@ -516,7 +519,8 @@ export function holdCloth(cloth: Points, patch: GuardPatch, lid: number, onLimb:
     if (i < 0) continue;
     // Cloth past the border of the patch is not on it: it may hang from the chest beside a shoulder.
     const n = at(normals, i), d = sub(q, at(points, i)), up = dot(d, n), on = ease(0.1, 0.4, onLimb(v, i)) * ease(0.03, 0.012, Math.sqrt(Math.max(0, dot(d, d) - up * up)) - 0.35 * Math.abs(up));
-    const by = ease(-REACH, 0, field[i]) * on;
+    // A gathered sleeve already opens out beside the guard.
+    const by = ease(-REACH, 0, field[i]) * on * (field[i] < 0 && gathered ? 1 - gathered[v] : 1);
     if (on <= 0) continue;
     // Limbs bend sharply beside their guards. Cloth there has to go with the skin, or it would show.
     const close = ease(-REACH, -0.35 * REACH, field[i]) * on;
