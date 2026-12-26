@@ -130,6 +130,8 @@ export interface PlaytestWebBuildStatus {
   stale: boolean;
   staleReason?: string;
   rebuildCommand?: string;
+  canRebuild?: boolean;
+  rebuildSource?: string;
   canPack: boolean;
   packSource?: string;
   error?: string;
@@ -137,11 +139,13 @@ export interface PlaytestWebBuildStatus {
 
 export interface PlaytestWebPackResult {
   ok: boolean;
+  hasWarnings?: boolean;
   projectId: string;
   workspaceRoot: string;
   outDir: string;
   workspaceBaseUrl: string;
   modules: string[];
+  dependencies?: string[];
   notes?: string[];
   elapsedMs: number;
   output?: string;
@@ -165,6 +169,12 @@ export interface PlaytestStatusPayload {
   refreshingStage?: boolean;
   lastStageOutput?: string;
   lastStageError?: string;
+  rebuildingWeb?: boolean;
+  webBuildStartedAtUtc?: string;
+  webBuildElapsedMs?: number;
+  lastWebBuildOutput?: string;
+  lastWebBuildError?: string;
+  lastWebBuildDurationMs?: number;
 }
 
 export interface PlaytestStartResult {

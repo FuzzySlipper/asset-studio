@@ -4067,6 +4067,28 @@ body.as-listen-doc #app {
   border-bottom-color: var(--blue);
   color: var(--text);
 }
+.as-playtest-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.as-playtest-build-log {
+  width: 100%;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 200px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .as-playtest-state-box {
   border-bottom: 1px solid var(--border);
   padding: 8px 10px;

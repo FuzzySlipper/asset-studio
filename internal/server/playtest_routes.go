@@ -3,10 +3,13 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +28,7 @@ func (s *Server) registerPlaytestRoutes() {
 	s.mux.HandleFunc("/api/v1/playtest/cmd", s.handlePlaytestCmd)
 	s.mux.HandleFunc("/api/v1/playtest/stage", s.handlePlaytestStage)
 	s.mux.HandleFunc("/api/v1/playtest/web/pack", s.handlePlaytestWebPack)
+	s.mux.HandleFunc("/api/v1/playtest/web/rebuild", s.handlePlaytestWebRebuild)
 	s.mux.HandleFunc("/playtest-web", s.handlePlaytestWeb)
 	s.mux.HandleFunc("/playtest-web/", s.handlePlaytestWeb)
 	s.mux.HandleFunc("/playtest-web-ws/", s.handlePlaytestWebWorkspace)
@@ -218,6 +222,48 @@ func (s *Server) handlePlaytestWebPack(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handlePlaytestWebRebuild(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if r.URL.Query().Get("sync") == "1" {
+		web, output, err := s.playtest.RebuildWeb(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{
+				"ok":     false,
+				"error":  err.Error(),
+				"output": output,
+				"web":    web,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"output": output,
+			"web":    web,
+		})
+		return
+	}
+
+	started, err := s.playtest.StartRebuildWeb()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+	stage := s.playtest.ReadStageStatus()
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":             true,
+		"started":        started,
+		"alreadyRunning": !started,
+		"rebuildingWeb":  true,
+		"web":            s.playtest.ReadWebStatus(stage),
+	})
+}
+
 func (s *Server) handlePlaytestWeb(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		writeError(w, http.StatusMethodNotAllowed, "GET required")
@@ -251,12 +297,22 @@ func (s *Server) handlePlaytestWeb(w http.ResponseWriter, r *http.Request) {
 
 	if lower == "files.sw.js" {
 		w.Header().Set("Service-Worker-Allowed", "/playtest-web/")
-		w.Header().Set("Cache-Control", "no-cache")
-	} else if lower == "index.html" || lower == "product-bootstrap.json" {
-		w.Header().Set("Cache-Control", "no-cache")
-	} else {
-		// Allow browser caching for the ~160 MB runtime/product assets so repeat visits load fast.
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}
+
+	// Always revalidate via ETag + Last-Modified (`Cache-Control: no-cache`) so:
+	// - Repeat visits hit 304 Not Modified and load the ~160 MB runtime/product assets
+	//   from the browser's disk cache with zero re-download, AND
+	// - Rebuilding the browser page takes effect immediately without a 1-hour stale hybrid.
+	w.Header().Set("Cache-Control", "no-cache")
+	if absRoot, err := filepath.Abs(webDir); err == nil {
+		cand := filepath.Join(absRoot, filepath.Clean("/"+rel))
+		if absCand, err := filepath.Abs(cand); err == nil {
+			if relCheck, err := filepath.Rel(absRoot, absCand); err == nil && !strings.HasPrefix(relCheck, "..") {
+				if info, err := os.Stat(absCand); err == nil && !info.IsDir() {
+					w.Header().Set("ETag", fmt.Sprintf(`"%x-%x"`, info.ModTime().UnixNano(), info.Size()))
+				}
+			}
+		}
 	}
 
 	serveConfinedFile(w, r, webDir, rel)

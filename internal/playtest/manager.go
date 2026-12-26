@@ -151,10 +151,16 @@ type StatusPayload struct {
 	ActiveCampaigns   []string             `json:"activeCampaigns,omitempty"`
 	ActiveState       json.RawMessage      `json:"activeState,omitempty"`
 	ActiveWorkspace   json.RawMessage      `json:"activeWorkspace,omitempty"`
-	RefreshingStage   bool                 `json:"refreshingStage"`
-	LastStageOutput   string               `json:"lastStageOutput,omitempty"`
-	LastStageError    string               `json:"lastStageError,omitempty"`
-	LastStageDuration int64                `json:"lastStageDurationMs,omitempty"`
+	RefreshingStage      bool                 `json:"refreshingStage"`
+	LastStageOutput      string               `json:"lastStageOutput,omitempty"`
+	LastStageError       string               `json:"lastStageError,omitempty"`
+	LastStageDuration    int64                `json:"lastStageDurationMs,omitempty"`
+	RebuildingWeb        bool                 `json:"rebuildingWeb"`
+	WebBuildStartedAtUtc string               `json:"webBuildStartedAtUtc,omitempty"`
+	WebBuildElapsedMs    int64                `json:"webBuildElapsedMs,omitempty"`
+	LastWebBuildOutput   string               `json:"lastWebBuildOutput,omitempty"`
+	LastWebBuildError    string               `json:"lastWebBuildError,omitempty"`
+	LastWebBuildDuration int64                `json:"lastWebBuildDurationMs,omitempty"`
 }
 
 // Manager coordinates the Hub's staged RustyTales.Game warm host, isolated on-demand hosts,
@@ -174,6 +180,13 @@ type Manager struct {
 	lastStageOutput   string
 	lastStageError    string
 	lastStageDuration int64
+
+	webRebuildCmdOverride []string
+	rebuildingWeb         bool
+	webBuildStartedAt     time.Time
+	lastWebBuildOutput    string
+	lastWebBuildError     string
+	lastWebBuildDuration  int64
 }
 
 type managedInstance struct {
@@ -706,17 +719,37 @@ func (m *Manager) Status(projectInfo *ProjectPlaytestInfo, inspectInstance strin
 	lastOut := m.lastStageOutput
 	lastErr := m.lastStageError
 	lastDur := m.lastStageDuration
+	rebuildingWeb := m.rebuildingWeb
+	webStartedAt := m.webBuildStartedAt
+	lastWebOut := m.lastWebBuildOutput
+	lastWebErr := m.lastWebBuildError
+	lastWebDur := m.lastWebBuildDuration
 	m.mu.Unlock()
 
+	var webStartedStr string
+	var webElapsedMs int64
+	if !webStartedAt.IsZero() {
+		webStartedStr = webStartedAt.UTC().Format(time.RFC3339)
+		if rebuildingWeb {
+			webElapsedMs = time.Since(webStartedAt).Milliseconds()
+		}
+	}
+
 	payload := StatusPayload{
-		Stage:             stage,
-		Web:               m.ReadWebStatus(stage),
-		Sessions:          sessions,
-		Project:           projectInfo,
-		RefreshingStage:   refreshing,
-		LastStageOutput:   lastOut,
-		LastStageError:    lastErr,
-		LastStageDuration: lastDur,
+		Stage:                stage,
+		Web:                  m.ReadWebStatus(stage),
+		Sessions:             sessions,
+		Project:              projectInfo,
+		RefreshingStage:      refreshing,
+		LastStageOutput:      lastOut,
+		LastStageError:       lastErr,
+		LastStageDuration:    lastDur,
+		RebuildingWeb:        rebuildingWeb,
+		WebBuildStartedAtUtc: webStartedStr,
+		WebBuildElapsedMs:    webElapsedMs,
+		LastWebBuildOutput:   lastWebOut,
+		LastWebBuildError:    lastWebErr,
+		LastWebBuildDuration: lastWebDur,
 	}
 
 	var target *SessionSummary
@@ -1021,6 +1054,7 @@ func (m *Manager) RefreshStage(ctx context.Context) (StageStatus, string, error)
 	cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, argv[0], argv[1:]...)
+	configureDotnetCmd(cmd, m.resolveTalesRepoRoot(current.Metadata))
 	var outBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &outBuf

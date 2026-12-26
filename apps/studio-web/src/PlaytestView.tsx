@@ -66,6 +66,66 @@ function formatOutput(val: unknown): string {
   }
 }
 
+interface ParsedDebugResult {
+  ok: boolean;
+  parsed: unknown;
+  text: string;
+}
+
+function parseBrowserDebugResult(raw: unknown): ParsedDebugResult {
+  if (raw && typeof raw === 'object' && 'succeeded' in raw) {
+    const obj = raw as { succeeded?: unknown; message?: unknown; error?: unknown };
+    const ok = obj.succeeded !== false;
+    const rawMsg = obj.message ?? obj.error ?? raw;
+    if (typeof rawMsg === 'string') {
+      const trimmed = rawMsg.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          return { ok, parsed, text: formatOutput(parsed) };
+        } catch {
+          // keep string
+        }
+      }
+      return { ok, parsed: rawMsg, text: rawMsg };
+    }
+    return { ok, parsed: rawMsg, text: formatOutput(rawMsg) };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return { ok: true, parsed, text: formatOutput(parsed) };
+      } catch {
+        // keep string
+      }
+    }
+    return { ok: true, parsed: raw, text: raw };
+  }
+  return { ok: true, parsed: raw, text: formatOutput(raw) };
+}
+
+function lastNonEmptyLine(text?: string): string {
+  if (!text) return '';
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (line) return line;
+  }
+  return '';
+}
+
+function extractActiveCampaignFromState(state: unknown): { screen: string; campaign: string } {
+  if (!state || typeof state !== 'object') return { screen: '', campaign: '' };
+  const obj = state as Record<string, unknown>;
+  const screen = typeof obj.screen === 'string' ? obj.screen.toLowerCase() : '';
+  const rawCamp = typeof obj.campaign === 'string' ? obj.campaign : typeof obj.campaignId === 'string' ? obj.campaignId : '';
+  // QualifiedId in tales.state looks like "module-id:campaign-id" (or "module-id@version"); extract the module/bundle ID.
+  const campaign = rawCamp.split(/[:@]/)[0].trim();
+  return { screen, campaign };
+}
+
 function extractCampaignIdsFromResult(val: unknown): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -103,6 +163,7 @@ function extractCampaignIdsFromResult(val: unknown): string[] {
       const obj = node as Record<string, unknown>;
       if (Array.isArray(obj.campaigns)) visit(obj.campaigns);
       else if (Array.isArray(obj.items)) visit(obj.items);
+      else if (obj.message !== undefined) visit(obj.message);
       else if (obj.output !== undefined) visit(obj.output);
       else if (obj.data !== undefined) visit(obj.data);
     }
@@ -152,11 +213,16 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
   const [browserRunning, setBrowserRunning] = useState<boolean>(false);
   const [browserReady, setBrowserReady] = useState<boolean>(false);
   const [browserNonce, setBrowserNonce] = useState<number>(1);
+  const [browserProjectId, setBrowserProjectId] = useState<string>('');
   const [browserLoadMs, setBrowserLoadMs] = useState<number | null>(null);
   const [browserPackMs, setBrowserPackMs] = useState<number | null>(null);
   const [browserState, setBrowserState] = useState<unknown>(null);
   const [browserCampaigns, setBrowserCampaigns] = useState<string[]>([]);
   const [browserNotes, setBrowserNotes] = useState<string[]>([]);
+  const [browserNeedsRefresh, setBrowserNeedsRefresh] = useState<boolean>(false);
+  const [webBuildLogOpen, setWebBuildLogOpen] = useState<boolean>(false);
+  const [startingWebRebuild, setStartingWebRebuild] = useState<boolean>(false);
+  const prevRebuildingWebRef = useRef<boolean>(false);
   const [webGpuSupport, setWebGpuSupport] = useState<'checking' | 'supported' | 'unsupported'>('checking');
 
   // Console & state drawer
@@ -200,7 +266,11 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
   useEffect(() => {
     setSelectedCampaign(project.playtestDefaultCampaign ?? project.playtestCampaigns?.[0]?.id ?? '');
     setError('');
-  }, [project.id, project.playtestDefaultCampaign]);
+    setBrowserNotes([]);
+    if (browserProjectId && browserProjectId !== project.id) {
+      setBrowserCampaigns([]);
+    }
+  }, [project.id, project.playtestDefaultCampaign, browserProjectId]);
 
   const appendLog = useCallback((command: string, ok: boolean, output: string) => {
     const id = nextLogId.current++;
@@ -242,14 +312,48 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
     [project.id, project.playtestWorkspace],
   );
 
+  const isRebuildingWeb = Boolean(status?.rebuildingWeb) || startingWebRebuild;
+
   useEffect(() => {
     setLoadingStatus(true);
     void refreshStatus(activeInstance || undefined);
+    const intervalMs = status?.rebuildingWeb || startingWebRebuild ? 2000 : 6000;
     const timer = window.setInterval(() => {
       void refreshStatus(activeInstance || undefined);
-    }, 6000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [refreshStatus, activeInstance]);
+  }, [refreshStatus, activeInstance, status?.rebuildingWeb, startingWebRebuild]);
+
+  // Detect background web rebuild completion and report clearly.
+  useEffect(() => {
+    const nowRebuilding = Boolean(status?.rebuildingWeb);
+    if (nowRebuilding) {
+      setStartingWebRebuild(false);
+    }
+    if (prevRebuildingWebRef.current && !nowRebuilding) {
+      if (status?.lastWebBuildError) {
+        setError(`Browser page rebuild failed: ${status.lastWebBuildError}`);
+        setWebBuildLogOpen(true);
+        appendLog('rusty build --web', false, status.lastWebBuildOutput || status.lastWebBuildError);
+      } else {
+        const dur = status?.lastWebBuildDurationMs ? ` in ${formatDuration(status.lastWebBuildDurationMs)}` : '';
+        onToast(`Browser page rebuilt${dur}`);
+        appendLog('rusty build --web', true, status?.lastWebBuildOutput || 'ok');
+        if (browserRunning) {
+          setBrowserNeedsRefresh(true);
+        }
+      }
+    }
+    prevRebuildingWebRef.current = nowRebuilding;
+  }, [
+    status?.rebuildingWeb,
+    status?.lastWebBuildError,
+    status?.lastWebBuildOutput,
+    status?.lastWebBuildDurationMs,
+    appendLog,
+    onToast,
+    browserRunning,
+  ]);
 
   const campaignOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -274,8 +378,9 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
   );
 
   // ---- Browser mode helpers ----
-  const waitForBrowserBridge = useCallback(async (timeoutMs = 90_000): Promise<TalesBrowserWindow> => {
+  const waitForBrowserBridge = useCallback(async (timeoutMs = 120_000): Promise<TalesBrowserWindow> => {
     const deadline = Date.now() + timeoutMs;
+    let debugSeenAt: number | null = null;
     while (Date.now() < deadline) {
       const iframe = browserIframeRef.current;
       const win = iframe?.contentWindow as TalesBrowserWindow | null;
@@ -287,6 +392,16 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
           }
           if (win.rustyDebug && win.talesWorkspace) {
             return win;
+          }
+          if (win.rustyDebug && !win.talesWorkspace) {
+            if (debugSeenAt === null) debugSeenAt = Date.now();
+            const hostState = win.document?.body?.dataset?.rustyProductHostState;
+            const uiMounted = Boolean(hostState && hostState !== 'starting');
+            if ((uiMounted && Date.now() - debugSeenAt > 1500) || Date.now() - debugSeenAt > 8000) {
+              throw new Error(
+                'Built browser page does not expose talesWorkspace (it was built before workspace-reload support). Click "Rebuild Page" to update it.',
+              );
+            }
           }
         } catch (err) {
           if (err instanceof Error && !err.message.includes('cross-origin')) {
@@ -309,23 +424,27 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
     });
   }, [project.id, project.playtestWorkspace, project.rootDir]);
 
-  const refreshBrowserStateAndCampaigns = useCallback(async (win: TalesBrowserWindow) => {
+  const refreshBrowserStateAndCampaigns = useCallback(async (win: TalesBrowserWindow): Promise<unknown> => {
     try {
-      const camps = await win.rustyDebug?.execute('tales.campaigns');
-      const ids = extractCampaignIdsFromResult(camps);
+      const rawCamps = await win.rustyDebug?.execute('tales.campaigns');
+      const parsedCamps = parseBrowserDebugResult(rawCamps);
+      const ids = extractCampaignIdsFromResult(parsedCamps.parsed);
       if (ids.length > 0) setBrowserCampaigns(ids);
     } catch {
       // Non-fatal
     }
     try {
-      const st = await win.rustyDebug?.execute('tales.state');
-      setBrowserState(st);
+      const rawState = await win.rustyDebug?.execute('tales.state');
+      const parsedState = parseBrowserDebugResult(rawState);
+      setBrowserState(parsedState.parsed);
+      return parsedState.parsed;
     } catch {
       // Non-fatal
+      return null;
     }
   }, []);
 
-  const handleBrowserStart = async () => {
+  const handleBrowserStart = async (opts?: { forceReloadIframe?: boolean }) => {
     if (!isSecureContext) {
       setError('In-browser playtest requires HTTPS or localhost for WebGPU and saved files.');
       return;
@@ -341,6 +460,7 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
 
     setError('');
     setBrowserNotes([]);
+    setBrowserNeedsRefresh(false);
     const totalStart = performance.now();
     try {
       setBusy('Packing workspace modules…');
@@ -351,35 +471,49 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
       }
       appendLog(
         `pack ${project.id}`,
-        true,
-        formatOutput({ modules: pack.modules, notes: pack.notes, elapsedMs: pack.elapsedMs }),
+        !pack.hasWarnings,
+        formatOutput({
+          modules: pack.modules,
+          dependencies: pack.dependencies,
+          notes: pack.notes,
+          elapsedMs: pack.elapsedMs,
+        }),
       );
 
       let win: TalesBrowserWindow;
-      const alreadyLoaded = browserRunning && browserReady && browserIframeRef.current?.contentWindow;
+      let bootStart: number | null = null;
+      const alreadyLoaded =
+        !opts?.forceReloadIframe &&
+        browserRunning &&
+        browserReady &&
+        browserIframeRef.current?.contentWindow;
       if (!alreadyLoaded) {
-        setBusy('Loading browser runtime…');
-        const bootStart = performance.now();
+        setBusy('Loading browser runtime (WASM + WebGPU)…');
+        bootStart = performance.now();
         setBrowserRunning(true);
         setBrowserReady(false);
         setBrowserNonce((n) => n + 1);
         // Yield a frame so Preact mounts the iframe before polling its contentWindow.
-        await new Promise((r) => window.setTimeout(r, 60));
+        await new Promise((r) => window.setTimeout(r, 80));
         win = await waitForBrowserBridge();
-        const loadMs = Math.round(performance.now() - bootStart);
-        setBrowserLoadMs(loadMs);
-        setBrowserReady(true);
-        appendLog('browser.boot', true, `loaded in ${formatDuration(loadMs)}`);
       } else {
         win = browserIframeRef.current!.contentWindow as TalesBrowserWindow;
       }
 
-      setBusy('Installing packed modules…');
+      setBusy('Installing packed modules & booting game…');
       const reloadRes = await win.talesWorkspace!.reload(pack.workspaceBaseUrl);
+      if (bootStart !== null) {
+        const loadMs = Math.round(performance.now() - bootStart);
+        setBrowserLoadMs(loadMs);
+        appendLog('browser.boot', true, `ready in ${formatDuration(loadMs)}`);
+      }
+      setBrowserReady(true);
+      setBrowserProjectId(project.id);
       if (reloadRes?.notes && reloadRes.notes.length > 0) {
         setBrowserNotes(reloadRes.notes);
       }
-      appendLog('talesWorkspace.reload', true, formatOutput(reloadRes));
+      const reloadParsed = parseBrowserDebugResult(reloadRes);
+      appendLog('talesWorkspace.reload', reloadParsed.ok, formatOutput(reloadRes));
 
       await refreshBrowserStateAndCampaigns(win);
 
@@ -389,13 +523,21 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
       if (campToRun) {
         setBusy(`Starting ${campToRun}…`);
         const startCmd = `tales.start ${campToRun} ${effectiveSeed}`;
-        const startRes = await win.rustyDebug!.execute(startCmd);
-        appendLog(startCmd, true, formatOutput(startRes));
+        const rawStart = await win.rustyDebug!.execute(startCmd);
+        const startParsed = parseBrowserDebugResult(rawStart);
+        appendLog(startCmd, startParsed.ok, startParsed.text);
+        if (!startParsed.ok) {
+          setError(`${startCmd} failed: ${startParsed.text}`);
+        }
         await refreshBrowserStateAndCampaigns(win);
       }
 
       const elapsed = Math.round(performance.now() - totalStart);
-      onToast(`Browser playtest ready in ${formatDuration(elapsed)} (pack ${pack.elapsedMs}ms)`);
+      onToast(
+        pack.hasWarnings
+          ? `Browser playtest loaded with module notes in ${formatDuration(elapsed)}`
+          : `Browser playtest ready in ${formatDuration(elapsed)} (pack ${pack.elapsedMs}ms)`,
+      );
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
@@ -427,15 +569,39 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
       if (reloadRes?.notes && reloadRes.notes.length > 0) {
         setBrowserNotes(reloadRes.notes);
       }
+      const reloadParsed = parseBrowserDebugResult(reloadRes);
       appendLog(
         'talesWorkspace.reload',
-        true,
+        reloadParsed.ok && !pack.hasWarnings,
         formatOutput({ packMs: pack.elapsedMs, ...reloadRes }),
       );
-      await refreshBrowserStateAndCampaigns(win);
+      setBrowserProjectId(project.id);
+
+      const latestState = await refreshBrowserStateAndCampaigns(win);
+      const active = extractActiveCampaignFromState(latestState);
+      const campToRestart = active.screen && active.screen !== 'title'
+        ? active.campaign || selectedCampaign || project.playtestDefaultCampaign || ''
+        : '';
+      if (campToRestart) {
+        setBusy(`Restarting ${campToRestart}…`);
+        const parsedSeed = Number.parseInt(seed, 10);
+        const effectiveSeed = Number.isFinite(parsedSeed) && parsedSeed > 0 ? parsedSeed : 42;
+        const startCmd = `tales.start ${campToRestart} ${effectiveSeed}`;
+        const rawStart = await win.rustyDebug.execute(startCmd);
+        const startParsed = parseBrowserDebugResult(rawStart);
+        appendLog(startCmd, startParsed.ok, startParsed.text);
+        if (!startParsed.ok) {
+          setError(`${startCmd} failed: ${startParsed.text}`);
+        }
+        await refreshBrowserStateAndCampaigns(win);
+      }
 
       const totalMs = Math.round(performance.now() - t0);
-      onToast(`Reloaded in browser (${formatDuration(totalMs)} · pack ${pack.elapsedMs}ms)`);
+      onToast(
+        pack.hasWarnings
+          ? `Reloaded with module notes (${formatDuration(totalMs)} · pack ${pack.elapsedMs}ms)`
+          : `Reloaded in browser (${formatDuration(totalMs)} · pack ${pack.elapsedMs}ms)`,
+      );
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
@@ -448,10 +614,35 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
   const handleBrowserStop = () => {
     setBrowserRunning(false);
     setBrowserReady(false);
+    setBrowserProjectId('');
     setBrowserState(null);
     setBrowserNotes([]);
+    setBrowserNeedsRefresh(false);
     onToast('Closed in-browser playtest session');
     appendLog('browser.stop', true, 'stopped');
+  };
+
+  const handleRebuildWeb = async () => {
+    setError('');
+    setStartingWebRebuild(true);
+    try {
+      const res = await apiJson<{ ok: boolean; started?: boolean; alreadyRunning?: boolean; error?: string }>(
+        '/api/v1/playtest/web/rebuild',
+        { method: 'POST' },
+      );
+      if (!res.ok) {
+        throw new Error(res.error || 'Failed to start browser page rebuild');
+      }
+      prevRebuildingWebRef.current = true;
+      onToast(res.alreadyRunning ? 'Browser page rebuild is already running…' : 'Started rebuilding Rusty Tales browser page…');
+      appendLog('rusty build --web', true, res.alreadyRunning ? 'already running' : 'started background rebuild');
+      await refreshStatus();
+    } catch (e) {
+      setStartingWebRebuild(false);
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      appendLog('rusty build --web', false, msg);
+    }
   };
 
   // ---- Streamed mode handlers ----
@@ -616,11 +807,12 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
         return;
       }
       try {
-        const res = await win.rustyDebug.execute(cmd);
-        appendLog(cmd, true, formatOutput(res));
+        const rawRes = await win.rustyDebug.execute(cmd);
+        const parsed = parseBrowserDebugResult(rawRes);
+        appendLog(cmd, parsed.ok, parsed.text);
         if (!rawCmd) setCmdInput('');
         if (cmd === 'tales.state') {
-          setBrowserState(res);
+          setBrowserState(parsed.parsed);
         } else {
           await refreshBrowserStateAndCampaigns(win);
         }
@@ -854,9 +1046,22 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
               ⚙ Refresh Host
             </button>
           )}
+          {mode === 'browser' && web?.canRebuild && (
+            <button
+              type="button"
+              class="as-btn as-btn-sm"
+              disabled={Boolean(busy) || isRebuildingWeb}
+              title={`Rebuild Tales browser page (${web.rebuildCommand ?? 'rusty build --web'})`}
+              onClick={() => void handleRebuildWeb()}
+            >
+              {isRebuildingWeb ? '⚙ Rebuilding…' : '⚙ Rebuild Page'}
+            </button>
+          )}
         </div>
       </div>
 
+      {/* Fixed wrapper keeps .as-playtest-body at a stable child index so toggling banners/errors never moves or reloads the iframe. */}
+      <div class="as-playtest-banners">
       {mode === 'streamed' && sessions.length > 0 && (
         <div class="as-playtest-sessions">
           <span class="as-muted" style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em">
@@ -893,25 +1098,120 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
         </div>
       )}
 
-      {mode === 'browser' && web?.ready && web.stale && (
+      {mode === 'browser' && isRebuildingWeb && (
+        <div class="as-playtest-banner info">
+          <div style="flex:1;min-width:220px">
+            <strong>Rebuilding Tales browser page…</strong>
+            {status?.webBuildElapsedMs ? ` (${Math.round(status.webBuildElapsedMs / 1000)}s)` : ''}
+            {lastNonEmptyLine(status?.lastWebBuildOutput) && (
+              <span class="as-muted as-mono" style="margin-left:8px;font-size:11px">
+                {lastNonEmptyLine(status?.lastWebBuildOutput)}
+              </span>
+            )}
+          </div>
+          <div class="as-playtest-banner-actions">
+            {status?.lastWebBuildOutput && (
+              <button
+                type="button"
+                class="as-btn as-btn-sm"
+                onClick={() => setWebBuildLogOpen((v) => !v)}
+              >
+                {webBuildLogOpen ? 'Hide Log' : 'Show Log'}
+              </button>
+            )}
+          </div>
+          {webBuildLogOpen && status?.lastWebBuildOutput && (
+            <pre class="as-playtest-build-log">{status.lastWebBuildOutput}</pre>
+          )}
+        </div>
+      )}
+
+      {mode === 'browser' && !isRebuildingWeb && status?.lastWebBuildError && (
+        <div class="as-playtest-banner warn">
+          <div style="flex:1;min-width:220px">
+            <strong>Last browser page rebuild failed:</strong> {status.lastWebBuildError}
+          </div>
+          <div class="as-playtest-banner-actions">
+            {status?.lastWebBuildOutput && (
+              <button
+                type="button"
+                class="as-btn as-btn-sm"
+                onClick={() => setWebBuildLogOpen((v) => !v)}
+              >
+                {webBuildLogOpen ? 'Hide Log' : 'Show Log'}
+              </button>
+            )}
+            {web?.canRebuild && (
+              <button
+                type="button"
+                class="as-btn as-btn-sm as-btn-primary"
+                disabled={Boolean(busy)}
+                onClick={() => void handleRebuildWeb()}
+              >
+                ⚙ Retry Rebuild
+              </button>
+            )}
+          </div>
+          {webBuildLogOpen && status?.lastWebBuildOutput && (
+            <pre class="as-playtest-build-log">{status.lastWebBuildOutput}</pre>
+          )}
+        </div>
+      )}
+
+      {mode === 'browser' && !isRebuildingWeb && browserNeedsRefresh && browserRunning && (
+        <div class="as-playtest-banner info">
+          <div>
+            <strong>Fresh browser page build is ready</strong>
+            {web?.builtCommit ? ` (${web.builtCommit.slice(0, 10)})` : ''}. Reload the runtime to run the new build.
+          </div>
+          <div class="as-playtest-banner-actions">
+            <button
+              type="button"
+              class="as-btn as-btn-sm as-btn-primary"
+              disabled={Boolean(busy)}
+              onClick={() => void handleBrowserStart({ forceReloadIframe: true })}
+            >
+              ↻ Reload Runtime
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === 'browser' && !isRebuildingWeb && web?.ready && web.stale && (
         <div class="as-playtest-banner warn">
           <div>
             <strong>Built browser page is older than Tales&apos; code</strong>
             {web.staleReason ? ` (${web.staleReason}). ` : '. '}
-            Rebuild with: <code class="as-mono">{web.rebuildCommand}</code>
+            {web.canRebuild ? (
+              <>Click Rebuild to update from Studio, or run: <code class="as-mono">{web.rebuildCommand}</code></>
+            ) : (
+              <>Rebuild with: <code class="as-mono">{web.rebuildCommand}</code></>
+            )}
           </div>
-          {web.rebuildCommand && (
-            <button
-              type="button"
-              class="as-btn as-btn-sm"
-              onClick={() => {
-                void navigator.clipboard?.writeText(web.rebuildCommand!);
-                onToast('Copied rebuild command');
-              }}
-            >
-              Copy
-            </button>
-          )}
+          <div class="as-playtest-banner-actions">
+            {web.canRebuild && (
+              <button
+                type="button"
+                class="as-btn as-btn-sm as-btn-primary"
+                disabled={Boolean(busy) || isRebuildingWeb}
+                onClick={() => void handleRebuildWeb()}
+              >
+                ⚙ Rebuild Now
+              </button>
+            )}
+            {web.rebuildCommand && (
+              <button
+                type="button"
+                class="as-btn as-btn-sm"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(web.rebuildCommand!);
+                  onToast('Copied rebuild command');
+                }}
+              >
+                Copy
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -924,6 +1224,7 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
       )}
 
       {error && <div class="as-error" style="margin:8px 14px 0">{error}</div>}
+      </div>
 
       <div class="as-playtest-body">
         <div class="as-playtest-stage">
@@ -935,7 +1236,7 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
                 class="as-playtest-iframe"
                 src={web?.pageUrl || '/playtest-web/'}
                 title={`Rusty Tales In-Browser Playtest (${project.title})`}
-                allow="autoplay; fullscreen; pointer-lock"
+                allow="autoplay; fullscreen"
               />
             ) : (
               <div class="as-playtest-empty">
@@ -956,9 +1257,19 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
                         </div>
                       )}
                       <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+                        {web && !web.ready && web.canRebuild && (
+                          <button
+                            type="button"
+                            class="as-btn as-btn-sm as-btn-primary"
+                            disabled={Boolean(busy) || isRebuildingWeb}
+                            onClick={() => void handleRebuildWeb()}
+                          >
+                            {isRebuildingWeb ? '⚙ Building Browser Page…' : '⚙ Build Browser Page Now'}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          class="as-btn as-btn-sm as-btn-primary"
+                          class={`as-btn as-btn-sm ${web && !web.ready && web.canRebuild ? '' : 'as-btn-primary'}`}
                           onClick={() => {
                             setMode('streamed');
                             setError('');
@@ -1027,7 +1338,7 @@ export function PlaytestView({ project, onToast }: PlaytestViewProps) {
               class="as-playtest-iframe"
               src={iframeSrc}
               title={`Rusty Tales Playtest (${activeInstance})`}
-              allow="autoplay; fullscreen; pointer-lock"
+              allow="autoplay; fullscreen"
             />
           ) : (
             <div class="as-playtest-empty">

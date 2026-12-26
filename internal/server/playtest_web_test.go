@@ -102,14 +102,25 @@ func TestPlaytestWebRoutesAndStatus(t *testing.T) {
 		t.Fatalf("expected javascript content-type, got %q", rec.Header().Get("Content-Type"))
 	}
 
-	// 5. /playtest-web/game.wasm has application/wasm & cacheable header
+	// 5. /playtest-web/game.wasm has application/wasm, ETag, no-cache, and returns 304 on matching If-None-Match
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/playtest-web/game.wasm", nil))
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/wasm" {
 		t.Fatalf("game.wasm wrong: %d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(rec.Header().Get("Cache-Control"), "max-age=") {
-		t.Fatalf("expected cacheable wasm, got %q", rec.Header().Get("Cache-Control"))
+	if rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("expected no-cache on wasm for immediate rebuild invalidation, got %q", rec.Header().Get("Cache-Control"))
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag header on wasm")
+	}
+	req304 := httptest.NewRequest(http.MethodGet, "/playtest-web/game.wasm", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req304)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified on matching ETag, got %d", rec.Code)
 	}
 
 	// 6. /playtest-web-ws/demo/workspace.json serves packed workspace files with no-store
@@ -138,5 +149,27 @@ func TestPlaytestWebRoutesAndStatus(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &st2)
 	if st2.Web.Ready || st2.Web.LiveDebug || !strings.Contains(st2.Web.Error, "--live-debug") {
 		t.Fatalf("expected liveDebug error, got %+v", st2.Web)
+	}
+
+	// 8. POST /api/v1/playtest/web/rebuild?sync=1 runs configured rebuild command and restores ready status
+	ptMgr.SetWebRebuildCommand([]string{
+		"sh", "-c",
+		`printf '{"liveDebug":true,"engine":{"pair":"0.1.0-dev.new"},"product":{"id":"rusty-tales","title":"Rusty Tales","commit":"cafebabe9999"}}' > "` + filepath.Join(webDir, "product-bootstrap.json") + `" && echo "rebuilt ok"`,
+	})
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/playtest/web/rebuild?sync=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST web/rebuild?sync=1 failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var rebuildResp struct {
+		OK     bool                    `json:"ok"`
+		Output string                  `json:"output"`
+		Web    playtest.WebBuildStatus `json:"web"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rebuildResp); err != nil {
+		t.Fatal(err)
+	}
+	if !rebuildResp.OK || !rebuildResp.Web.Ready || rebuildResp.Web.BuiltCommit != "cafebabe9999" || !strings.Contains(rebuildResp.Output, "rebuilt ok") {
+		t.Fatalf("unexpected rebuild response: %+v", rebuildResp)
 	}
 }
