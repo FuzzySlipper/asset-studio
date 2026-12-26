@@ -309,6 +309,7 @@ func (s *Server) registerRoutes() {
 	s.registerPlaytestRoutes()
 	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/face-study.html", s.handleFaceStudy)
+	s.mux.HandleFunc("/face-study-data/", s.handleFaceStudyData)
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
 	s.mux.HandleFunc("/parahuman-data/wardrobe/", s.handleParahumanWardrobe)
 	s.mux.HandleFunc("/parahuman-data/garments/", s.handleParahumanGarments)

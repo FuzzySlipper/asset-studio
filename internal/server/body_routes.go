@@ -17,6 +17,23 @@ func (s *Server) handleFaceStudy(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, filepath.Join(bodylibrary.PackDir(s.repoRoot), "face-study.html"))
 }
 
+// The installed study streams the selected frame and skin. Body packs are
+// compressed binary inputs and must reach the browser without HTTP decoding.
+func (s *Server) handleFaceStudyData(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/face-study-data/")
+	dir := "inputs"
+	if strings.HasSuffix(name, ".jpg") {
+		dir = "skin"
+	} else if strings.HasSuffix(name, ".primary.gz") || strings.HasSuffix(name, ".physique.gz") {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	} else {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, filepath.Join(bodylibrary.PackDir(s.repoRoot), dir, filepath.Base(name)))
+}
+
 // Project consumers get only approved bodies. The editor explicitly requests
 // the full catalog when curating the selection or authoring a new body.
 func (s *Server) handleBodies(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) {

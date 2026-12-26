@@ -12,16 +12,27 @@ import {
 } from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import type { Mesh, Frame, Recipe } from './model';
+import type { Body } from './character';
+import type { Maps } from './assets';
+import { vertexNormals } from '../../src/cloth/geometry';
+import { marginHeight } from './eyes';
 
 // Shared studio lighting in view space keeps the catchlights and side
 // shadows in the same place when orbiting different identities together.
 const vertexShader = `
 varying vec3 n,local;
 varying vec2 info;
+varying vec2 coords;
+varying vec3 view;
+attribute float clothing;
+varying float cover;
 attribute vec2 measurements;
 void main(){
   n=normalMatrix*normal;
   local=position;
+  coords=uv;
+  cover=clothing;
+  view=(modelViewMatrix*vec4(position,1.)).xyz;
   info=measurements;
   gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
 }`;
@@ -32,13 +43,30 @@ uniform vec3 eye;
 uniform float irisScale;
 uniform int part;
 uniform bool showChange;
+varying vec2 coords;
+varying vec3 view;
+varying float cover;
+uniform bool textured;
+uniform sampler2D albedo;
+uniform sampler2D bumps;
+vec3 detail(vec3 normal) {
+  vec2 a=dFdx(coords), b=dFdy(coords);
+  vec3 dx=dFdx(view), dy=dFdy(view);
+  vec3 t=cross(dy,normal), u=cross(normal,dx);
+  vec3 tangent=t*a.x+u*b.x, bitangent=t*a.y+u*b.y;
+  float inv=inversesqrt(max(1e-16,max(dot(tangent,tangent),dot(bitangent,bitangent))));
+  vec3 m=texture2D(bumps,coords).xyz*2.-1.;
+  return normalize(normal*m.z+.62*inv*(tangent*m.x+bitangent*m.y));
+}
 void main(){
   vec3 N=normalize(n);
+  if(textured&&part==0&&!showChange) N=detail(N);
   float key=max(0.,dot(N,normalize(vec3(-.56,.78,.72))));
   float bounce=max(0.,dot(N,normalize(vec3(.7,.3,.3))));
   float edge=pow(1.-clamp(N.z,0.,1.),3.);
   float shine=pow(max(0.,dot(N,normalize(vec3(-.26,.37,1.)))),24.);
   vec3 skin=vec3(.67,.482,.34);
+  if(textured&&part==0)skin=texture2D(albedo,coords).rgb;
   float ao=info.x;
   if(part==1){skin=vec3(.15,.106,.081);ao=.65;}
   if(part>1){
@@ -47,8 +75,8 @@ void main(){
     iris*=1.-.75*smoothstep(4.65,5.9,r);
     iris=mix(vec3(.007),iris,smoothstep(1.8,2.3,r));
     skin=mix(iris,vec3(.51,.474,.413),smoothstep(5.8,6.3,r));
-    ao=.73-.29*smoothstep(1.6,5.5,local.y-eye.y);
-    shine=13.*pow(shine,12.);
+    ao=info.x;
+    shine=19.*pow(shine,13.);
   }
   if(showChange){
     float t=clamp(info.y/8.,0.,1.);
@@ -56,9 +84,13 @@ void main(){
     skin=mix(skin,vec3(1.,.689,.236),smoothstep(.31,.62,t));
     skin=mix(skin,vec3(1.,.165,.061),smoothstep(.62,1.,t));
   }
+  // The athletic preview is a view-only layer, just like the Body Library.
+  float band=part==0?smoothstep(-.001,.001,cover):0.;
+  skin=mix(skin,vec3(.047,.117,.157),band);
   vec3 light=vec3(.193,.22,.254)+key*vec3(.9,.847,.782)+bounce*vec3(.136,.169,.216);
   light*=.86+.14*N.y;
-  vec3 color=(skin*light+.047*shine)*ao+vec3(.09,.147,.213)*edge*(.55+.45*N.x);
+  if(textured&&part==0&&!showChange) light*=1.37;
+  vec3 color=(skin*light+.047*shine*(1.-.88*band))*ao+vec3(.09,.147,.213)*edge*(.55+.45*N.x)*(textured?.26:1.);
   gl_FragColor=vec4(color,1.);
   #include <colorspace_fragment>
 }`;
@@ -69,7 +101,7 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
   renderer.setClearColor(0, 0);
   renderer.autoClear = false;
   const scene = new Scene();
-  const camera = new OrthographicCamera(-1, 1, 1, -1, 1, 2000);
+  const camera = new OrthographicCamera(-1, 1, 1, -1, 1, 6000);
   const surfaces = meshes.map((mesh, part) => {
     const geo = new BufferGeometry();
     geo.setIndex(
@@ -80,6 +112,7 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
     );
     geo.setAttribute('position', new BufferAttribute(new Float32Array(mesh.count * 3), 3));
     geo.setAttribute('measurements', new BufferAttribute(new Float32Array(mesh.count * 2), 2));
+    geo.setAttribute('clothing', new BufferAttribute(new Float32Array(mesh.count).fill(-1), 1));
     const mat = new ShaderMaterial({
       vertexShader,
       fragmentShader,
@@ -88,15 +121,77 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
         eye: { value: new Vector3() },
         irisScale: { value: 1 },
         showChange: { value: false },
+        textured: { value: false },
+        albedo: { value: null },
+        bumps: { value: null },
       },
     });
     const obj = new Surface(geo, mat);
     obj.frustumCulled = false;
     scene.add(obj);
-    return { mesh, geo, mat };
+    return { mesh, geo, mat, obj };
   });
-  function prepare(frame: Frame, points: Float32Array, reference?: Float32Array) {
+  // Normals are computed on the welded skin and copied to the UV splits.
+  // The head and torso use separate halves of the same texture atlas.
+  const geometries = new WeakMap<object, BufferGeometry>();
+  const head = meshes[0];
+  const headTri = Uint32Array.from(head.triangles, (i) => head.map[i]);
+  function prepareSkin(frame: Frame, points: Float32Array, reference?: Float32Array, body?: Body, maps?: Maps) {
+    const { mat, obj } = surfaces[0];
+    const pack = body?.frame.pack,
+      layout = pack ?? head;
+    const map = pack?.uvMap ?? head.map;
+    let geo = geometries.get(layout);
+    if (!geo) {
+      geo = new BufferGeometry();
+      const uv = pack ? pack.uv.map((v, i) => (i % 2 ? 1 - v : v)) : head.uv.map((v, i) => (i % 2 ? v : v * 0.5));
+      geo.setIndex(new BufferAttribute(pack?.tri ?? head.triangles, 1));
+      geo.setAttribute('uv', new BufferAttribute(uv, 2));
+      for (const [name, n] of [
+        ['position', 3],
+        ['normal', 3],
+        ['measurements', 2],
+        ['clothing', 1],
+      ] as const)
+        geo.setAttribute(name, new BufferAttribute(new Float32Array(map.length * n), n));
+      geometries.set(layout, geo);
+    }
+    obj.geometry = geo;
+    const pos = geo.getAttribute('position'),
+      normal = geo.getAttribute('normal');
+    const info = geo.getAttribute('measurements'),
+      clothing = geo.getAttribute('clothing');
+    const start = 3 * head.offset;
+    const src = points.subarray(start, start + head.count * 3);
+    const full = body ? body.local.slice() : src;
+    if (body) full.set(src);
+    const normals = vertexNormals(full, pack ? Uint32Array.from(pack.skinTri) : headTri);
+    for (let i = 0; i < map.length; i++) {
+      const id = map[i],
+        k = 3 * id,
+        j = start + k;
+      pos.setXYZ(i, full[k], full[k + 1], full[k + 2]);
+      normal.setXYZ(i, normals[k], normals[k + 1], normals[k + 2]);
+      const ao = id < head.count ? 0.12 + 0.88 * (frame.light[id] / 255) ** 1.35 : 1;
+      info.setXY(
+        i,
+        ao,
+        reference && id < head.count
+          ? Math.hypot(points[j] - reference[j], points[j + 1] - reference[j + 1], points[j + 2] - reference[j + 2])
+          : 0,
+      );
+      clothing.setX(i, body?.coverage[id] ?? -1);
+    }
+    pos.needsUpdate = normal.needsUpdate = info.needsUpdate = clothing.needsUpdate = true;
+    mat.uniforms.textured.value = !!maps;
+    mat.uniforms.albedo.value = maps?.color ?? null;
+    mat.uniforms.bumps.value = maps?.normal ?? null;
+    mat.uniforms.showChange.value = !!reference;
+  }
+  function prepare(frame: Frame, points: Float32Array, reference?: Float32Array, body?: Body, maps?: Maps) {
+    prepareSkin(frame, points, reference, body, maps);
     for (const { mesh, geo, mat } of surfaces) {
+      if (mesh === head) continue;
       const start = 3 * mesh.offset;
       const pos = geo.getAttribute('position') as BufferAttribute;
       const info = geo.getAttribute('measurements') as BufferAttribute;
@@ -118,10 +213,18 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
           Math.hypot(p[start] - p[pivot], p[start + 1] - p[pivot + 1], p[start + 2] - p[pivot + 2]);
         mat.uniforms.irisScale.value = radius(points) / radius(frame.base);
       }
-      if (id !== 0 && !reference) continue;
+      if (!reference && id === 1) continue;
       for (let i = 0; i < mesh.count; i++) {
         const j = start + 3 * i;
-        const ao = id === 0 ? 0.12 + 0.88 * (frame.light[i] / 255) ** 1.35 : 1;
+        let ao = 1;
+        if (id > 1) {
+          // The lids shade the sclera. Track their actual contours after
+          // socket edits, rather than painting a fixed shadow on the eye.
+          const eye = meshes[0].anatomy!.eyes[id - 2];
+          const upper = marginHeight(points, eye.upper, points[j]) - points[j + 1];
+          const lower = points[j + 1] - marginHeight(points, eye.lower, points[j]);
+          ao = 0.18 + 0.51 * Math.min(1, Math.max(0, Math.min(upper * 0.28, lower * 0.46)));
+        }
         info.setXY(
           i,
           ao,
@@ -153,13 +256,24 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
     angle: number,
     pitch: number,
     zoom: number,
-    close: boolean,
+    focus: string,
     reference?: Float32Array,
+    body?: Body,
+    maps?: Maps,
   ) {
-    prepare(frame, points, reference);
+    prepare(frame, points, reference, body, maps);
     const { x, y, width: w, height: h } = rect;
-    const half = (close ? Math.max(38, (69 * h) / w) : Math.max(150, (118 * h) / w)) / zoom;
+    const close = focus === 'eyes';
+    let half = (close ? Math.max(38, (69 * h) / w) : Math.max(150, (118 * h) / w)) / zoom;
     const center = new Vector3(0, -6, 23);
+    if (body && focus === 'portrait') {
+      half = Math.max(188, (172 * h) / w) / zoom;
+      center.set(0, -40, 12);
+    }
+    if (body && focus === 'body') {
+      half = Math.max(0.55 * (body.top - body.foot), (635 * h) / w) / zoom;
+      center.set(0, (body.top + body.foot) / 2, 0);
+    }
     if (close) {
       const [l, r] = meshes[0].anatomy!.eyes.map((e) => new Vector3().fromArray(frame.base, 3 * e.joint));
       center.lerpVectors(l, r, 0.5 + 0.5 * Math.sin(angle));
@@ -171,7 +285,7 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
     camera.bottom = -half;
     camera.position
       .set(-Math.sin(angle) * Math.cos(pitch), Math.sin(pitch), Math.cos(angle) * Math.cos(pitch))
-      .multiplyScalar(800)
+      .multiplyScalar(2700)
       .add(center);
     camera.lookAt(center);
     camera.updateProjectionMatrix();

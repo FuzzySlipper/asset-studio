@@ -2,7 +2,7 @@
 
 Use **Universal Editors → Body Library** in Asset Studio to choose which bodies a game can use. The shared [body catalog](../../packages/parahuman-data/sources/bodies.json) pairs 18 MetaHuman frames with Original and eight configured physiques. A project can use these 162 bodies, select a subset or save its own variations.
 
-When the separate [face study](../../packages/parahuman/studies/metahuman-faces/README.md) is installed, **Face study ↗** opens a comparison of 29 MetaHuman heads in a new tab. A single structural and soft tissue recipe drives both selected faces and the entire gallery. Save face recipes as JSON or export a static head for inspection. This has no effect on the game's approved bodies.
+When the [character study](../../packages/parahuman/studies/metahuman-faces/README.md) is installed, **Face + body ↗** opens the current build in a new tab, including unsaved edits. Combine it with any of 29 face identities. Each tissue control starts from the physique and can be overridden independently. **Save recipe** stores both character snapshots. **Character GLB** exports the joined character in slot A. The study leaves the game's approved bodies and body export index alone.
 
 ## Choose the bodies for one game
 

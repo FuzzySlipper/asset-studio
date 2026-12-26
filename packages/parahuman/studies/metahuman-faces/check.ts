@@ -21,6 +21,7 @@ import {
 import { checkFit, eyeCases } from './check-eyes';
 import { decode, topology, type Catalog } from './pack';
 import { exportFace } from './render';
+import { checkCharacters } from './check-character';
 
 export async function check(out: string) {
   const html = readFileSync(join(out, 'index.html'), 'utf8');
@@ -35,6 +36,10 @@ export async function check(out: string) {
   };
   const meshes = topology(read('topology')),
     model = skin(meshes[0]);
+  const characterAssets = new Map(
+    [...html.matchAll(/id="asset-([^"]+)">([^<]+)/g)].map((m) => [m[1], Buffer.from(m[2], 'base64')]),
+  );
+  await checkCharacters(catalog, meshes, read, (key) => characterAssets.get(key)!);
   const first = catalog.names[0],
     second = catalog.names[1];
   const v1 = {
@@ -151,7 +156,14 @@ export async function check(out: string) {
         travel = Math.max(travel, up[i] - down[i]);
         rise = Math.max(rise, down[i] - up[i]);
       }
-      assert.ok(travel > 0.05 * targets[pad] && travel > 2 * rise, name + ' ' + pad + ' gravity travel ' + travel);
+      if (pad === 'masseter') assert.deepEqual(up, down, name + ' muscle must stay anchored under gravity');
+      // The neck distributes its larger target over most of the throat.
+      // Require a visible millimetre there, without assuming cheek area.
+      else
+        assert.ok(
+          travel > (pad === 'neckPad' ? 1 : 0.05 * targets[pad]) && travel > 2 * rise,
+          name + ' ' + pad + ' gravity travel ' + travel,
+        );
     }
     for (const [control, marker, axis, sign] of [
       ['cheekWidth', 'cheekbone_L', 0, 1],

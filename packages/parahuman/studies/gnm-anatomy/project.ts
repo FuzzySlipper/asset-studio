@@ -273,10 +273,15 @@ export async function projectLibrary() {
   // The face study is a separate optional pack. Open in its own tab so
   // comparison never resets an unsaved body or changes project approvals.
   const study = get<HTMLAnchorElement>('face-study');
-  study.href = '/face-study.html';
-  void fetch(study.href, { method: 'HEAD' })
-    .then((res) => { study.hidden = !res.ok; })
-    .catch(() => { study.hidden = true; });
+  const studyUrl = '/face-study.html' + (project ? '?project=' + encodeURIComponent(project) : '');
+  study.href = studyUrl;
+  void fetch('/face-study.html', { method: 'HEAD' })
+    .then((res) => {
+      study.hidden = !res.ok;
+    })
+    .catch(() => {
+      study.hidden = true;
+    });
   get('basis').parentElement!.textContent = project || 'Current game';
   get('save').classList.remove('save');
   get('manage').hidden = false;
@@ -330,11 +335,24 @@ export async function projectLibrary() {
       for (const id of ['manage', 'configure', 'picker']) get(id).inert = value;
     },
     status(frame: string, recipe: Recipe) {
+      // The fragment carries the current edit, including unsaved values,
+      // without changing the approved catalogue or persisting a draft.
       const saved =
         current &&
         current.frame === frame &&
         Object.entries(current.recipe).every(([k, v]) => recipe[k as keyof Recipe] === v);
       picker.value = saved ? current.key : '';
+      study.href =
+        studyUrl +
+        '#' +
+        encodeURIComponent(
+          JSON.stringify({
+            frame,
+            recipe,
+            key: saved ? current.key : 'draft',
+            name: saved ? current.name : 'Current edit',
+          }),
+        );
       get('identity').textContent = saved ? current.key + ' · Approved' : 'Unsaved edits · ' + describeFrame(frame);
       button('save').disabled = !saved;
       button('save').title = saved

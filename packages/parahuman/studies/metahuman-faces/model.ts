@@ -22,9 +22,20 @@ export const bones = {
 } as const;
 export const lowerPads = { malar: 'Upper cheek', buccal: 'Lower cheek', jowl: 'Jawline' } as const;
 export const upperPads = { temple: 'Temple', underEye: 'Under eye', browPad: 'Brow pad' } as const;
-export const pads = { ...lowerPads, ...upperPads };
+export const jawPads = { masseter: 'Masseter', submental: 'Under chin', neckPad: 'Upper neck' } as const;
+export const pads = { ...lowerPads, ...upperPads, ...jawPads };
 export type Pad = keyof typeof pads;
-export const targets = { malar: 9, buccal: 13, jowl: 10, temple: 7, underEye: 2, browPad: 3 };
+export const targets = {
+  malar: 9,
+  buccal: 13,
+  jowl: 10,
+  temple: 7,
+  underEye: 2,
+  browPad: 3,
+  masseter: 14,
+  submental: 19,
+  neckPad: 34,
+};
 // Ranges are bilateral per-side targets in mm unless labelled otherwise.
 export const controls = {
   socketSpacing: ['Socket spacing', 4, 'mm'],
@@ -73,6 +84,9 @@ export const blank: Recipe = {
   underEye: 0,
   browPad: 0,
   drape: 0.75,
+  masseter: 0,
+  submental: 0,
+  neckPad: 0,
 };
 export const looks: Record<string, Recipe> = {
   'Deep set': {
@@ -140,7 +154,7 @@ export function loadSettings(text: string, names: string[]) {
   const next = { ...blank };
   for (const k of keys(blank)) {
     if (legacy && !(k in lowerPads) && !(k in bones) && k !== 'drape') continue;
-    const value = recipe[k];
+    const value = recipe[k] ?? (k in jawPads ? 0 : undefined);
     const max = k === 'drape' ? 1 : k in targets ? targets[k as Pad] : k in controls ? controls[k as Control][1] : 6;
     const min = k === 'drape' ? 0 : k in targets ? -Math.round(max / 2) : -max;
     if (!Number.isFinite(value) || value < min || value > max) return;
@@ -158,6 +172,8 @@ export interface Frame {
 export function skin(mesh: Mesh) {
   const tri = Uint32Array.from(mesh.triangles, (v) => mesh.map[v]);
   const regions = new Uint8Array(mesh.count);
+  // Keep the shared neck boundary anchored during crease repair.
+  for (const id of mesh.anatomy!.seam) regions[id] = 1;
   return { tri, regions, offset: 3 * mesh.offset, end: 3 * (mesh.offset + mesh.count) };
 }
 export type Skin = ReturnType<typeof skin>;
@@ -189,7 +205,7 @@ export function evaluate(model: Skin, face: Frame, r: Recipe) {
       add(face.fields[(key + 'Fall') as `${Pad}Fall`], Math.max(r[key], 0) * r.drape);
       for (let i = 0; i < edited.length; i++) correction[i] += (field[i + offset] * Math.abs(r[key])) / total;
     }
-    const upper = active.some((key) => key in upperPads);
+    const upper = active.some((key) => key in upperPads || key in jawPads);
     // The contact exclusion near the eyelids takes up a larger share
     // of a small under-eye pad. Re-measure its effective response.
     let gain = 1,

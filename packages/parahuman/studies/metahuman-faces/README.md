@@ -1,16 +1,27 @@
-# MetaHuman face study
+# MetaHuman character study
 
-Compare one structural and soft tissue recipe across the 29 presets bundled with MetaHuman Creator in UE 5.8.4. The study uses the stored face identities at LOD 0. It leaves body recipes and game approvals alone.
+Combine 29 MetaHuman Creator face presets with 18 LOD 0 frames and their body recipes. The standalone study offers the original physiques and the Titan, Hourglass and Corset templates. The project link offers that game's approved bodies plus the current editor draft. Choosing a body or saving a comparison leaves game approvals unchanged.
+
+## Fit a character
+
+Open **Body Library → Face + body ↗** to bring the current body into slot A, including unsaved edits. The existing `/face-study.html` address opens the standalone selection. **Portrait** frames the neck join. **Body** shows the entire build. Choose **Skin** or **Clay** below the stage.
+
+1. Select **Walter** for A and click **Same face**. Choose **Power · M · Med · Regular** for A and **Heavy · M · Med · Stocky** for B. Under **Soft tissue**, compare the A / B values. Each row shows that fitted identity on the left and the edits on the right.
+2. **Auto** uses the selected frame and physique. Neck cover and overall fat influence chin and neck volume. Upper-body and neck development influence the masseters. These are editable starting points. They do not infer body-fat percentages or medical measurements.
+3. Drag **Under chin** to set an absolute amount for both rows. This control now reads **Manual**. Change either body and the other automatic values update. Click **Manual** or double-click the slider to return just that control to Auto. **Auto left** compares manual overrides to the physique defaults with your structure.
+4. **Match physique** restores all automatic amounts. **Hold A values** freezes A's current amounts for both slots. **Zero** removes all extra tissue. The shared edits like **Sculpted** replace the current recipe, setting their specific tissue amounts and returning the rest to Auto.
+5. **Save recipe** stores both body snapshots, both face names, the shared controls, the automatic channels and the skin choice in a `studio-character/1` JSON file. This is an authoring file. Loading a snapshot does not add it to an approved library.
+6. **Character GLB** exports A with joint weights, a body skeleton, the attached eyes and teeth, and the current material. **Skin** embeds color and normal maps. **Clay** omits both. The exercise outfit, measurements and heat overlay are preview-only. **Swap** exports the other slot after switching A and B.
 
 ## Compare faces
 
-Open **Body Library → Face study ↗** or open the standalone `index.html` in a WebGL2 browser. All data lives in the page. The installed Unreal assets and a GPU solver are only needed for preparation.
+Open the standalone `index.html` in a WebGL2 browser for offline use. It includes all prepared frames and maps. The hosted page fetches the selected body packs and skin maps as needed. The Unreal assets and GPU solver are only used during preparation.
 
 1. Select **Compare**, then **Zuri** and **Walter**. Choose **Sculpted** and open **Jaw & cheeks** to compare wider cheekbones, a wider jaw, a more prominent chin and less lower cheek volume. The tags show horizontal distances between paired skin landmarks.
 2. Select **Soft** and **Structure left**. The two sides of each row now have the same structural edit. The right adds the upper and lower cheek pads and jawline tissue.
 3. Select **Settled**, **Gravity off left** and **Show change**. Adjust **Drape** to see how the tissue settles. The map shows distance from the left surface, saturating at 8 mm.
-4. **All 29** applies the current edit to every preset. Toggle **Originals** to compare the same grid without edits, or select a head for a closer look. The grid compares against each original. In Single and Compare, drag to orbit and scroll to zoom.
-5. **Save recipe** downloads the A and B names and shared settings as JSON. **Load recipe** accepts both the new version 2 files and version 1 recipes, which start with neutral settings for the additional regions. **Export head GLB** saves just A with the current edits. Use **Swap** to export B.
+4. **All 29** applies the current edit and body A to every preset. Toggle **Originals** to compare the same grid without edits, or select a head for a closer look. In Single and Compare, drag to orbit and scroll to zoom.
+5. **Load recipe** still accepts version 1 and 2 face files. They open as **Head only** with the new controls neutral. **Head GLB** saves a plain static head for inspection.
 
 ### Inspect socket and lid fit
 
@@ -22,17 +33,18 @@ Try **Deep set** and **Open**. Spacing and height move the orbital region. Socke
 
 - **Nose** controls bridge depth, width, length, tip projection and angle. **Mouth** controls width, height, projection and upper and lower lip fullness. The dental arch follows mouth height and projection as one rigid unit.
 - **Head & ears** controls cranial width, crown height, back of skull, forehead, ear height, size and flare. **Jaw & cheeks** keeps the original six landmark controls.
-- **Soft tissue** controls temple, under-eye, brow, upper cheek, lower cheek and jawline volume. The volume correction targets the average change per side in millilitres using the total across the pair. Negative amounts approximate thinning by reversing the pressure response. Only additions get extra settling.
+- **Soft tissue** controls temple, under-eye, brow, upper cheek, lower cheek, jawline, masseter, under-chin and upper-neck volume. The target is the average change per side in millilitres on the fitted head in identity space. The final transform scales it with the frame. Negative amounts approximate thinning by reversing the pressure response. Gravity only affects added fat.
 
 The signed millimetre controls are authoring targets. Width and spacing are per side. Tilt and flare use degrees. Size and lip fullness use percent. Each group has a separate reset. Double-click a slider to reset just that setting.
 
-The exported head has UVs, teeth and two eyeballs in metres. The preview's iris shading, cavity lighting and change map stay in the viewer. The export is a static comparison mesh with an open neck, without a facial animation rig or automatic attachment to a body.
+Both exports use metres. The character keeps the body's 342 joints and four export influences per vertex. The eyes and teeth follow the head rigidly. Neither export includes facial expression drivers, blinks, independent gaze, hair or clothing.
 
 ## Prepare from the local engine installation
 
-From the repository root with workspace dependencies installed, run the following on a machine with hardware WebGPU, Node, Python 3 and the engine's MetaHuman Creator core data.
+From the repository root with workspace dependencies installed, run the following on a machine with hardware WebGPU, Node, Python 3, FFmpeg and the engine's MetaHuman Creator core data. Skip the first command when the 18-frame Body Library is already prepared.
 
 ```bash
+./bin/studio parahuman bodies prepare
 node packages/parahuman/studies/metahuman-faces/build.mjs --install
 node packages/parahuman/studies/metahuman-faces/check.mjs
 ```
@@ -41,7 +53,7 @@ The builder finds the installed engine as the body extractor does. Set `UE_ROOT`
 
 The default output is `workspace/metahuman-faces`. Both scripts accept a different output directory as the first positional argument. Use `--reuse` to resume a bake with the same model and solver settings. Use `--viewer-only` to repack the portable page after UI changes. Run a full bake after changing the model, the input presets or the physical fields. `--install` also updates the Studio host's optional `packages/parahuman-data/.bodies/face-study.html` served at `/face-study.html`. This directory is excluded from game data exports and source control.
 
-For an older lower-face bake, use `node packages/parahuman/studies/metahuman-faces/build.mjs --reuse --install` once. This adds the new NeDO fields and the eye registration while retaining the prepared lower-face responses.
+For an earlier face bake, use `node packages/parahuman/studies/metahuman-faces/build.mjs --reuse --install` once. This reuses the existing fields while adding the jaw and neck responses, body registration and skin maps. Add `--hosted-only` to skip the larger portable file when updating just the server. The checker reads the portable file.
 
 ## How it works
 
@@ -50,4 +62,7 @@ For an older lower-face bake, use `node packages/parahuman/studies/metahuman-fac
 - The eye fit samples the actual surface along rays from each eye joint. The margin moves along the new ray with the original signed clearance. The thicker fold follows the lid and blends into surrounding skin. The source cap behind the visible eyelid is occluded in the section view. The coupling ratios are authoring choices, not anatomical measurements.
 - The baker fits two curved 23 × 25 grids per side and solves six pressure distributions on tethered skin. It calibrates swept volume and settles each addition on a four-layer tetrahedral pad. Subtracting the native pad response avoids settling the original face twice. Under-eye pressure also spreads into the adjacent upper cheek. Material parameters and tissue boundaries are artistic approximations.
 - The viewer combines these cached fields on the welded surface, eases motion toward eye and mouth contacts, corrects for volume on the edited structure and protects small triangles in creases. It does not solve a new physical equilibrium for every combination.
-- The checker tests 98 settings per identity, including independent ray checks at the lid edges, rigid globe and dental transforms, the neck seam, signed triangle orientation, volume, gravity and static GLB reloads. Source heads have existing self-contact at folds. Inspect novel extreme combinations before adopting them.
+- A third continuous sheet spans both sides of the jaw and throat. Its chart follows the turn under the chin. The firm masseter is attached at the sides of the jaw. Under-chin and upper-neck pressure share the transition and settle under gravity.
+- The body fit aligns the reference head to each frame. Epic's blend mask transfers the selected physique along the neck before tissue edits. All 92 boundary vertices remain body-owned. Exports write one welded surface with UV splits and normals shared across those splits.
+- A two-tile atlas pairs the preset's 1K color and normal maps with shared body detail from the installed V1 base color and Chr0011 normal. Body color is matched to each neck, with a transition on both sides of the UV seam. This approximates the final skin material. The viewer shades the irises and uses the preset's cavity lighting.
+- The checker tests 107 settings per identity, all 522 original head/frame fits and six textured character GLBs, including a head-turn attachment check. Source heads have existing self-contact at folds. Inspect novel extreme combinations before adopting them.

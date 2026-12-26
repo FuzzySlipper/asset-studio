@@ -520,3 +520,79 @@ summary {
     min-height: 26px;
   }
 }
+.select select {
+  min-width: 0;
+  font-size: 12px;
+  padding: 6px;
+}
+.select select:first-of-type {
+  flex: 0.65;
+}
+.select select:last-child {
+  flex: 1.55;
+}
+aside {
+  padding-inline: 14px;
+}
+.pad {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.pad .slider {
+  flex: 1;
+  min-width: 0;
+}
+.pad .slider span {
+  width: 81px;
+}
+.pad .slider output {
+  min-width: 66px;
+  font-size: 10px;
+}
+.pad button {
+  padding: 3px 2px;
+  min-width: 44px;
+  font: 11px system-ui;
+}
+.pad button[aria-pressed='true'] {
+  background: #1d3739;
+  color: #99dfd4;
+  border-color: #3a6261;
+}
+#follow .row button {
+  padding: 5px;
+}
+#auto-note {
+  margin: 2px 0 7px;
+  font-size: 11px;
+}
+#material button {
+  padding: 4px 9px;
+}
+.tools {
+  justify-content: center;
+  gap: 9px;
+}
+#regions {
+  margin-top: 9px;
+}
+@media (min-width: 1200px) {
+  main {
+    grid-template-columns: minmax(0, 1fr) 350px;
+  }
+}
+@media (max-height: 800px) and (min-width: 821px) {
+  .pad .slider {
+    min-height: 25px;
+  }
+  #note {
+    display: none;
+  }
+  #regions button {
+    padding-block: 4px;
+  }
+  #follow .row button {
+    font-size: 11px;
+  }
+}

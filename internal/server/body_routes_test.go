@@ -35,6 +35,22 @@ func TestOptionalFaceStudy(t *testing.T) {
 	if rec := get("GET"); rec.Code != 200 || rec.Body.String() != "study" {
 		t.Fatal("expected installed face study")
 	}
+	for _, file := range []string{"inputs/m_med_nrw.primary.gz", "inputs/m_med_nrw.physique.gz", "skin/Ada.color.jpg", "skin/Ada.normal.jpg"} {
+		path := filepath.Join(dir, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(file), 0644); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/face-study-data/"+filepath.Base(file), nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		s.handleFaceStudyData(rec, req)
+		if rec.Code != 200 || rec.Body.String() != file || rec.Header().Get("Content-Encoding") != "" {
+			t.Fatalf("failed to serve study data %s as stored", file)
+		}
+	}
 }
 
 func TestProjectBodyApprovals(t *testing.T) {

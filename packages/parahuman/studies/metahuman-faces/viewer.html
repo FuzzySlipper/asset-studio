@@ -3,19 +3,20 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Face study · Asset Studio</title>
+    <title>Character study · Asset Studio</title>
     <style>
       /* style */
     </style>
   </head>
   <body>
     <header>
-      <div class="brand"><span aria-hidden="true">◒</span> Asset Studio <i>/</i> Face study</div>
+      <div class="brand"><span aria-hidden="true">◒</span> Asset Studio <i>/</i> Character study</div>
       <div class="source" id="source">MetaHuman · NeDO</div>
       <button id="load">Load recipe</button>
       <input id="file" type="file" accept=".json" hidden />
       <button id="save">Save recipe</button>
-      <button id="export" class="primary">Export head GLB</button>
+      <button id="export">Head GLB</button>
+      <button id="character" class="primary">Character GLB</button>
     </header>
     <main>
       <article>
@@ -26,7 +27,9 @@
             <button value="all" id="all">All faces</button>
           </nav>
           <nav id="focus" aria-label="Detail">
-            <button value="face" aria-pressed="true">Face</button>
+            <button value="body">Body</button>
+            <button value="portrait">Portrait</button>
+            <button value="face">Face</button>
             <button value="eyes">Eyes</button>
             <button value="section">Section</button>
           </nav>
@@ -35,6 +38,7 @@
           </nav>
           <select id="reference" aria-label="Left reference">
             <option value="base">Original left</option>
+            <option value="auto">Auto left</option>
             <option value="structure">Structure left</option>
             <option value="unsettled">Gravity off left</option>
           </select>
@@ -47,6 +51,9 @@
           <div id="message" role="status">Loading faces…</div>
         </div>
         <footer>
+          <nav id="material" aria-label="Material">
+            <button value="skin" aria-pressed="true">Skin</button><button value="clay">Clay</button>
+          </nav>
           <div id="guide">Drag to orbit · Scroll to zoom · Double-click to reset</div>
           <div id="legend" hidden>0 <i></i> 8+ mm</div>
           <button id="reset-view">Reset view</button>
@@ -54,18 +61,21 @@
       </article>
       <aside>
         <div class="row">
-          <h2>Presets</h2>
+          <h2>Face &amp; body</h2>
+          <button id="same" title="Copy face A to B, keeping both bodies">Same face</button>
           <button id="swap">Swap</button>
         </div>
-        <label class="select"
-          ><b>A</b
-          ><select id="first" aria-label="First preset"></select
-        ></label>
-        <label class="select" id="b"
-          ><b>B</b
-          ><select id="second" aria-label="Second preset"></select
-        ></label>
-        <p id="note">One recipe applies to both faces.</p>
+        <div class="select">
+          <b>A</b
+          ><select id="first" aria-label="First preset"></select>
+          <select id="bodyA" aria-label="Body A"></select>
+        </div>
+        <div class="select" id="b">
+          <b>B</b
+          ><select id="second" aria-label="Second preset"></select>
+          <select id="bodyB" aria-label="Body B"></select>
+        </div>
+        <p id="note"></p>
         <div class="row group">
           <h2>Shared edit</h2>
           <button id="clear">Clear edits</button>
@@ -80,6 +90,13 @@
           <h2 id="group-label"></h2>
           <button id="reset-group">Reset group</button>
         </div>
+        <div id="follow">
+          <div class="row">
+            <button id="match">Match physique</button><button id="hold">Hold A values</button
+            ><button id="zero">Zero</button>
+          </div>
+          <p id="auto-note"></p>
+        </div>
         <div id="sliders"></div>
         <div id="settling">
           <label class="settle"
@@ -90,6 +107,15 @@
         <p id="hint"></p>
         <details>
           <summary>How to compare</summary>
+          <p>
+            Auto estimates tissue from the selected physique. Dragging a slider sets just that amount for both faces.
+            Click its Auto control to follow each body again. Hold A values freezes A's amounts for comparison on
+            other bodies.
+          </p>
+          <p>
+            Auto left compares manual overrides to the same structure with physique-derived amounts. Double-click a
+            tissue slider to return it to Auto.
+          </p>
           <p>
             Each row shows the same identity. Compare the edit against the original, the structural edit alone, or the
             same tissue without gravity. Select a face in the gallery to see it alone. A is the export target.
@@ -104,14 +130,15 @@
             pressure response inward to approximate thinning. Drape blends in the gravity response.
           </p>
           <p>
-            The change map measures distance from the left reference or, in the gallery, from each original. Preview
-            shading stays in the viewer. The static GLB contains a head, eyes and teeth with UVs. It has no animation
-            rig.
+            Character GLB saves A with the body skeleton, eyes and teeth. Skin embeds color and normals. Clay omits
+            maps. The training kit stays in the preview. Head GLB saves a plain static head. Neither includes facial
+            animation.
           </p>
         </details>
       </aside>
     </main>
     <!-- data -->
+    <!-- character -->
     <script type="application/json" id="catalog">
       /* catalog */
     </script>

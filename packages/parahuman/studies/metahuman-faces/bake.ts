@@ -3,7 +3,7 @@ import { ambientOcclusion, skinTopology, smoothField } from '../../src/skin/fiel
 import { BufferGeometry, BufferAttribute } from 'three';
 import { skin, type Mesh } from './model';
 import { mm, readModel, structure } from './structure';
-import { registration, tissue } from './tissue';
+import { registration, tissue, jawTissue } from './tissue';
 
 interface Inputs {
   meshes: Mesh[];
@@ -42,7 +42,7 @@ export async function bake(
   inputs: Inputs,
   names: string[],
   store: (result: { name: string; base: Float32Array; fields: Record<string, Float32Array> }) => void,
-  upperOnly = false,
+  preparedFields = 0,
 ) {
   const model = readModel(inputs.model);
   const surface = skin(inputs.meshes[0]);
@@ -58,14 +58,16 @@ export async function bake(
     for (const name of names) {
       const { positions, rotations } = inputs.read(name);
       const base = mm(positions);
-      const lower = upperOnly
-        ? {}
-        : {
-            ...structure(model, surface, inputs.markers, rotations, inputs.fixed),
-            ...(await tissue(device, surface, vertices, base, inputs.fixed)),
-          };
-      const orbit = await tissue(device, surface, upper, base, inputs.fixed, shift);
-      store({ name, base, fields: { ...lower, ...orbit } });
+      const lower =
+        preparedFields >= 12
+          ? {}
+          : {
+              ...structure(model, surface, inputs.markers, rotations, inputs.fixed),
+              ...(await tissue(device, surface, vertices, base, inputs.fixed)),
+            };
+      const orbit = preparedFields >= 18 ? {} : await tissue(device, surface, upper, base, inputs.fixed, shift);
+      const jaw = await jawTissue(device, surface, mm(model.mean), base, inputs.fixed);
+      store({ name, base, fields: { ...lower, ...orbit, ...jaw } });
     }
   } finally {
     device.destroy();

@@ -21,13 +21,17 @@ function oodle() {
     .find(existsSync);
 }
 
-function state(name, identifier) {
-  const bytes = readFileSync(join(presets, name + '.uasset'));
+function* payloads(bytes, pngOnly = false) {
   const magic = Buffer.from('b7756362', 'hex');
   for (let off = bytes.indexOf(magic); off >= 0; off = bytes.indexOf(magic, off + 4)) {
     const rawSize = Number(bytes.readBigUInt64BE(off + 16));
     const size = Number(bytes.readBigUInt64BE(off + 24));
     if (rawSize < 30705 * 12 || off + size > bytes.length) continue;
+    if (bytes[off + 8] === 0) {
+      yield bytes.subarray(off + 64, off + size);
+      continue;
+    }
+    if (pngOnly) continue;
     const data = execFileSync(
       'python3',
       [resolve(import.meta.dirname, '../../../../workers/py/metahuman/oodle.py')],
@@ -37,6 +41,36 @@ function state(name, identifier) {
         maxBuffer: rawSize + 1024,
       },
     );
+    yield data;
+  }
+}
+
+export function maps(name) {
+  const frames = [...payloads(readFileSync(join(presets, name + '.uasset')), true)].filter(
+    (b) => b.readUInt32BE(0) === 0x89504e47,
+  );
+  // UE 5.8 stores the synthesized base colour and normal first, followed
+  // by a packed cavity map. The latter is not an RGB skin texture.
+  return { color: frames[0], normal: frames[1] };
+}
+
+export function bodyMaps() {
+  function unpack(file) {
+    const bytes = readFileSync(join(content, 'Optional/BodyTextures', file + '.uasset'));
+    const [data] = payloads(bytes);
+    // This layout is UE 5.8 BGRA8 with a reset every 32 rows. Applying it
+    // to a different source would put stripes across the skin.
+    if (data?.length !== 2048 * 2048 * 4 || !bytes.includes('TSCF_UEDELTA') || !bytes.includes('TSF_BGRA8'))
+      throw Error('Unsupported MetaHuman body texture layout in ' + file);
+    for (let y = 1; y < 2048; y++)
+      if (y % 32) for (let j = y * 8192; j < (y + 1) * 8192; j++) data[j] += data[j - 8192];
+    return data;
+  }
+  return { color: unpack('T_Skin_V1_Body_BC'), normal: unpack('SurfaceDetail/T_Chr0011_Body_N') };
+}
+
+function state(name, identifier) {
+  for (const data of payloads(readFileSync(join(presets, name + '.uasset')))) {
     // The same package can also contain body and texture payloads.
     if (data.readUInt32LE(0) !== 0x8c3b5f6e) continue;
     const version = data.readUInt32LE(4);
@@ -185,6 +219,7 @@ export function sources() {
     meshes,
     markers,
     fixed,
+    masks: json('masks_face'),
     read: (name) => state(name, config.version_identifier),
     model: readFileSync(join(template, config.expression_models[config.identity_model_name])),
   };

@@ -1,7 +1,7 @@
 import { createWorld } from 'nedo-web-sim';
 import { Vector3 } from 'three';
 import { addCell, smooth, smoothDelta, vector } from '../gnm-anatomy/geometry';
-import { keys, lowerPads, upperPads, targets, tissueMl, type Skin, type Pad, type Fields } from './model';
+import { keys, lowerPads, upperPads, jawPads, targets, tissueMl, type Skin, type Pad, type Fields } from './model';
 
 // Two curved sheets per side use the same grid. The second is registered
 // 78 mm higher, across the orbital rims and temple. The solver uses metres.
@@ -43,7 +43,14 @@ function mask(pad: Pad, a: number, y: number) {
     temple: [1.25, 34, 0.49, 37],
     underEye: [0.47, 5, 0.39, 16],
     browPad: [0.49, 45, 0.49, 19],
+    masseter: [1.08, -37, 0.46, 41],
+    submental: [0, -92, 0.76, 35],
+    neckPad: [0, -130, 1.94, 58],
   }[pad];
+  if (pad in jawPads) {
+    const level = h + (pad === 'submental' ? 17 * a * a : pad === 'neckPad' ? 11 * a : 0);
+    return Math.max(0, 1 - ((a - center) / span) ** 2 - ((y - level) / rise) ** 2) ** 1.6;
+  }
   return Math.max(0, 1 - ((a - center) / span) ** 2 - ((y - h - 10 * (a - center)) / rise) ** 2) ** 1.6;
 }
 
@@ -138,7 +145,14 @@ function fit(verts: Vertex[], base: Float32Array, side: number, shift: number) {
       }
     }
   }
-  return { rest, directions, area, transfer, shift };
+  return {
+    rest,
+    directions,
+    area,
+    transfer,
+    shift,
+    pressure: (key: Pad, i: number) => mask(key, angle(i % W), level(Math.floor(i / W)) + shift),
+  };
 }
 type Patch = ReturnType<typeof fit>;
 async function run(world: Awaited<ReturnType<typeof createWorld>>, device: GPUDevice, steps: number) {
@@ -182,7 +196,7 @@ async function inflate(device: GPUDevice, patches: Patch[], zones: Pad[]) {
             stiffness: 32000 * a * support,
           });
           vector(directions, i)
-            .multiplyScalar(380 * a * mask(key, angle(i % W), h + patches[side].shift))
+            .multiplyScalar(380 * a * patches[side].pressure(key, i))
             .toArray(forces, 3 * i);
         });
         sheet.setExternalForces(forces);
@@ -280,9 +294,20 @@ export async function tissue(
   locked: number[],
   shift = 0,
 ) {
-  const source = base.subarray(skin.offset, skin.end);
   const zones: Pad[] = shift ? keys(upperPads) : keys(lowerPads);
+  const source = base.subarray(skin.offset, skin.end);
   const patches = [fit(ids, source, 1, shift), fit(ids, source, -1, shift)];
+  return solve(device, skin, source, locked, patches, zones);
+}
+
+async function solve(
+  device: GPUDevice,
+  skin: Skin,
+  source: Float32Array,
+  locked: number[],
+  patches: Patch[],
+  zones: Pad[],
+) {
   function transfer(data: Growth[], key: Pad) {
     const d = new Float32Array(skin.end);
     const local = d.subarray(skin.offset);
@@ -306,9 +331,101 @@ export async function tissue(
     for (const pad of growth) if (pad.key === key) pad.delta = pad.delta.map((v) => scale * v);
     fields[key] = field.map((v) => (v * scale) / targets[key]);
   }
-  const fall = await settle(device, patches, growth);
+  // Muscle pressure stays attached to the jaw. Only the fat settles.
+  const fall = await settle(
+    device,
+    patches,
+    growth.filter((p) => p.key !== 'masseter'),
+  );
   for (const key of zones) {
     fields[(key + 'Fall') as `${Pad}Fall`] = transfer(fall, key).map((v) => v / targets[key]);
   }
   return fields;
+}
+
+// The skin turns almost horizontal between chin and throat. Unroll this
+// turn by adding a radial term to height. A single continuous patch spans
+// both sides so gravity cannot split the middle of the under-chin pad.
+export async function jawTissue(
+  device: GPUDevice,
+  skin: Skin,
+  mean: Float32Array,
+  base: Float32Array,
+  locked: number[],
+) {
+  const source = base.subarray(skin.offset, skin.end);
+  const half = 1.85,
+    low = -186,
+    span = 198;
+  const locations: Vertex[] = [];
+  const radius = new Float64Array(N),
+    weight = new Float64Array(N);
+  const reference = (i: number) => low + (span * Math.floor(i / W)) / (H - 1);
+  const azimuth = (i: number) => half * ((2 * (i % W)) / (W - 1) - 1);
+  for (let j = skin.offset; j < skin.end; j += 3) {
+    const r = Math.hypot(mean[j], mean[j + 2]);
+    const u = (Math.atan2(mean[j], mean[j + 2]) / half + 1) * 0.5 * (W - 1);
+    const v = ((mean[j + 1] + 0.65 * (r - 65) - low) * (H - 1)) / span;
+    if (u < 0 || u >= W - 1 || v < 0 || v >= H - 1 || r < 31) continue;
+    const id = (j - skin.offset) / 3;
+    locations.push({ id, x: u, y: v, r, side: 1 });
+    const rad = Math.hypot(base[j], base[j + 2]);
+    for (let row = Math.max(0, Math.floor(v) - 2); row <= Math.min(H - 1, Math.ceil(v) + 2); row++)
+      for (let col = Math.max(0, Math.floor(u) - 2); col <= Math.min(W - 1, Math.ceil(u) + 2); col++) {
+        const mass = Math.exp(-0.63 * ((u - col) ** 2 + (v - row) ** 2));
+        const i = row * W + col;
+        radius[i] += rad * mass;
+        weight[i] += mass;
+      }
+  }
+  const rest = new Float32Array(3 * N),
+    directions = new Float32Array(3 * N),
+    area = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const a = azimuth(i),
+      t = reference(i);
+    const r = weight[i] ? radius[i] / weight[i] : 55;
+    rest.set([r * Math.sin(a) * 0.001, (t - 0.65 * (r - 65)) * 0.001, r * Math.cos(a) * 0.001], i * 3);
+    const turn = smooth(-138, -96, t) * smooth(-42, -87, t) * smooth(1.36, 0.35, Math.abs(a));
+    new Vector3(Math.sin(a), -0.14 - 1.13 * turn, Math.cos(a)).normalize().toArray(directions, i * 3);
+  }
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = triangles[i],
+      b = triangles[i + 1],
+      c = triangles[i + 2],
+      o = vector(rest, a);
+    const share = vector(rest, b).sub(o).cross(vector(rest, c).sub(o)).length() / 6;
+    area[a] += share;
+    area[b] += share;
+    area[c] += share;
+  }
+  function transfer(motion: Float32Array, out: Float32Array) {
+    for (const { id, x, y, r } of locations) {
+      const col = Math.floor(x),
+        row = Math.floor(y),
+        s = x - col,
+        t = y - row;
+      const h = low + (span * y) / (H - 1);
+      const a = Math.abs(half * ((2 * x) / (W - 1) - 1));
+      const surface = smooth(-176, -147, h) * smooth(7, -13, h) * smooth(1.84, 1.44, a);
+      // Keep the oral cavity and the inside of the nose anchored.
+      const cover = smooth(-51, -83, h) + (1 - smooth(-51, -83, h)) * smooth(0.43, 0.85, a) * smooth(41, 62, r);
+      for (let k = 0; k < 3; k++) {
+        const i = 3 * (row * W + col) + k,
+          j = i + W * 3;
+        const delta =
+          (1 - t) * ((1 - s) * motion[i] + s * motion[i + 3]) + t * ((1 - s) * motion[j] + s * motion[j + 3]);
+        out[3 * id + k] = 1000 * delta * surface * cover;
+      }
+    }
+  }
+  const pressure = (key: Pad, i: number) => mask(key, Math.abs(azimuth(i)), reference(i));
+  return solve(
+    device,
+    skin,
+    source,
+    locked,
+    [{ rest, directions, area, shift: 0, transfer, pressure }],
+    keys(jawPads),
+  );
 }

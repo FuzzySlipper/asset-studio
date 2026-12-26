@@ -1,9 +1,21 @@
-import { blank, bones, pads, evaluate, keys, looks, skin, targets, type Frame, type Recipe } from './model';
+import { blank, bones, pads, evaluate, keys, looks, skin, targets, type Frame, type Recipe, type Pad } from './model';
 import { decode, topology, type Catalog } from './pack';
 import { studio, exportFace } from './render';
-import { controls as anatomy, loadSettings, type Control } from './model';
+import { controls as anatomy, type Control } from './model';
 import { marginHeight } from './eyes';
 import { section } from './section';
+import { choices, loadBodies, fetchMaps, unpack, type Maps } from './assets';
+import {
+  fitted,
+  resolveTissue,
+  startingTissue,
+  bodyLabel,
+  saveComparison,
+  loadComparison,
+  type Body,
+  type Build,
+} from './character';
+import { exportCharacter } from './character-export';
 
 const get = (id: string) => document.getElementById(id)!;
 const button = (id: string) => get(id) as HTMLButtonElement;
@@ -24,12 +36,9 @@ function download(data: ArrayBuffer | string, name: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 function data(name: string) {
-  const raw = atob(get('face-' + name).textContent!);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i);
-  return bytes;
+  return unpack(get('face-' + name).textContent!);
 }
-function start() {
+async function start() {
   const catalog = JSON.parse(get('catalog').textContent!) as Catalog;
   const meshes = topology(data('topology'));
   const reg = skin(meshes[0]);
@@ -41,15 +50,26 @@ function start() {
   const results = new Map<string, Float32Array>();
   const references = new Map<string, Float32Array>();
   const reference = get('reference') as HTMLSelectElement;
-  const recipe = { ...looks['Deep set'] };
-  let focus = 'face';
-  let angle = 0,
+  const recipe = { ...blank };
+  const auto = new Set<Pad>(keys(pads));
+  const bodyPickers = ['bodyA', 'bodyB'].map((id) => get(id) as HTMLSelectElement);
+  const { builds, initial } = await choices(catalog.registration);
+  const loadBody = loadBodies(catalog.registration);
+  const outfits: (Body | undefined)[] = [];
+  let texturing = true,
+    loading = false;
+  const textures = new Map<string, Maps>(),
+    pendingMaps = new Map<string, Promise<Maps>>();
+  const fittedFaces = new Map<string, Frame>();
+  let focus = 'portrait';
+  let angle = 23,
     pitch = 0,
     zoom = 1,
     heat = false,
     showOriginals = false,
     mode = 'compare';
-  get('source').textContent = names.length + ' presets · LOD 0 · NeDO';
+  get('source').textContent =
+    names.length + ' faces · ' + Object.keys(catalog.registration.transforms).length + ' frames';
   get('all').textContent = 'All ' + names.length;
   for (const name of names) {
     first.add(new Option(name, name));
@@ -57,30 +77,123 @@ function start() {
   }
   first.value = names.includes('Ada') ? 'Ada' : names[0];
   second.value = names.includes('Bruce') ? 'Bruce' : names[1];
-  function state(name: string) {
+  function addBuild(b: Build) {
+    for (const picker of bodyPickers) {
+      const option = new Option(bodyLabel(b), b.key);
+      option.title = bodyLabel(b);
+      picker.add(option);
+    }
+  }
+  for (const picker of bodyPickers) picker.add(new Option('Head only', ''));
+  builds.forEach(addBuild);
+  function option(picker: HTMLSelectElement, key: string, fallback: number) {
+    picker.value = builds.find((b) => b.key === key)?.key ?? builds[fallback]?.key ?? builds[0]?.key ?? '';
+  }
+  option(bodyPickers[0], initial?.key ?? 'f_med_nrw-power', 0);
+  option(bodyPickers[1], 'm_med_ovw-heavy', 1);
+  function stored(build: Build | null) {
+    if (!build) return '';
+    const found = builds.find(
+      (b) => b.frame === build.frame && keys(b.recipe).every((k) => b.recipe[k] === build.recipe[k]),
+    );
+    if (found) return found.key;
+    const snapshot = { ...build, key: 'saved-' + builds.length };
+    builds.push(snapshot);
+    addBuild(snapshot);
+    return snapshot.key;
+  }
+  function effective(slot: number) {
+    const build = outfits[slot]?.build;
+    if (build) return resolveTissue(recipe, auto, build);
+    const r = { ...recipe };
+    for (const k of auto) r[k] = 0;
+    return r;
+  }
+  async function selectBodies() {
+    loading = true;
+    notice('Fitting the selected bodies…');
+    for (const el of [
+      ...bodyPickers,
+      button('swap'),
+      button('save'),
+      button('load'),
+      button('export'),
+      button('character'),
+    ])
+      el.disabled = true;
+    try {
+      const next = await Promise.all(
+        bodyPickers.map((picker, i) => {
+          const b = builds.find((b) => b.key === picker.value);
+          if (b) return outfits[i]?.build === b ? outfits[i] : loadBody(b);
+        }),
+      );
+      outfits.splice(0, 2, ...next);
+      fittedFaces.clear();
+      notice('');
+      if (!outfits[0] && focus === 'body') focus = 'portrait';
+    } catch (e) {
+      for (const [i, el] of bodyPickers.entries()) el.value = outfits[i]?.build.key ?? '';
+      fail(e);
+    } finally {
+      loading = false;
+      for (const el of [...bodyPickers, button('swap'), button('save'), button('load'), button('export')])
+        el.disabled = false;
+      button('character').disabled = !outfits[0];
+      apply();
+      layout(mode);
+    }
+  }
+  for (const picker of bodyPickers) picker.onchange = selectBodies;
+  function skinMaps(name: string) {
+    if (!pendingMaps.has(name)) {
+      const promise = fetchMaps(name).then((m) => {
+        textures.set(name, m);
+        return m;
+      });
+      pendingMaps.set(name, promise);
+    }
+    return pendingMaps.get(name)!;
+  }
+  function state(name: string, slot: number) {
+    const id = slot + name;
+    const existing = fittedFaces.get(id);
+    if (existing) return existing;
     let frame = frames.get(name);
     if (!frame) {
       frame = decode(catalog, meshes, name, data(name), data(name + '.light'));
       frames.set(name, frame);
     }
-    return frame;
+    const body = outfits[slot];
+    const skin = body ? fitted(frame, body, catalog.registration, meshes[0]) : frame;
+    fittedFaces.set(id, skin);
+    return skin;
   }
-  function result(frame: Frame) {
-    let pos = results.get(frame.name);
+  function result(frame: Frame, slot: number) {
+    const id = slot + frame.name;
+    let pos = results.get(id);
     if (!pos) {
-      pos = evaluate(reg, frame, recipe).points;
-      results.set(frame.name, pos);
+      pos = evaluate(reg, frame, effective(slot)).points;
+      results.set(id, pos);
     }
     return pos;
   }
-  function left(frame: Frame) {
+  function left(frame: Frame, slot: number) {
     if (mode === 'all' || reference.value === 'base') return frame.base;
-    let pos = references.get(frame.name);
+    const id = slot + frame.name;
+    let pos = references.get(id);
     if (!pos) {
-      const r = { ...recipe, drape: 0 };
-      if (reference.value === 'structure') for (const k of keys(pads)) r[k] = 0;
+      const r = effective(slot);
+      if (reference.value === 'auto')
+        Object.assign(
+          r,
+          outfits[slot] ? startingTissue(outfits[slot]!.build) : Object.fromEntries(keys(pads).map((k) => [k, 0])),
+        );
+      else if (reference.value === 'structure') {
+        for (const k of keys(pads)) if (k !== 'masseter') r[k] = 0;
+      } else r.drape = 0;
       pos = evaluate(reg, frame, r).points;
-      references.set(frame.name, pos);
+      references.set(id, pos);
     }
     return pos;
   }
@@ -96,7 +209,7 @@ function start() {
       const values = ids.map(x);
       return (Math.max(...values) - Math.min(...values)).toFixed(1);
     };
-    if (focus !== 'face' || group === 'orbit') {
+    if (focus === 'eyes' || focus === 'section' || group === 'orbit') {
       const [l, r] = a.eyes,
         cx = x(r.joint);
       const gap = marginHeight(p, r.upper, cx) - marginHeight(p, r.lower, cx);
@@ -118,6 +231,7 @@ function start() {
   // the rest and edited positions until a parameter actually changes.
   let pending = 0;
   function* draw() {
+    if (loading) return;
     const bounds = get('stage').getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     display.begin();
@@ -125,10 +239,13 @@ function start() {
     for (const cell of cells.querySelectorAll<HTMLElement>('.cell')) {
       const rect = cell.getBoundingClientRect();
       if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
-      const frame = state(cell.dataset.name!);
+      const slot = Number(cell.dataset.slot);
+      const frame = state(cell.dataset.name!, slot);
+      const body = outfits[slot];
+      if (texturing && !pendingMaps.has(frame.name)) void skinMaps(frame.name).then(() => refresh(), fail);
       const changed = cell.classList.contains('edit') && !(mode === 'all' && showOriginals);
-      const before = left(frame);
-      const points = changed ? result(frame) : before;
+      const before = left(frame, slot);
+      const points = changed ? result(frame, slot) : before;
       const slice = cell.querySelector('canvas');
       if (slice) section(slice, meshes, frame.base, points, zoom);
       else
@@ -139,12 +256,14 @@ function start() {
           (angle * Math.PI) / 180,
           (pitch * Math.PI) / 180,
           zoom,
-          focus === 'eyes',
+          focus,
           heat && changed ? before : undefined,
+          body,
+          texturing ? textures.get(frame.name) : undefined,
         );
       const tag = cell.querySelector('.tag');
       if (tag) {
-        const label = readout(points);
+        const label = focus === 'body' && body ? bodyLabel(body.build) : readout(points);
         if (tag.textContent !== label) tag.textContent = label;
       }
       // First opening the gallery can involve decoding all 29 heads.
@@ -167,10 +286,11 @@ function start() {
     };
     pending = requestAnimationFrame(next);
   }
-  function addCell(name: string, label: string, edit: boolean) {
+  function addCell(name: string, label: string, edit: boolean, slot = 0) {
     const cell = document.createElement(mode === 'all' ? 'button' : 'div');
     cell.className = edit ? 'cell edit' : 'cell';
     cell.dataset.name = name;
+    cell.dataset.slot = String(slot);
     const badge = document.createElement('span');
     badge.className = 'badge';
     badge.textContent = label;
@@ -198,6 +318,7 @@ function start() {
   }
   function layout(view: string) {
     mode = view;
+    writeControls();
     if (mode === 'all' && focus === 'section') focus = 'eyes';
     const cut = focus === 'section';
     pressed('focus', focus);
@@ -207,13 +328,13 @@ function start() {
     pressed('mode', mode);
     get('original').hidden = mode !== 'all';
     reference.hidden = mode === 'all';
-    get('b').hidden = get('swap').hidden = mode !== 'compare';
+    get('b').hidden = get('swap').hidden = get('same').hidden = mode !== 'compare';
     get('note').textContent =
       mode === 'compare'
-        ? 'A and B share every edit. Export saves A.'
+        ? 'Manual edits are shared. Auto follows each build. Export saves A.'
         : mode === 'single'
           ? 'Changing the preset keeps the same edit.'
-          : 'Choose a head to inspect it. Export saves A.';
+          : 'All faces use body A. Select one to inspect it.';
     get('guide').textContent = cut
       ? 'Right eye · Globe in teal · Skin in amber · 5 mm grid · Scroll to zoom'
       : mode === 'all'
@@ -227,9 +348,15 @@ function start() {
     } else {
       const row = (name: string, code: string) => {
         const label =
-          reference.value === 'base' ? 'Original' : reference.value === 'structure' ? 'Structure' : 'Gravity off';
-        addCell(name, code + ' · ' + name + ' / ' + label, false);
-        addCell(name, code + ' · ' + name + ' / Edited', true);
+          reference.value === 'base'
+            ? 'Original'
+            : reference.value === 'auto'
+              ? 'Auto'
+              : reference.value === 'structure'
+                ? 'Structure'
+                : 'Gravity off';
+        addCell(name, code + ' · ' + name + ' / ' + label, false, code === 'B' ? 1 : 0);
+        addCell(name, code + ' · ' + name + ' / Edited', true, code === 'B' ? 1 : 0);
       };
       row(first.value, 'A');
       if (mode === 'compare') row(second.value, 'B');
@@ -242,6 +369,7 @@ function start() {
     layout(mode);
   }
   first.onchange = second.onchange = () => layout(mode);
+  button('same').onclick = () => setNames(first.value, first.value);
   for (const b of get('focus').querySelectorAll('button'))
     b.onclick = () => {
       focus = b.value;
@@ -257,7 +385,24 @@ function start() {
     references.clear();
     layout(mode);
   };
-  button('swap').onclick = () => setNames(second.value, first.value);
+  button('swap').onclick = () => {
+    [bodyPickers[0].value, bodyPickers[1].value] = [bodyPickers[1].value, bodyPickers[0].value];
+    outfits.reverse();
+    fittedFaces.clear();
+    button('character').disabled = !outfits[0];
+    setNames(second.value, first.value);
+    apply();
+  };
+  get('material')
+    .querySelectorAll('button')
+    .forEach(
+      (b) =>
+        (b.onclick = () => {
+          texturing = b.value === 'skin';
+          pressed('material', b.value);
+          refresh();
+        }),
+    );
   get('mode')
     .querySelectorAll('button')
     .forEach((b) => (b.onclick = () => layout(b.value)));
@@ -305,15 +450,16 @@ function start() {
     refresh();
   };
   scroll.ondblclick = get('reset-view').onclick = () => {
-    angle = 0;
+    angle = focus === 'eyes' ? 0 : 23;
     pitch = 0;
     zoom = 1;
-    pressed('angle', '0');
+    pressed('angle', String(angle));
     refresh();
   };
   scroll.onscroll = refresh;
 
   const controls = new Map<keyof Recipe, { control: HTMLInputElement; output: HTMLOutputElement; unit: string }>();
+  const switches = new Map<Pad, HTMLButtonElement>();
   function slider(parent: string, key: keyof Recipe, label: string, min: number, max: number, unit: string) {
     const row = document.createElement('label'),
       name = document.createElement('span'),
@@ -335,16 +481,34 @@ function start() {
             : '.5';
     control.setAttribute('aria-label', label);
     control.oninput = () => {
+      if (key in pads) auto.delete(key as Pad);
       recipe[key] = control.valueAsNumber;
       apply();
     };
     control.ondblclick = () => {
+      if (key in pads) auto.add(key as Pad);
       recipe[key] = blank[key];
       apply();
     };
     controls.set(key, { control, unit, output });
     row.append(name, control, output);
-    get(parent).append(row);
+    if (key in pads) {
+      const wrap = document.createElement('div'),
+        toggle = document.createElement('button'),
+        k = key as Pad;
+      wrap.className = 'pad';
+      toggle.setAttribute('aria-label', 'Auto ' + label);
+      toggle.onclick = () => {
+        if (auto.has(k)) {
+          recipe[k] = effective(0)[k];
+          auto.delete(k);
+        } else auto.add(k);
+        apply();
+      };
+      switches.set(k, toggle);
+      wrap.append(row, toggle);
+      get(parent).append(wrap);
+    } else get(parent).append(row);
   }
   const groups = {
     orbit: {
@@ -385,7 +549,7 @@ function start() {
     pads: {
       title: 'Soft tissue · NeDO',
       items: keys(pads),
-      hint: 'Volume per side. Compare against Structure left to isolate the tissue layer. Gravity applies to additions.',
+      hint: 'Volume per side. Masseter is firm jaw muscle. Gravity applies to added fat. Auto left shows physique defaults with your structure.',
     },
   } as const;
   type Group = keyof typeof groups;
@@ -396,6 +560,7 @@ function start() {
     get('group-label').textContent = groups[key].title;
     get('hint').textContent = groups[key].hint;
     get('settling').hidden = key !== 'pads';
+    get('follow').hidden = key !== 'pads';
     for (const id of keys(groups)) get(id).hidden = id !== key;
     refresh();
   }
@@ -412,7 +577,7 @@ function start() {
   for (const b of get('regions').querySelectorAll('button'))
     b.onclick = () => {
       selectGroup(b.value as Group);
-      if (focus !== 'face' && group !== 'orbit' && group !== 'pads') {
+      if ((focus === 'eyes' || focus === 'section') && group !== 'orbit' && group !== 'pads') {
         focus = 'face';
         zoom = 1;
         layout(mode);
@@ -422,10 +587,25 @@ function start() {
   for (const k of keys(pads)) slider('pads', k, pads[k], -Math.round(targets[k] / 2), targets[k], 'mL');
   slider('drape', 'drape', 'Drape', 0, 1, '%');
   let previousDrape = 0.75;
-  function apply() {
+  function writeControls() {
+    const a = effective(0),
+      b = effective(1);
+    get('auto-note').textContent =
+      mode === 'compare'
+        ? 'A / B in mL. Drag to set both. Auto follows each build.'
+        : 'Drag to override. Auto follows the physique.';
     for (const [k, { control, unit, output }] of controls) {
-      const value = recipe[k];
+      const value = a[k];
       control.value = String(value);
+      if (k in pads) {
+        const toggle = switches.get(k as Pad)!,
+          linked = auto.has(k as Pad);
+        toggle.textContent = linked ? 'Auto' : 'Manual';
+        toggle.setAttribute('aria-pressed', String(linked));
+        toggle.title = linked ? 'Hold the value from A' : 'Use the selected physique';
+        output.value = mode === 'compare' && value !== b[k] ? value + ' / ' + b[k] : value + ' mL';
+        continue;
+      }
       output.value =
         k === 'drape'
           ? Math.round(value * 100) + '%'
@@ -434,6 +614,9 @@ function start() {
     input('gravity').checked = recipe.drape > 0;
     const current = Object.keys(looks).find((name) => keys(recipe).every((k) => recipe[k] === looks[name][k]));
     pressed('looks', current ?? '');
+  }
+  function apply() {
+    writeControls();
     results.clear();
     references.clear();
     showOriginals = false;
@@ -451,24 +634,54 @@ function start() {
     b.value = b.textContent = name;
     b.onclick = () => {
       Object.assign(recipe, r);
+      for (const k of keys(pads)) {
+        if (r[k]) auto.delete(k);
+        else auto.add(k);
+      }
       apply();
     };
     get('looks').append(b);
   }
   button('clear').onclick = () => {
     Object.assign(recipe, blank);
+    for (const k of keys(pads)) auto.add(k);
+    apply();
+  };
+  button('match').onclick = () => {
+    for (const k of keys(pads)) auto.add(k);
+    apply();
+  };
+  button('hold').onclick = () => {
+    const a = effective(0);
+    for (const k of keys(pads)) recipe[k] = a[k];
+    auto.clear();
+    apply();
+  };
+  button('zero').onclick = () => {
+    auto.clear();
+    for (const k of keys(pads)) recipe[k] = 0;
     apply();
   };
   button('reset-group').onclick = () => {
     for (const k of groups[group].items) recipe[k] = 0;
-    if (group === 'pads') recipe.drape = blank.drape;
+    if (group === 'pads') {
+      recipe.drape = blank.drape;
+      for (const k of keys(pads)) auto.add(k);
+    }
     apply();
   };
 
   button('save').onclick = () =>
     download(
-      JSON.stringify({ format: 'studio-face-study/2', first: first.value, second: second.value, recipe }, null, 2),
-      first.value + '-' + second.value + '.face.json',
+      saveComparison({
+        first: first.value,
+        second: second.value,
+        recipe,
+        automatic: [...auto],
+        bodies: outfits.map((b) => b?.build ?? null),
+        texturing,
+      }),
+      first.value + '-' + second.value + '.character.json',
       'application/json',
     );
   button('load').onclick = () => input('file').click();
@@ -476,14 +689,19 @@ function start() {
     const f = input('file').files?.[0];
     if (!f) return;
     try {
-      const data = loadSettings(await f.text(), names);
+      const data = loadComparison(await f.text(), names, catalog.registration);
       // A partial or incompatible recipe would overwrite the current
       // comparison with the wrong faces or silently clamped controls.
-      if (!data) return notice('Choose a face study recipe with the installed presets.');
+      if (!data) return notice('Choose a character or face recipe with the installed presets.');
+      for (const [i, picker] of bodyPickers.entries()) picker.value = stored(data.bodies[i]);
+      auto.clear();
+      for (const k of data.automatic) auto.add(k);
+      texturing = data.texturing;
+      pressed('material', texturing ? 'skin' : 'clay');
+      focus = data.bodies[0] ? 'portrait' : 'face';
       for (const k of keys(blank)) recipe[k] = data.recipe[k];
       setNames(data.first, data.second);
-      apply();
-      notice('');
+      await selectBodies();
     } catch (e) {
       fail(e);
     } finally {
@@ -491,25 +709,35 @@ function start() {
     }
   };
   button('export').onclick = async () => {
-    const frame = state(first.value);
+    const frame = state(first.value, 0);
     try {
-      const file = await exportFace(meshes, result(frame), frame.name, { ...recipe });
+      const file = await exportFace(meshes, result(frame, 0), frame.name, effective(0));
       download(file, frame.name + '.glb', 'model/gltf-binary');
       notice('');
     } catch (e) {
       fail(e);
     }
   };
+  button('character').onclick = async () => {
+    const body = outfits[0];
+    if (!body) return;
+    const frame = state(first.value, 0),
+      points = result(frame, 0),
+      r = effective(0);
+    try {
+      notice('Baking character…');
+      const maps = texturing ? await skinMaps(frame.name) : undefined;
+      const file = await exportCharacter(meshes, points, frame.name, r, body, maps);
+      download(file, frame.name + '-' + body.build.key + '.glb', 'model/gltf-binary');
+      notice('');
+    } catch (e) {
+      fail(e);
+    }
+  };
   new ResizeObserver(refresh).observe(get('stage'));
-  selectGroup(group);
+  selectGroup('pads');
   pressed('angle', String(angle));
-  layout(mode);
-  apply();
-  notice('');
+  await selectBodies();
 }
 
-try {
-  start();
-} catch (e) {
-  fail(e);
-}
+start().catch(fail);

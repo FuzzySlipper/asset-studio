@@ -1,9 +1,9 @@
 import { build } from 'esbuild';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync, copyFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sources } from './sources.mjs';
+import { sources, maps, bodyMaps } from './sources.mjs';
 
 const here = import.meta.dirname;
 const root = resolve(here, '../../../..');
@@ -14,6 +14,9 @@ const inputs = join(out, 'inputs');
 const flag = (key) => process.argv.includes('--' + key);
 const pack = (frame) => join(inputs, frame + '.gz');
 const catalog = join(inputs, 'catalog.json');
+const bodies = join(root, 'packages/parahuman-data/.bodies');
+const skinDir = join(inputs, 'skin');
+const frames = JSON.parse(readFileSync(join(root, 'packages/parahuman-data/sources/bodies.json'), 'utf8')).frames;
 mkdirSync(inputs, { recursive: true });
 
 function writeFrame({ name, base, fields }, previous) {
@@ -44,10 +47,12 @@ async function prepare() {
   };
   const cached = new Map(src.names.map((n) => [n, cachedSize(n)]));
   const upgrade = src.names.filter((n) => cached.get(n) === restLength + fieldLength * 12);
-  const needsBake = (name) => cached.get(name) !== restLength + fieldLength * 18 && !upgrade.includes(name);
+  const jaw = src.names.filter((n) => cached.get(n) === restLength + fieldLength * 18);
+  const needsBake = (name) =>
+    cached.get(name) !== restLength + fieldLength * 24 && !upgrade.includes(name) && !jaw.includes(name);
   const names = src.names.filter(needsBake);
   const toLight = src.names.filter((name) => needsBake(name) || !existsSync(pack(name + '.light')));
-  if (toLight.length || upgrade.length) {
+  if (toLight.length || upgrade.length || jaw.length) {
     const outfile = join(inputs, 'bake.mjs');
     await build({
       entryPoints: [join(here, 'bake.ts')],
@@ -68,13 +73,14 @@ async function prepare() {
       ],
     });
     const { bake, lighting } = await import(pathToFileURL(outfile));
-    if (names.length || upgrade.length) {
+    if (names.length || upgrade.length || jaw.length) {
       const { create, globals } = await import('webgpu');
       Object.assign(globalThis, globals);
       const gpu = create([]);
       for (const [batch, partial] of [
-        [upgrade, true],
-        [names, false],
+        [jaw, 18],
+        [upgrade, 12],
+        [names, 0],
       ])
         if (batch.length)
           await bake(
@@ -89,7 +95,7 @@ async function prepare() {
                 catalog,
                 JSON.stringify({
                   names: src.names,
-                  fields: [...(partial ? previous.fields.slice(0, 12) : []), ...Object.keys(frame.fields)],
+                  fields: [...(partial ? previous.fields.slice(0, partial) : []), ...Object.keys(frame.fields)],
                   markers: src.markers,
                   fixed: src.fixed,
                 }),
@@ -109,14 +115,28 @@ async function prepare() {
     pack('topology'),
     gzipSync(JSON.stringify(src.meshes, (_, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v))),
   );
+  const atlasFile = join(inputs, 'atlas.mjs');
+  await build({
+    entryPoints: [join(here, 'atlas.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    outfile: atlasFile,
+  });
+  const { prepareAtlas } = await import(pathToFileURL(atlasFile));
+  mkdirSync(skinDir, { recursive: true });
+  prepareAtlas(skinDir, bodies, frames, src.meshes[0], src.masks, src.names, maps, bodyMaps, flag('reuse'));
 }
 
 async function page() {
   const data = JSON.parse(readFileSync(catalog));
   // An old or interrupted bake lacks the eye registration or the NeDO
   // fields. Don't replace a working viewer with mismatched frame data.
-  if (!data.fields.includes('underEyeFall') || !JSON.parse(gunzipSync(readFileSync(pack('topology'))))[0].anatomy)
-    throw Error('Run the face study build with --reuse to prepare the upper face before repacking.');
+  if (!data.fields.includes('neckPadFall') || !existsSync(join(skinDir, 'attachments.json')))
+    throw Error(
+      'Run the face study build with --reuse to prepare the jaw and character attachments before repacking.',
+    );
+  data.registration = JSON.parse(readFileSync(join(skinDir, 'attachments.json')));
   const text = (name) => readFileSync(join(here, name), 'utf8');
   const script = await build({ entryPoints: [join(here, 'viewer.ts')], minify: true, bundle: true, write: false });
   const blocks = ['topology', ...data.names, ...data.names.map((n) => n + '.light')]
@@ -129,24 +149,49 @@ async function page() {
         '</script>',
     )
     .join('\n');
-  return text('viewer.html')
+  const skinFiles = data.names.flatMap((n) => ['color', 'normal'].map((k) => n + '.' + k + '.jpg'));
+  const assets = skinFiles.map((name) => [name, join(skinDir, name)]);
+  for (const frame of frames)
+    for (const kind of ['primary', 'physique']) {
+      const name = frame + '.' + kind + '.gz';
+      assets.push([name, join(bodies, 'inputs', name)]);
+    }
+  const html = text('viewer.html')
     .replace('/* style */', () => text('style.css'))
     .replace('<!-- data -->', () => blocks)
     .replace('/* catalog */', () => JSON.stringify(data))
     .replace('/* script */', () => script.outputFiles[0].text);
+  writeFileSync(join(out, 'hosted.html'), html);
+  if (flag('install')) {
+    const dest = join(bodies, 'face-study.html');
+    mkdirSync(join(bodies, 'skin'), { recursive: true });
+    for (const name of skinFiles) copyFileSync(join(skinDir, name), join(bodies, 'skin', name));
+    writeFileSync(dest + '.next', html);
+    renameSync(dest + '.next', dest);
+    console.log(dest);
+  }
+  if (flag('hosted-only')) return;
+  // The hosted page requests just the selected assets. Keep all frames
+  // and textures inline for a portable file that can be opened directly.
+  const extra = assets
+    .map(
+      ([name, file]) =>
+        '<script type="application/octet-stream" id="asset-' +
+        name +
+        '">' +
+        readFileSync(file, 'base64') +
+        '</script>',
+    )
+    .join('\n');
+  return html.replace('<!-- character -->', () => extra);
 }
 
 if (!flag('viewer-only')) await prepare();
 if (!flag('solve-only')) {
   const html = await page();
-  const path = join(out, 'index.html');
-  writeFileSync(path, html);
-  console.log(path);
-  if (flag('install')) {
-    const dest = join(root, 'packages/parahuman-data/.bodies/face-study.html');
-    mkdirSync(resolve(dest, '..'), { recursive: true });
-    writeFileSync(dest + '.next', html);
-    renameSync(dest + '.next', dest);
-    console.log(dest);
+  if (html) {
+    const path = join(out, 'index.html');
+    writeFileSync(path, html);
+    console.log(path);
   }
 }
