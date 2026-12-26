@@ -115,6 +115,46 @@ func TestBatchItemRatingSetsMarkedAndCounts(t *testing.T) {
 	}
 }
 
+func TestNotesAndDefectsStayInTheOrderTheyWereAdded(t *testing.T) {
+	dir := t.TempDir()
+	bs, err := OpenBatchStore(filepath.Join(dir, "batches.sqlite3"), filepath.Join(dir, "media"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bs.Close() }()
+	batch, err := bs.CreateBatch(CreateBatchInput{Project: "p", Title: "t", Files: []BatchFileInput{{Name: "a.mp3", Bytes: []byte("a")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// All within a second or two, which is as fine as their times are.
+	const many = 12
+	var notes, defects []string
+	for range many {
+		note, err := bs.AddBatchNote(batch.ID, CreateBatchNoteInput{Text: "note"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defect, err := bs.AddBatchDefect(batch.ID, CreateBatchDefectInput{ItemName: "a.mp3", Note: "defect"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes, defects = append(notes, note.ID), append(defects, defect.ID)
+	}
+	gotNotes, err := bs.ListBatchNotes(batch.ID)
+	if err != nil || len(gotNotes) != many {
+		t.Fatalf("%d notes, %v", len(gotNotes), err)
+	}
+	gotDefects, err := bs.ListBatchDefects(batch.ID)
+	if err != nil || len(gotDefects) != many {
+		t.Fatalf("%d defects, %v", len(gotDefects), err)
+	}
+	for i := range many {
+		if gotNotes[i].ID != notes[i] || gotDefects[i].ID != defects[i] {
+			t.Fatalf("at %d: note %s, not %s; defect %s, not %s", i, gotNotes[i].ID, notes[i], gotDefects[i].ID, defects[i])
+		}
+	}
+}
+
 func TestBatchDuplicateFilenamesAndTimedNotes(t *testing.T) {
 	dir := t.TempDir()
 	bs, err := OpenBatchStore(filepath.Join(dir, "batches.sqlite3"), filepath.Join(dir, "media"))

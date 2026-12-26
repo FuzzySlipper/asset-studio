@@ -696,7 +696,7 @@ func (b *BatchStore) ListBatchNotes(batchID string) ([]ReviewBatchNote, error) {
 		SELECT id, batch_id, group_id, take_id, item_name, song_time, loop_start, loop_end, text, author, created_at
 		FROM review_batch_notes
 		WHERE batch_id = ?
-		ORDER BY created_at ASC, id ASC
+		ORDER BY created_at ASC, rowid ASC -- times are whole seconds and ids random, so the order they were added in
 	`, batchID)
 	if err != nil {
 		return nil, err
@@ -798,7 +798,7 @@ func (b *BatchStore) ListBatchDefects(batchID string) ([]ReviewBatchDefect, erro
 		SELECT id, batch_id, item_name, kind, note, status, payload_json, overlay_rel, before_rel, target_mask_rel, sample_mask_rel, created_at
 		FROM review_batch_defects
 		WHERE batch_id = ?
-		ORDER BY created_at ASC, id ASC
+		ORDER BY created_at ASC, rowid ASC -- times are whole seconds and ids random, so the order they were added in
 	`, batchID)
 	if err != nil {
 		return nil, err
