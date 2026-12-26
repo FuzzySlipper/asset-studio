@@ -298,6 +298,9 @@ describe('pictures', () => {
     expect(front.cubes).toContainEqual([2, 1, 2]);
     expect([front.from, front.to]).toEqual([[0, 0, 2], [3, 2, 4]]);
     expect(shapeOf(front)).toEqual([3, 2]);
+    expect(at('top').cubes.filter(([, y]) => y === 2)).toHaveLength(6);
+    expect(at('under').cubes.every(([, y]) => y === 0)).toBe(true);
+    expect(at('west').cubes.every(([x]) => x === 0)).toBe(true);
     expect(placeOf(readModel(BOX), { side: 'south', marks: ['x'] })).toBeNull();
   });
 
@@ -341,7 +344,7 @@ describe('pictures', () => {
   });
 
   it('open the model whatever a file says of them', () => {
-    for (const odd of [null, 'on', 7, [], {}, { marks: null }, { side: 'front', marks: [3, 'a'], turn: 'x', image: 4 }]) {
+    for (const odd of [null, 'on', 7, [], {}, { marks: null }, { side: 'front', marks: [3, 'a'], turn: 'x', image: 4 }, { side: 'toString', marks: ['a'] }]) {
       const body = readModel({ ...BOX, pictures: { one: odd } } as unknown as VoxelModelSpec);
       expect(body.pictures!.one.side).toBe('south');
       expect(() => modelScene(body, null)).not.toThrow();
