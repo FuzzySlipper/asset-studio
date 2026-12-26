@@ -40,8 +40,9 @@ export interface StageOptions {
 }
 
 const MAX_LAMPS = 6;
-/** What a picture's place is where there is no image to show. */
+/** How long an image that was not there is taken to be missing. */
 const ASK_AGAIN_MS = 5000;
+/** What a picture's place is where there is no image to show. */
 const NO_IMAGE = '#8d97a5';
 
 /** From where a free-standing thing is seen first. */
