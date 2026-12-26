@@ -41,6 +41,7 @@ export interface StageOptions {
 
 const MAX_LAMPS = 6;
 /** What a picture's place is where there is no image to show. */
+const ASK_AGAIN_MS = 5000;
 const NO_IMAGE = '#8d97a5';
 
 /** From where a free-standing thing is seen first. */
@@ -459,8 +460,8 @@ export class VoxelStage implements ViewportHandle {
     let image = this.images.get(path);
     if (!image) {
       this.images.set(path, (image = this.textures(path, 'image').catch(() => null)));
-      // One that is not there may be put there while this is open.
-      void image.then((texture) => texture || this.images.delete(path));
+      // One that is not there may be put there while this is open; a redraw waits for it once in a while.
+      void image.then((texture) => texture || setTimeout(() => this.images.delete(path), ASK_AGAIN_MS));
     }
     return image;
   }
