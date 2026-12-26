@@ -8,6 +8,7 @@ export {
   type LandmarkInfo,
 } from './human';
 export type { HumanQuality, SurfaceMode, FaceBuild, BodySeam, Surfaces } from './surfaces';
+export { isLasted } from './kernel/lasted-shoes';
 export {
   DEFAULT_PARAMS,
   MATERIAL_ONLY_PARAMS,

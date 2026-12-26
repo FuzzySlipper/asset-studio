@@ -1,4 +1,5 @@
 import { CrunchPanel } from './parahuman-crunch';
+import { SHOE_LEATHER, shoeColorFor } from './parahuman-footwear';
 import { createFigurePainter, layersUnderPaint, PaintPanel } from './parahuman-paint';
 import { readPaintSettings, type PaintSettings } from '@asset-studio/parahuman/paint';
 import type { CrunchSettings } from '@asset-studio/parahuman/relief';
@@ -629,6 +630,9 @@ export function mountParahumanEditor(
       ? 'Clothes hidden for fast body editing — click to restore and re-drape'
       : 'Hide clothes for fast body editing; click again to re-drape all clothes';
   }
+
+  /** The brown of the shoes was set by picking them, not chosen as a colour. */
+  let shoesStartedBrown = false;
 
   function setClothesHidden(hide: boolean, opts?: { skipUpdate?: boolean }): void {
     if (hide === clothesHidden) return;
@@ -2952,8 +2956,10 @@ export function mountParahumanEditor(
       } else if (def.kind === 'color') {
         const input = document.createElement('input');
         input.type = 'color';
+        input.dataset.param = def.id;
         input.value = String(val ?? def.default);
         input.addEventListener('input', () => {
+          if (def.id === 'outfit.shoeColor') shoesStartedBrown = false;
           human?.set(def.id, input.value as never);
           if (def.id === 'style.skinTone' || def.id === 'style.eyeColor' || def.id === 'style.hairColor') {
             scheduleFaceLayers();
@@ -2977,12 +2983,22 @@ export function mountParahumanEditor(
         }
         sel.value = String(val ?? def.default);
         sel.addEventListener('change', () => {
+          const extra: Partial<HumanParams> = {};
+          if (def.id === 'outfit.shoes' && human) {
+            const color = shoeColorFor((stashedOutfit ?? human.params)['outfit.shoes'], sel.value as HumanParams['outfit.shoes'], human.params['outfit.shoeColor'], shoesStartedBrown);
+            if (color) {
+              extra['outfit.shoeColor'] = color;
+              shoesStartedBrown = color === SHOE_LEATHER;
+              const input = controlsEl.querySelector<HTMLInputElement>('input[data-param="outfit.shoeColor"]');
+              if (input) input.value = color;
+            }
+          }
           if (clothesHidden && (HIDDEN_OUTFIT_KEYS as readonly string[]).includes(def.id)) {
-            const restored = stashedOutfit ? { ...stashedOutfit, [def.id]: sel.value } : { [def.id]: sel.value };
+            const restored = stashedOutfit ? { ...stashedOutfit, [def.id]: sel.value, ...extra } : { [def.id]: sel.value, ...extra };
             setClothesHidden(false, { skipUpdate: true });
             human?.update(restored as Partial<HumanParams>);
           } else {
-            human?.set(def.id, sel.value as never);
+            human?.update({ [def.id]: sel.value, ...extra } as Partial<HumanParams>);
           }
           if (snapRuntimeCut && (def.id === 'outfit.top' || def.id === 'outfit.neckline')) {
             snapToCanonicalRuntimeShell();
@@ -3101,6 +3117,7 @@ export function mountParahumanEditor(
     stopClothLab();
     setClothesHidden(false, { skipUpdate: true });
     state.preset = presetEl.value;
+    shoesStartedBrown = false;
     const activeBasis = human ? human.basis : state.params['frame.basis'];
     const p = { ...presetParams(presetEl.value), 'frame.basis': activeBasis };
     human?.update(p);
@@ -3394,6 +3411,7 @@ export function mountParahumanEditor(
           ...sanitized.params,
         };
         state.params = merged;
+        shoesStartedBrown = false;
         human?.update(merged);
         refreshBasisDropdown();
       }
