@@ -1,7 +1,7 @@
 /** Changes to models and props, each giving new texts that differ from the old ones only where the change is. */
 import { printJson, removeJson, setJson, setJsonList } from './json-text.js';
 import type { KitDocument, KitFile, Placed } from './model.js';
-import { BODY, DEFAULT_CUBE, entryOf, legendEntry, writeLayers, type BoxSpec, type ClipSpec, type LampSpec, type LegendEntry, type ModelBody, type PartSpec, type PlacedShape, type VoxelModelSpec } from './voxel-model.js';
+import { BODY, DEFAULT_CUBE, entryOf, isObject, legendEntry, writeLayers, type BoxSpec, type ClipSpec, type LampSpec, type LegendEntry, type ModelBody, type PartSpec, type PlacedShape, type VoxelModelSpec } from './voxel-model.js';
 
 function edited(document: KitDocument, file: number, edit: (text: string) => string): KitFile[] {
   return document.files.map((one, index) => (index === file ? withText(one, edit(one.text)) : one));
@@ -59,14 +59,15 @@ export function putPart(document: KitDocument, model: Placed<VoxelModelSpec>, ma
   const was = entry.part ?? BODY;
   let files = putMark(document, model, mark, { ...entry, part });
   const others = Object.entries(legend).some(([other, one]) => other !== mark && (legendEntry(one).part ?? BODY) === was);
-  if (was === part || was === BODY || part === BODY || others || parts?.[part]) return files;
+  if (was === part || was === BODY || part === BODY || others || (isObject(parts) && parts[part])) return files;
   const named = (name: string) => (name === was ? part : name);
   const put = <K extends 'parts' | 'clips'>(field: K, value: VoxelModelSpec[K]): void => {
     if (JSON.stringify(value) !== JSON.stringify(model.spec[field])) files = putField({ ...document, files }, model, field, value);
   };
-  if (parts) put('parts', Object.fromEntries(Object.entries(parts).map(([name, one]) => [named(name), one.parent ? { ...one, parent: named(one.parent) } : one])));
-  if (clips) {
-    const moved = (clip: ClipSpec): ClipSpec => ({ ...clip, motions: clip.motions.map((motion) => (motion.part ? { ...motion, part: named(motion.part) } : motion)) });
+  // What a file has wrong stays as it is.
+  if (isObject(parts)) put('parts', Object.fromEntries(Object.entries(parts).map(([name, one]) => [named(name), one?.parent ? { ...one, parent: named(one.parent) } : one])));
+  if (isObject(clips)) {
+    const moved = (clip: ClipSpec): ClipSpec => (!Array.isArray(clip?.motions) ? clip : { ...clip, motions: clip.motions.map((motion) => (motion?.part ? { ...motion, part: named(motion.part) } : motion)) });
     put('clips', Object.fromEntries(Object.entries(clips).map(([name, clip]) => [name, moved(clip)])));
   }
   return files;
@@ -74,10 +75,11 @@ export function putPart(document: KitDocument, model: Placed<VoxelModelSpec>, ma
 
 /** An entry of the model's `parts`, `clips` or `lamps`, or undefined to take it away, with the field once it is empty. */
 export function putNamed(document: KitDocument, model: Placed<VoxelModelSpec>, field: 'parts' | 'clips' | 'lamps', name: string, value: PartSpec | ClipSpec | LampSpec | undefined): KitFile[] {
-  const there = model.spec[field] ?? {};
+  const given = model.spec[field];
+  const there = isObject(given) ? given : null;
   return edited(document, model.file, (text) => {
-    if (value !== undefined) return model.spec[field] ? setJson(text, [...model.path, field, name], value, { flat: field !== 'clips' }) : setJson(text, [...model.path, field], { [name]: value });
-    return removeJson(text, [...model.path, field, ...(Object.keys(there).every((one) => one === name) ? [] : [name])]);
+    if (value !== undefined) return there ? setJson(text, [...model.path, field, name], value, { flat: field !== 'clips' }) : setJson(text, [...model.path, field], { [name]: value });
+    return removeJson(text, [...model.path, field, ...(Object.keys(there ?? {}).every((one) => one === name) ? [] : [name])]);
   });
 }
 

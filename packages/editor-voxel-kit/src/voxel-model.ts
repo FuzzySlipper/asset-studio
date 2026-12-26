@@ -162,7 +162,7 @@ export interface ModelBody {
 const isEmpty = (mark: string | undefined): boolean => mark === undefined || mark === '.' || mark === ' ';
 
 export function legendEntry(entry: string | LegendEntry): LegendEntry {
-  return typeof entry === 'string' ? { surface: entry } : entry;
+  return typeof entry === 'string' ? { surface: entry } : isObject(entry) ? entry : { surface: '' };
 }
 
 /** What the legend says of a mark, in as few words as it takes. */
@@ -176,7 +176,7 @@ export function defaultMin([east, south]: readonly number[]): East {
 }
 
 type Loose = Record<string, unknown>;
-const isObject = (value: unknown): value is Loose => typeof value === 'object' && value !== null && !Array.isArray(value);
+export const isObject = (value: unknown): value is Loose => typeof value === 'object' && value !== null && !Array.isArray(value);
 const place = (value: unknown): East | undefined => (Array.isArray(value) && value.length === 3 && value.every(Number.isFinite) ? (value as East) : undefined);
 const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined);
 const count = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
@@ -217,12 +217,23 @@ function soundLamps(lamps: unknown): Record<string, LampSpec> | undefined {
   return Object.fromEntries(Object.entries(lamps).map(([name, lamp]) => [name, sound(isObject(lamp) ? lamp : {})]));
 }
 
+/** The clips of a file, as {@link soundParts}, with the motions that there are. */
+function soundClips(clips: unknown): Record<string, ClipSpec> {
+  if (!isObject(clips)) return {};
+  const sound = ({ seconds, motions, ...clip }: Loose): ClipSpec => {
+    const known = Array.isArray(motions) ? motions.filter((one): one is Loose => isObject(one) && MOTIONS.includes(one.motion as MotionName)) : [];
+    const runs = count(seconds);
+    return mended<ClipSpec>(clip, { seconds: runs && runs > 0 ? runs : undefined, motions: known.map((one) => mended<MotionSpec>(one, { part: text(one.part), amount: count(one.amount) })) });
+  };
+  return Object.fromEntries(Object.entries(clips).map(([name, clip]) => [name, sound(isObject(clip) ? clip : {})]));
+}
+
 /** A model's cubes. Rows that are short or missing are empty there; the validator tells of them. */
 export function readModel(spec: VoxelModelSpec, cube = spec.cube ?? DEFAULT_CUBE): ModelBody {
   const [east, south, up] = spec.size;
   const marks = Object.entries(spec.legend).map(([mark, entry]) => {
     const { surface, part, held, turn, variant } = legendEntry(entry);
-    return { mark, surface, part: part ?? BODY, ...(held ? { held } : {}), ...(turn ? { turn } : {}), ...(variant ? { variant } : {}) };
+    return { mark, surface: text(surface) ?? '', part: text(part) ?? BODY, ...(held ? { held } : {}), ...(turn ? { turn } : {}), ...(variant ? { variant } : {}) };
   });
   const slots = new Map(marks.map(({ mark }, at) => [mark, at + 1]));
   const grid = new VoxelGrid([east, up, south]);
@@ -232,8 +243,8 @@ export function readModel(spec: VoxelModelSpec, cube = spec.cube ?? DEFAULT_CUBE
       rows.forEach((row, z) => [...row].forEach((mark, x) => isEmpty(mark) || grid.set(x, level, z, slots.get(mark) ?? 0)));
     }
   }
-  const [x, z, y] = spec.min ?? defaultMin(spec.size);
-  return { id: spec.id, cube, stands: spec.stands, corner: [x, y, z], grid, marks, parts: soundParts(spec.parts), clips: spec.clips ?? {}, lamps: soundLamps(spec.lamps) };
+  const [x, z, y] = place(spec.min) ?? defaultMin(spec.size);
+  return { id: spec.id, cube, stands: spec.stands, corner: [x, y, z], grid, marks, parts: soundParts(spec.parts), clips: soundClips(spec.clips), lamps: soundLamps(spec.lamps) };
 }
 
 /** The layers that draw a grid, equal ones above each other as one. */

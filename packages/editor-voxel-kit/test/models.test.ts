@@ -327,6 +327,28 @@ describe('things of the game', () => {
     for (const nothing of [null, 'none', 4, []]) expect(readModel({ ...LAMP, parts: nothing, lamps: nothing } as unknown as VoxelModelSpec)).toMatchObject({ parts: {}, lamps: undefined });
   });
 
+  it('open and are drawn on whatever a file says of their clips, corner and marks', () => {
+    const odd = [null, 3, 'no', [], [null], {}, { idle: null }, { idle: {} }, { idle: { motions: 'bob' } }, { idle: { seconds: 'long', motions: [null, 'bob', { motion: 'fly' }, { motion: 'bob', part: 4, amount: 'much' }] } }];
+    for (const field of ['clips', 'min', 'parts', 'lamps'] as const) {
+      for (const value of odd) {
+        const said = { ...LAMP, [field]: value } as unknown as VoxelModelSpec;
+        const body = readModel(said);
+        expect(body.corner.every(Number.isFinite)).toBe(true);
+        for (const { motions } of Object.values(body.clips)) expect(() => freeMotion(motions, partNames(body))).not.toThrow();
+        expect(() => clipsOf(body, rigOf(body))).not.toThrow();
+        const document = readKitDocument([{ path: 'models.json', text: JSON.stringify([said]) }]);
+        const [model] = document.models;
+        const idle = { motions: [{ motion: 'spin' as const }] };
+        expect(spec(putNamed(document, model, 'clips', 'idle', idle)).clips!.idle).toEqual(idle);
+        for (const mark of ['a', 'l', 'd']) expect(spec(putPart(document, model, mark, 'rod')).legend[mark]).toMatchObject({ part: 'rod' });
+        expect(spec(putCubes(document, model, body))).toMatchObject({ size: LAMP.size });
+      }
+    }
+    const { idle } = readModel({ ...LAMP, clips: odd[9] } as unknown as VoxelModelSpec).clips;
+    expect(idle).toEqual({ motions: [{ motion: 'bob' }] });
+    expect(readModel({ ...LAMP, legend: { ...LAMP.legend, s: null } } as unknown as VoxelModelSpec).marks[0]).toEqual({ mark: 's', surface: '', part: 'body' });
+  });
+
   it('wear at the edge below unless they stand on the floor', () => {
     const set = { type: 'surface_set', id: 'set', surfaces: { steel: { worn: 'lamp' }, lamp: {}, paint: {} } } as unknown as SurfaceSetSpec;
     const block = { ...LAMP, size: [24, 24, 24], min: undefined, stands: undefined, parts: undefined, lamps: undefined, legend: { s: 'steel' }, layers: [{ times: 24, rows: Array.from({ length: 24 }, () => 's'.repeat(24)) }] } as unknown as VoxelModelSpec;
