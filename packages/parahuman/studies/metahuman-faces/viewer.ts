@@ -17,6 +17,8 @@ import {
 } from './character';
 import { exportCharacter } from './character-export';
 import type { GameRig } from './game-rig';
+import { packGame, type Profile } from './game-pack';
+import { browserWebP } from './pack-browser';
 import { animation, type Animator } from './motion';
 import { performancePanel } from './performance';
 import { playback } from './lip-sync';
@@ -767,10 +769,11 @@ async function start() {
       r = effective(0);
     const take = animated ? motion.recording?.take : undefined;
     const triangles = profile ? Number((get('game-budget') as HTMLSelectElement).value) || undefined : undefined;
+    const compression = profile ? ((get('game-pack') as HTMLSelectElement).value as Profile | '') : '';
     try {
       notice('Baking character…');
       const maps = texturing ? await skinMaps(frame.name) : undefined;
-      const file = await exportCharacter(
+      let file = await exportCharacter(
         meshes,
         points,
         frame.name,
@@ -781,16 +784,18 @@ async function start() {
         take,
         profile ? { profile, template: catalog.rigs, triangles } : undefined,
       );
-      download(
-        file,
+      if (compression) file = await packGame(file, compression, browserWebP);
+      const filename =
         frame.name +
-          '-' +
-          body.build.key +
-          (profile ? '-' + profile : take ? '-synced' : animated ? '-animated' : '') +
-          (triangles ? '-' + triangles / 1000 + 'k' : '') +
-          '.glb',
-        'model/gltf-binary',
-      );
+        '-' +
+        body.build.key +
+        (profile ? '-' + profile : take ? '-synced' : animated ? '-animated' : '') +
+        (triangles ? '-' + triangles / 1000 + 'k' : '') +
+        (compression ? '-' + compression : '') +
+        '.glb';
+      download(file, filename, 'model/gltf-binary');
+      if (profile)
+        get('game-result').textContent = 'Saved ' + filename + ' · ' + (file.byteLength / 1e6).toFixed(2) + ' MB';
       notice('');
     } catch (e) {
       fail(e);

@@ -91,8 +91,17 @@
             <option value="8000">8k tris</option>
             <option value="4000">4k tris</option>
           </select>
+          <select id="game-pack" aria-label="Game GLB compression" title="Compression on the exported copy">
+            <option value="">No compression</option>
+            <option value="exact">Exact · lossless</option>
+            <option value="fine">Fine · WebP</option>
+            <option value="balanced">Balanced · WebP</option>
+            <option value="small">Small · WebP</option>
+            <option value="tiny">Tiny · WebP</option>
+          </select>
           <button id="game" title="Export A on the selected Motion Builder rig">Game GLB</button>
         </div>
+        <output id="game-result" aria-live="polite"></output>
         <div class="row group" id="motion-bar">
           <button id="motion" aria-expanded="false" aria-controls="performance">Facial motion</button>
           <button id="play" title="Play or pause the selected study">▶ Play</button>
@@ -226,6 +235,8 @@
             simplify the exported copy. Full body keeps eye joints, blink and two talking shapes.
             FPS exports arms and legs on the 57-joint profile. Use the GLB as your reference rig
             for a matching motion pack. Neither includes study animation or the preview outfit.
+            Exact packs the existing data without changing the texture samples. The WebP presets also
+            reduce texture size and store UVs and skin weights at 16 bits. Try Balanced first.
           </p>
         </details>
       </aside>

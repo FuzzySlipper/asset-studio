@@ -34,6 +34,14 @@ node packages/parahuman/studies/metahuman-faces/game.mjs --demo --compare --out 
 
 Omit `--triangles` for original detail. The target covers the whole exported figure. `--compare` produces the original and five budgets per actor plus a portable `index.html` with synchronized cameras, playback and GLB downloads. Use `--only jelena` for a single demo. See [Choosing a triangle budget](../../packages/parahuman/studies/metahuman-faces/README.md#choosing-a-triangle-budget).
 
+For [texture and animation compression](../../packages/parahuman/studies/metahuman-faces/README.md#compression), add `--compression exact|fine|balanced|small|tiny` to a recipe or demo bake. Omit the flag for unchanged output. Exact keeps JPEGs and all animation keys. The other presets use `cwebp` and require a reader that supports `EXT_texture_webp` for converted textures. The browser's Game GLB selector uses its own encoder.
+
+```bash
+node packages/parahuman/studies/metahuman-faces/game.mjs --demo --compare-compression --out workspace/metahuman-faces/compression-study
+```
+
+This command generates 15k and 30k examples for each character. It writes a portable `index.html` and a smaller `hosted.html` that loads the selected pair from adjacent character folders.
+
 ## Rebuilding Parahuman Packs After MPFB2 Target/Slider Changes
 
 Whenever MakeHuman/MPFB2 targets or sliders are added or modified in `packages/parahuman`, rebuild the binary `.aspack` files and re-embed them into `bin/studio`:
@@ -136,6 +144,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-26: Character Study and game.mjs gained opt-in compression profiles and a 15k/30k comparison. The four dressed characters averaged 1.15 MB at 15k and 1.66 MB at 30k with Balanced and all five clips. All 48 GLBs passed Engine import. Original and Exact matched pixel for pixel in 32 Engine views.
 - 2026-12-26: Added optional Game GLB triangle targets and a portable --demo --compare study. The four dressed sources have 119,534 to 120,878 triangles. All 20 reductions reached their target within one triangle and passed rusty asset check with matching joint binds and all five clip tracks retained. 15k held full-body silhouettes and 30k kept more facial and hand detail. Checks reloaded 72 game exports over 18 frames.
 - 2026-12-26: Character Study Game GLB maps the edited skin to the full Parahuman or trimmed FPS rig. Refresh templates with --reuse. All 36 profile/frame reloads and 522 face/body fits passed. Four dressed examples pass rusty asset check with matching bind poses.
 - 2026-12-26: The character study runs StreamingADA v4 in a browser worker. Auto and Load audio build a 50 Hz AutoSpeech track on the existing targets. The 5.4 s and 4.225 s voices were solved without transcript input. Adding 400 ms of silence gave 0.0047 mean absolute summed weight error after compensating for the shift. Automatic closures, vowel width and jaw opening passed 145 edited cases. Reloaded examples had under 0.001 mm peak sampled mouth difference from preview. The hosted model and WASM are requested on demand.

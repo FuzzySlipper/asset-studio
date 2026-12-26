@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { packGame, type Profile } from './game-pack';
 import { join } from 'node:path';
 import '../../test/node-file-reader';
 import { loadSource } from '../gnm-anatomy/library';
@@ -20,6 +22,42 @@ import { eyePositions, type GameRig } from './game-rig';
 import { uniform, type Uniform } from './demo-style';
 import { demoMotion } from './demo-motion';
 import type { SkinnedMesh } from 'three';
+
+export async function compress(source: Uint8Array, profile?: Profile) {
+  if (!profile) return source;
+  const input =
+    source.buffer instanceof ArrayBuffer && !source.byteOffset && source.byteLength === source.buffer.byteLength
+      ? source.buffer
+      : Uint8Array.from(source).buffer;
+  const result = await packGame(input, profile, async (jpeg, width, height, quality) => {
+    try {
+      return execFileSync(
+        'cwebp',
+        [
+          '-quiet',
+          '-m',
+          '4',
+          '-q',
+          String(quality),
+          '-sharp_yuv',
+          '-resize',
+          String(width),
+          String(height),
+          '-o',
+          '-',
+          '--',
+          '-',
+        ],
+        { input: jpeg, maxBuffer: width * height * 4 },
+      );
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      console.warn('cwebp not found. Keeping the original JPEG.');
+      return null;
+    }
+  });
+  return new Uint8Array(result);
+}
 
 export function baker(root: string, study: string) {
   const inputs = join(study, 'inputs');

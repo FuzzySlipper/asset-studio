@@ -1,0 +1,7 @@
+{
+  "exact": null,
+  "fine": { "color": [1024, 92], "normal": [1024, 90], "dental": [512, 84], "angle": 0.01, "mm": 0.02 },
+  "balanced": { "color": [1024, 88], "normal": [1024, 80], "dental": [256, 78], "angle": 0.02, "mm": 0.04 },
+  "small": { "color": [1024, 81], "normal": [512, 74], "dental": [256, 72], "angle": 0.035, "mm": 0.07 },
+  "tiny": { "color": [512, 74], "normal": [256, 66], "dental": [128, 60], "angle": 0.1, "mm": 0.15 }
+}

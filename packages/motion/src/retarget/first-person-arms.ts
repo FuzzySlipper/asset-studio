@@ -16,6 +16,7 @@
  *
  * Both skeletons need UE-style joint names (`upperarm_r`, `index_01_l`, ...), which MPFB2 and the UE mannequin share.
  */
+import { keepKeys } from './keep-keys.js';
 import { AnimationClip, Matrix4, Quaternion, QuaternionKeyframeTrack, Vector3, VectorKeyframeTrack } from 'three';
 import type { GripSocketExport, WeaponOffHandGrip } from '../authoring/grip-solver.js';
 import type { SocketLocalTransform } from '../authoring/weapon-rig.js';
@@ -507,39 +508,19 @@ function fitWeapon(weapon: NonNullable<FirstPersonRetargetOptions['weapon']>, re
   };
 }
 
-/** Which keys to keep so that a straight blend between them stays within `within` of every sample. */
-function keep(count: number, off: (from: number, to: number, at: number) => number, within: number): number[] {
-  const kept = new Set([0, count - 1]);
-  const spans: Array<[number, number]> = [[0, count - 1]];
-  while (spans.length) {
-    const [a, b] = spans.pop()!;
-    let worst = within;
-    let at = -1;
-    for (let i = a + 1; i < b; i++) {
-      const d = off(a, b, i);
-      if (d > worst) [worst, at] = [d, i];
-    }
-    if (at >= 0) {
-      kept.add(at);
-      spans.push([a, at], [at, b]);
-    }
-  }
-  return [...kept].sort((x, y) => x - y);
-}
-
 function quaternionTrack(name: string, times: number[], values: Quaternion[], tolerance: number): KeyframeTrack {
   for (let i = 1; i < values.length; i++) {
     if (values[i]!.dot(values[i - 1]!) < 0) values[i]!.set(-values[i]!.x, -values[i]!.y, -values[i]!.z, -values[i]!.w);
   }
   const q = new Quaternion();
   const within = (tolerance * Math.PI) / 180;
-  const at = keep(values.length, (a, b, i) => q.slerpQuaternions(values[a]!, values[b]!, (i - a) / (b - a)).angleTo(values[i]!), within);
+  const at = keepKeys(values.length, (a, b, i) => q.slerpQuaternions(values[a]!, values[b]!, (i - a) / (b - a)).angleTo(values[i]!), within);
   return new QuaternionKeyframeTrack(`${name}.quaternion`, at.map((i) => times[i]!), at.flatMap((i) => values[i]!.toArray()));
 }
 
 function positionTrack(name: string, times: number[], values: Vector3[], tolerance: number): KeyframeTrack {
   const v = new Vector3();
-  const at = keep(values.length, (a, b, i) => v.lerpVectors(values[a]!, values[b]!, (i - a) / (b - a)).distanceTo(values[i]!), tolerance / 1000);
+  const at = keepKeys(values.length, (a, b, i) => v.lerpVectors(values[a]!, values[b]!, (i - a) / (b - a)).distanceTo(values[i]!), tolerance / 1000);
   return new VectorKeyframeTrack(`${name}.position`, at.map((i) => times[i]!), at.flatMap((i) => values[i]!.toArray()));
 }
 

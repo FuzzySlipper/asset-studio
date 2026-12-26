@@ -8,6 +8,17 @@
       * {
         box-sizing: border-box;
       }
+      #levels[hidden] {
+        display: none;
+      }
+      #levels button[aria-pressed='true'] {
+        background: #3b4753;
+        color: #fff;
+      }
+      #study-title {
+        font: inherit;
+        color: inherit;
+      }
       :root {
         color-scheme: dark;
         font:
@@ -228,7 +239,7 @@
   </head>
   <body>
     <header>
-      <h1><span>◒</span> Asset Studio &nbsp; / &nbsp; Mesh comparison</h1>
+      <h1><span>◒</span> Asset Studio &nbsp; / &nbsp; <b id="study-title">Mesh comparison</b></h1>
       <nav id="people" aria-label="Character"></nav>
       <div class="row">
         <nav id="views" aria-label="Camera"></nav>
@@ -246,8 +257,9 @@
           <option value="Standing-Idle">Idle</option>
         </select>
       </div>
+      <nav id="levels" aria-label="Triangle count" hidden></nav>
       <div class="row">
-        <small>Triangle target</small>
+        <small id="budget-label">Triangle target</small>
         <nav id="budgets" aria-label="Candidate triangles"></nav>
       </div>
     </div>

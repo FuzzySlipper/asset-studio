@@ -110,7 +110,37 @@ The examples started at 119,534–120,878 triangles each. The following are visu
 | 8k | Distant characters. The ear and nose outlines and palm shape become angular. |
 | 4k | Small background figures. Check for changes to identity, particularly in profile. |
 
-The reduction keeps source vertices with their original UVs, normals and joint weights. It sets separate budgets for head, hands and body, locking their shared boundaries. The eyelid and lip margins stay paired. Extra support loops and a small outward correction in the closed blink compensate for the flatter triangles over the cornea. Demo boots use the continuous shoe form below 50k and omit the laces and lining below 12k. No texture resizing, animation compression or runtime distance switching is applied.
+The reduction keeps source vertices with their original UVs, normals and joint weights. It sets separate budgets for head, hands and body, locking their shared boundaries. The eyelid and lip margins stay paired. Extra support loops and a small outward correction in the closed blink compensate for the flatter triangles over the cornea. Demo boots use the continuous shoe form below 50k and omit the laces and lining below 12k. The game selects the level to load. Compression is a separate export choice.
+
+### Compression
+
+Use the compression selector beside **Game GLB**. **No compression** is the default. The browser exports the resting character. The demo bake also compresses the five embedded clips and can pack a matching external body clip file. Triangle count, rest positions, skeletal hierarchy, inverse binds, clip names, duration, facial shapes and blink and mouth keys stay intact.
+
+These are average sizes in decimal MB for the four dressed examples with all five clips inside each GLB. The last column gives the largest observed joint position difference across the tested characters, clips and both mesh levels, sampled every 1/60 second. It's a measurement of these clips, not an error bound for other motions.
+
+| Preset | 15k | 30k | Color / normal / dental map width | Peak joint drift |
+| --- | ---: | ---: | --- | ---: |
+| Original | 4.55 | 5.38 | 2048 / 2048 / 1024 | — |
+| Exact | 2.83 | 3.43 | 2048 / 2048 / 1024 | 0 mm |
+| Fine | 1.43 | 1.94 | 2048 / 2048 / 512 | 0.34 mm |
+| Balanced | 1.15 | 1.66 | 2048 / 2048 / 256 | 0.82 mm |
+| Small | 0.99 | 1.49 | 2048 / 1024 / 256 | 1.06 mm |
+| Tiny | 0.88 | 1.39 | 1024 / 512 / 128 | 3.07 mm |
+
+Start with **Balanced** for nearby characters. Check the cheeks and brow at portrait distance. **Small** preserves clothing edges for full-body views but softens skin texture. **Tiny** blurs trim on the demo shirts. **Fine** keeps more of the pores in a tight close-up.
+
+Exact shares repeated timestamps and identical animation outputs, uses byte joint indices where possible and stores only nonzero facial offsets in sparse glTF accessors where smaller. It keeps all JPEGs and all samples. Fine through Tiny also use normalized 16-bit UVs, skin weights and rotation keys. Key reduction compares interpolated motion at each original timestamp against a local joint tolerance. See [pack-settings.json](pack-settings.json) for per-map height and quality, angle in degrees and translation tolerance in millimetres.
+
+The WebP presets require a reader with `EXT_texture_webp` when a JPEG is replaced. Use `cwebp` on PATH for the CLI. The browser uses its own WebP encoder, so byte sizes can differ. An unavailable encoder or larger result leaves the original JPEG in place. The table measures stored GLBs. Decoded GPU texture memory depends on the dimensions and the runtime format.
+
+```bash
+study=packages/parahuman/studies/metahuman-faces
+node "$study/game.mjs" --recipe actor.character.json --triangles 15000 --compression balanced --out build/actor.glb
+node "$study/game.mjs" --demo --triangles 30000 --compression small --out build/small
+node "$study/game.mjs" --demo --compare-compression --out build/compression
+```
+
+Open `build/compression/index.html` offline, or serve `hosted.html` beside its character directories to fetch just the selected models. Select the actor, 15k or 30k, then the preset. The original stays on the left at the same triangle count, camera and time. Each side has its own GLB download. Use **Play**, **Blink**, **Vowel** or drag the timeline. `--only bruce` limits the bake to one actor. `--compare-compression` supplies its own budgets and profiles. Keep the output separate from earlier examples.
 
 ### Four demo characters
 

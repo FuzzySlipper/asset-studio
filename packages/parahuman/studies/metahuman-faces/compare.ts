@@ -17,9 +17,16 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 const get = (id: string) => document.getElementById(id)!;
-const { roster, budgets }: { roster: { id: string; face: string }[]; budgets: number[] } = JSON.parse(
-  get('roster').textContent!,
-);
+const { roster, variants, detail }: { roster: { id: string; face: string }[]; variants: string[]; detail: number[] } =
+  JSON.parse(get('roster').textContent!);
+const packing = detail[0] !== 0;
+if (packing) {
+  get('levels').hidden = false;
+  get('study-title').textContent = 'Compression';
+  document.title = 'Compression · Asset Studio';
+  get('budget-label').textContent = 'Preset';
+  get('budgets').setAttribute('aria-label', 'Compression preset');
+}
 const canvas = document.querySelector('canvas')!;
 const stage = get('stage'),
   message = get('message');
@@ -43,7 +50,8 @@ controls.enablePan = false;
 const motion = get('motion') as HTMLSelectElement,
   seek = get('seek') as HTMLInputElement;
 let actor = roster[0].id,
-  target = 15,
+  level = detail[0],
+  target = packing ? 'balanced' : '15k',
   view = 'Portrait',
   wire = false,
   playing = false;
@@ -55,15 +63,23 @@ let epoch = 0,
 let time = 0;
 const count = (n: number) => n.toLocaleString('en-US');
 
-function bytes(id: string, k: number) {
-  const raw = atob(get(id + '-' + k).textContent!);
+async function bytes(file: string) {
+  const embedded = document.getElementById(file);
+  if (!embedded) {
+    // The hosted page sits beside a directory per cast member.
+    const response = await fetch(actor + '/' + file);
+    // Parsing an error page as geometry would hide which file was missing.
+    if (!response.ok) throw Error('Could not load ' + file + '. Keep the character folders beside the hosted page.');
+    return response.arrayBuffer();
+  }
+  const raw = atob(embedded.textContent!);
   const data = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
   return gunzipSync(data).buffer as ArrayBuffer;
 }
 
-async function model(id: string, k: number) {
-  const data = bytes(id, k);
+async function model(file: string) {
+  const data = await bytes(file);
   const gltf = await new GLTFLoader().parseAsync(data, '');
   const skin = gltf.scene.getObjectByName('Character') as SkinnedMesh;
   const mixer = new AnimationMixer(gltf.scene);
@@ -116,8 +132,7 @@ async function model(id: string, k: number) {
     }
   }
   return {
-    id,
-    k,
+    file,
     scene,
     pose,
     joint,
@@ -125,7 +140,8 @@ async function model(id: string, k: number) {
     dispose,
     triangles,
     vertices,
-    size: (data.byteLength / 1e6).toFixed(2),
+    size: data.byteLength,
+    data,
   };
 }
 type Model = Awaited<ReturnType<typeof model>>;
@@ -144,12 +160,14 @@ function choice(id: string, value: string, label: string, choose: () => void) {
 async function load() {
   const ticket = ++epoch;
   select('people', actor);
-  select('budgets', String(target));
+  select('budgets', target);
+  select('levels', String(level));
   message.hidden = false;
   message.textContent = 'Loading meshes…';
   try {
+    const base = actor + (level ? '_' + level + 'k' : '');
     const next = await Promise.all(
-      [0, target].map((k) => pair.find((m) => m.id === actor && m.k === k) ?? model(actor, k)),
+      [base + '.glb', base + '_' + target + '.glb'].map((file) => pair.find((m) => m.file === file) ?? model(file)),
     );
     if (ticket !== epoch) {
       for (const m of next) if (!pair.includes(m)) m.dispose();
@@ -158,13 +176,16 @@ async function load() {
     for (const m of pair) if (!next.includes(m)) m.dispose();
     pair = next;
     for (const [i, m] of pair.entries()) {
-      const name = i ? Math.round(100 * (1 - m.triangles / pair[0].triangles)) + '% fewer' : 'Original';
-      get(i ? 'right' : 'left').textContent = count(m.triangles) + ' triangles · ' + name;
-      get(i ? 'rs' : 'ls').textContent = count(m.vertices) + ' vertices · ' + m.size + ' MB';
+      const ratio = packing ? m.size / pair[0].size : m.triangles / pair[0].triangles;
+      const name = i ? Math.round(100 * (1 - ratio)) + (packing ? '% smaller' : '% fewer') : 'Original';
+      const tris = count(m.triangles) + ' triangles',
+        size = (m.size / 1e6).toFixed(2) + ' MB';
+      get(i ? 'right' : 'left').textContent = (packing ? size : tris) + ' · ' + name;
+      get(i ? 'rs' : 'ls').textContent = count(m.vertices) + ' vertices · ' + (packing ? tris : size);
       get(i ? 'saveB' : 'saveA').onclick = () => {
         const a = document.createElement('a');
-        a.href = URL.createObjectURL(new Blob([bytes(m.id, m.k)], { type: 'model/gltf-binary' }));
-        a.download = m.id + (m.k ? '_' + m.k + 'k' : '') + '.glb';
+        a.href = URL.createObjectURL(new Blob([m.data], { type: 'model/gltf-binary' }));
+        a.download = m.file;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 30000);
       };
@@ -196,8 +217,16 @@ for (const { id, face } of roster)
       load();
     }
   });
-for (const k of budgets)
-  choice('budgets', String(k), k + 'k', () => {
+if (packing)
+  for (const k of detail)
+    choice('levels', String(k), k + 'k', () => {
+      if (level !== k) {
+        level = k;
+        load();
+      }
+    });
+for (const k of variants)
+  choice('budgets', k, k[0].toUpperCase() + k.slice(1), () => {
     if (target !== k) {
       target = k;
       load();
