@@ -3,9 +3,9 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { Matrix4, Ray, Vector3, type Mesh, type SkinnedMesh } from 'three';
 import { applyNedoDrape, createHuman, nedoSource, type HumanModel, type HumanParams } from '../src/index';
 import { coincident, SurfaceGrid, vertexNormals } from '../src/cloth/geometry';
-import { drawIn, followSkin, giveWay, PER, swingArms, type Skinned } from '../src/cloth/follow';
+import { coverClothes, drawIn, followSkin, giveWay, PER, raiseArms, swingArms, tuckUnder, type Skinned } from '../src/cloth/follow';
 import { encodeWords } from '../src/nedo';
-import { initGnmPackFromDir } from '../src/node';
+import { initGnmPackFromDir, initMetaHumanPackFromDir } from '../src/node';
 
 const NAMES = ['spine_01', 'upperarm_l', 'lowerarm_l'];
 
@@ -217,4 +217,78 @@ describe('a settled shirt', () => {
     for (let k = 0; k < p.length; k++) most = Math.max(most, Math.abs(p[k] - q[k]));
     expect(most).toBeLessThan(1e-5);
   }, 60_000);
+});
+
+describe('layers over a shoulder', () => {
+  const body = (): number[] => [1, 0], radius = (p: ArrayLike<number>, v: number): number => Math.hypot(p[v * 3 + 1], p[v * 3 + 2]);
+  const shirt = tube(0, 0.6, 0.06, body);
+  // A dent of 5 mm below the shirt, all the way round.
+  const dented = (s: Skinned): Skinned => ({ ...s, points: s.points.map((p, k) => { const x = s.points[k - (k % 3)]; return k % 3 && x > 0.25 && x < 0.35 ? p * (0.055 / 0.064) : p; }) });
+  const coat = dented(tube(0.1, 0.5, 0.064, body));
+
+  it('lifts a coat off the shirt that comes through it, and leaves the rest', () => {
+    const out = coat.points.slice();
+    coverClothes(out, coat.tris, [shirt]);
+    for (let v = 0; v < out.length / 3; v++) {
+      expect(radius(out, v)).toBeGreaterThan(0.0605);
+      // The lift is spread over the cloth around it.
+      expect(radius(out, v)).toBeLessThan(0.07);
+      if (coat.points[v * 3] < 0.15) expect(radius(out, v)).toBeCloseTo(0.064, 3);
+    }
+  });
+
+  it('does not lift cloth over what is far outside it, like a sleeve beside an armhole', () => {
+    const out = coat.points.slice();
+    coverClothes(out, coat.tris, [tube(0, 0.6, 0.09, body)]);
+    expect(Array.from(out)).toEqual(Array.from(coat.points));
+  });
+
+  it('does not push cloth that crosses a sleeve further out with every pass', () => {
+    for (const y of [0.01, 0.02, 0.03, 0.04]) {
+      const across = tube(0.1, 0.5, 0.064, body, y), out = across.points.slice();
+      coverClothes(out, across.tris, [shirt, tube(0, 0.6, 0.06, body, 2 * y)]);
+      let most = 0;
+      for (let v = 0; v < out.length; v += 3) most = Math.max(most, Math.hypot(out[v] - across.points[v], out[v + 1] - across.points[v + 1], out[v + 2] - across.points[v + 2]));
+      expect(most).toBeLessThan(0.0206);
+    }
+  });
+
+  it('tucks the shirt under the coat, except where it may be seen', () => {
+    const out = tuckUnder(shirt, coat, [null]);
+    for (let v = 0; v < out.length / 3; v++) {
+      const x = shirt.points[v * 3];
+      if (x > 0.26 && x < 0.34) expect(radius(out, v)).toBeLessThan(0.054);
+      if (x < 0.1 || x > 0.5) expect(radius(out, v)).toBeCloseTo(0.06, 5);
+    }
+  });
+
+  it('raises both arms to the sides, with their collar bones', () => {
+    const mats = raiseArms(['upperarm_l', 'upperarm_r', 'clavicle_l', 'spine_03'], [[0.2, 1.4, 0], [-0.2, 1.4, 0]], [null, null], 90);
+    const at = (b: number, p: [number, number, number]): number[] => new Vector3(...p).applyMatrix4(new Matrix4().fromArray(Array.from(mats), b * 16)).toArray();
+    [[0.6, 1.4, 0.1], [-0.6, 1.4, 0.1]].forEach((hand, b) => at(b, [b ? -0.2 : 0.2, 1.0, 0.1]).forEach((x, c) => expect(x).toBeCloseTo(hand[c], 5)));
+    at(3, [0.1, 1.2, 0]).forEach((x, c) => expect(x).toBeCloseTo([0.1, 1.2, 0][c], 6));
+  });
+});
+
+describe('shoulders of whole figures', () => {
+  beforeAll(() => { initGnmPackFromDir(); initMetaHumanPackFromDir(); });
+
+  it.each([['gnm', 'coat', 'single'], ['metahuman', 'coat', 'single'], ['gnm', 'none', 'single'], ['metahuman', 'long', 'none']])('%s: no shirt or waistcoat comes through (%s, waistcoat %s)', (basis, cloak, waistcoat) => {
+    const h = createHuman({ params: { 'frame.basis': basis, 'body.gender': 0, 'outfit.top': 'shirt', 'outfit.bottom': 'trousers', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.waistcoat': waistcoat, 'outfit.cloak': cloak, 'outfit.lapels': 'notched' } as Partial<HumanParams>, quality: 'low', textures: false });
+    const order = ['garment.shirt', 'garment.waistcoat', 'garment.coat', 'garment.cloak'].filter((n) => h.meshes[n]), armpit = h.anatomy.height * 0.76;
+    expect(order.length).toBeGreaterThan(1);
+    order.forEach((outer, k) => {
+      const g = h.meshes[outer].geometry, sheet = new SurfaceGrid(g.attributes.position.array, Uint32Array.from(g.index!.array), 0.03);
+      for (const inner of order.slice(0, k)) {
+        const p = h.meshes[inner].geometry.attributes.position.array;
+        let through = 0;
+        for (let v = 0; v < p.length; v += 3) {
+          const hit = p[v + 1] > armpit ? sheet.query(p[v], p[v + 1], p[v + 2]) : null;
+          if (hit && hit.distance > 0.001 && hit.distance < 0.015 && hit.distance - hit.height < 0.0005) through++;
+        }
+        expect(through, `${inner} through ${outer}`).toBeLessThanOrEqual(2);
+      }
+    });
+    h.dispose();
+  }, 120_000);
 });

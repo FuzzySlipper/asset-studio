@@ -1,4 +1,4 @@
-import { drawIn, followSkin, giveWay, PER, swingArms, type Skinned } from './follow';
+import { between, drawIn, followSkin, giveWay, keepOver, PER, raiseArms, roomToRaise, swingArms, tuckUnder, type Skinned } from './follow';
 import { BufferAttribute, BufferGeometry, Matrix4, SkinnedMesh, Vector3, type Mesh } from 'three';
 import type { HumanMaterials } from '../palette';
 import type { ShoeOnFoot } from '../kernel/pattern-garments';
@@ -171,16 +171,51 @@ function bind(geo: BufferGeometry, { points, bones, weights }: Skinned): void {
   geo.computeVertexNormals();
 }
 
+/** How far arms are raised to see what comes through, in degrees from the pose the figure is built in. */
+const RAISED = [50, 110] as const;
+
+/** Where the left and the right one of a bone turn in the build pose. */
+const joints = ({ skeleton }: SkinnedMesh, name: string): (readonly [number, number, number] | null)[] => ['l', 'r'].map((side) => {
+  const b = skeleton.bones.findIndex((bone) => bone.name === `${name}_${side}`);
+  return b < 0 ? null : new Vector3().setFromMatrixPosition(new Matrix4().copy(skeleton.boneInverses[b]).invert()).toArray();
+});
+
+/** What a waistcoat, coat or cloak hides goes under it, as they are now with their collars on. The arms move as far as they usually do. */
+function tuckLayers(meshes: Readonly<Meshes>, shape: (mesh: Mesh) => BufferGeometry): void {
+  const skin = meshes['body.skin'] as SkinnedMesh, names = skin.skeleton.bones.map((b) => b.name), arms = joints(skin, 'upperarm'), collars = joints(skin, 'clavicle'), worn = LAYERS.slice(1).map((l) => Object.keys(meshes).filter((id) => l.test(id)));
+  const poses = [null, ...(arms.every((j) => j) ? [...[80, -40].map((d) => swingArms(names, arms, d)), ...RAISED.map((d) => raiseArms(names, arms, collars, d))] : [])];
+  const body = skinned(skin.geometry);
+  // Only the innermost layer has the skin right under it.
+  let ground: { grid: SurfaceGrid; tris: ReturnType<typeof between> } | undefined;
+  const sheet = (id: string): Skinned | null => { const g = shape(meshes[id]); return g.index && g.attributes.skinIndex && g.attributes.JOINTS_1 ? skinned(g) : null; };
+  for (let at = worn.length - 1; at > 0; at--) for (const outer of worn[at]) for (const id of worn.slice(0, at).flat()) {
+    const lined = meshes[`${outer}.lining`], over = sheet(lined ? `${outer}.lining` : outer), cloth = sheet(id);
+    if (!over || !cloth) continue;
+    // The faces of a lining look inwards.
+    if (lined) over.tris = over.tris.slice().reverse();
+    const points = tuckUnder(cloth, over, poses, arms[0] ? arms[0][1] - 0.2 : undefined, worn[0].includes(id) ? ground ??= { grid: new SurfaceGrid(body.points, body.tris, 0.03), tris: between(body.points, body.tris, arms[0] ? arms[0][1] - 0.2 : -Infinity, arms[0] ? arms[0][1] + 0.1 : Infinity) } : undefined), geo = shape(meshes[id]);
+    if (points === cloth.points) continue;
+    const at = geo.attributes.position.array as Float32Array, inside = meshes[`${id}.lining`] && shape(meshes[`${id}.lining`]), under = inside?.userData.under as Uint32Array | undefined;
+    // Thick cloth moves with its lining, or it would come open at the hems.
+    if (inside && under) {
+      const p = inside.attributes.position.array as Float32Array;
+      for (let v = 0; v < under.length; v++) for (let c = 0; c < 3; c++) p[v * 3 + c] += points[under[v] * 3 + c] - at[under[v] * 3 + c];
+      inside.attributes.position.needsUpdate = true;
+      inside.computeVertexNormals();
+    }
+    at.set(points);
+    geo.attributes.position.needsUpdate = true;
+    geo.computeVertexNormals();
+  }
+}
+
 /** Bind garments to the skin they lie over in the pose with these bone matrices, or in the pose the figure is built in. */
 export function bindToSkin(garments: Iterable<readonly [string, BufferGeometry]>, body: SkinnedMesh, mats: ArrayLike<number> | null): void {
   const names = body.skeleton.bones.map((b) => b.name), skin = skinned(body.geometry);
   const joint = body.skeleton.bones.findIndex((b) => b.name === 'upperarm_l'), at = new Vector3();
   if (joint >= 0) at.setFromMatrixPosition(new Matrix4().copy(body.skeleton.boneInverses[joint]).invert());
   if (joint >= 0 && mats) at.applyMatrix4(new Matrix4().fromArray(mats as number[], joint * 16));
-  const shoulder = joint >= 0 ? at.y : undefined, joints = ['upperarm_l', 'upperarm_r'].map((name) => {
-    const b = names.indexOf(name);
-    return b < 0 ? null : new Vector3().setFromMatrixPosition(new Matrix4().copy(body.skeleton.boneInverses[b]).invert()).toArray();
-  });
+  const shoulder = joint >= 0 ? at.y : undefined, arms = joints(body, 'upperarm'), collars = joints(body, 'clavicle');
   const layer = (name: string): number => LAYERS.findIndex((l) => l.test(name)), worn: { at: number; cloth: Skinned; geo: BufferGeometry }[] = [];
   for (const [name, geo] of [...garments].sort(([a], [b]) => layer(a) - layer(b))) {
     if (!geo.index || !geo.attributes.skinIndex || !geo.attributes.JOINTS_1) continue;
@@ -196,16 +231,29 @@ export function bindToSkin(garments: Iterable<readonly [string, BufferGeometry]>
     bind(geo, moved);
   }
   // The coat was bound over the shirt as it hung. Now that the coat hides them, the shirt and waistcoat can be drawn in.
-  const coat = worn.find((w) => w.at === layer('garment.coat'));
+  const coat = worn.find((w) => w.at === layer('garment.coat')), swings: Skinned[] = [];
   if (coat) for (const { at, cloth, geo } of worn) {
     const lid = at === layer('garment.shirt') ? 0.004 : at === layer('garment.waistcoat') ? 0.009 : 0;
     if (!lid) continue;
     const drawn = { ...cloth, points: drawIn(cloth, coat.cloth, skin, names, mats, lid, worn.filter((w) => w.at < layer('garment.shirt')).map((w) => w.cloth)) };
     bind(geo, drawn);
+    cloth.points = drawn.points;
     // Only the shirt has sleeves that swing with the arms.
-    if (at !== layer('garment.shirt') || !joints.every((j) => j)) continue;
-    for (const [degrees, side] of [[80, 1], [-45, -1]] as const) coat.cloth = giveWay(coat.cloth, drawn, names, swingArms(names, joints, degrees), side, mats);
-    bind(coat.geo, coat.cloth);
+    if (at !== layer('garment.shirt') || !arms.every((j) => j)) continue;
+    swings.push(drawn);
+  }
+  // Now each layer can be put over the ones it hides.
+  for (const w of worn) {
+    const under = worn.filter((u) => u.at < w.at && u.at >= layer('garment.shirt')).map((u) => u.cloth);
+    if (!under.length) continue;
+    w.cloth = keepOver(w.cloth, under, mats);
+    if (w === coat) for (const shirt of swings) {
+      for (const [degrees, side] of [[80, 1], [-45, -1]] as const) w.cloth = giveWay(w.cloth, shirt, names, swingArms(names, arms, degrees), side, mats);
+      // Raised arms take the shoulders of the coat along, but not its sides.
+      for (const degrees of RAISED) w.cloth = giveWay(w.cloth, shirt, names, raiseArms(names, arms, collars, degrees), { above: (shoulder ?? 0) - 0.05 }, mats);
+      if (arms[0]) w.cloth = roomToRaise(w.cloth, [skin, ...under], RAISED.map((degrees) => raiseArms(names, arms, collars, degrees)), arms[0][1] - 0.05);
+    }
+    bind(w.geo, w.cloth);
   }
 }
 
@@ -584,6 +632,7 @@ export function addTailoredPieces(meshes: Meshes, params: HumanParams, materials
       meshes[id] = mesh;
     }
   }
+  tuckLayers(meshes, (m) => m.geometry);
   if (shoe) hideFeet(skin.geometry, shoe);
 }
 
@@ -594,5 +643,6 @@ export function recutPieces(meshes: Readonly<Meshes>, params: HumanParams): Map<
     if (!guarded.has(meshes['body.skin']) && !(LEGWEAR.test(name) && shod.has(meshes['body.skin'])) && !Object.keys(meshes).some((id) => isTailoredPiece(id) && id.startsWith(`${name}.`))) continue;
     for (const [id, geo] of finish(name, meshes, params, (m) => out.get(m) ?? m.geometry)) if (meshes[id]) out.set(meshes[id], geo);
   }
+  tuckLayers(meshes, (m) => out.get(m) ?? m.geometry);
   return out;
 }

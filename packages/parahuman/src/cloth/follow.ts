@@ -211,15 +211,186 @@ const SLACK = 0.15;
 /** Within the first of these distances from an edge of the coat (m) the shirt may show, and lies as it did. From the second on it is drawn in. */
 const SHOWN = [0.03, 0.08] as const;
 
-/** Points on the open edges of a mesh. */
-function edges(points: Points, tris: Triangles): Points {
-  const id = coincident(points, 2e4), uses = new Map<string, number>(), at: number[] = [];
-  const key = (a: number, b: number): string => (id[a] < id[b] ? `${id[a]}:${id[b]}` : `${id[b]}:${id[a]}`);
+/** How far a garment is kept off the clothes under it, in metres, and over how much cloth around it the lift is spread. */
+const OFF = 0.0025, LIFT = 0.03;
+/** What is further through than this is not covered at all: a sleeve that bulges out of an armhole. Close to an open edge that takes less. */
+const DEEP = 0.018, BESIDE = 0.007;
+
+/**
+ * Lift a garment off the clothes under it, wherever either comes through the other. Changes `cloth`.
+ * Each layer is hung by itself and only kept off the skin after that, so over a shoulder they would cross.
+ */
+export function coverClothes(cloth: Points, tris: Triangles, beneath: readonly Pick<Skinned, 'points' | 'tris'>[], gap = OFF): void {
+  const id = coincident(cloth, 2e4), n = id.length, all = new Float32Array(n).fill(1);
+  // Points spread over the clothes beneath, with the way each faces.
+  const spots = beneath.flatMap(({ points, tris: t }) => {
+    const normals = vertexNormals(points, t), out: number[] = [];
+    for (let f = 0; f < t.length; f += 3) for (const s of SPOTS) for (const from of [points, normals]) for (let c = 0; c < 3; c++) out.push(s[0] * from[t[f] * 3 + c] + s[1] * from[t[f + 1] * 3 + c] + s[2] * from[t[f + 2] * 3 + c]);
+    return [Float32Array.from(out)];
+  });
+  const floors = beneath.map((b) => new SurfaceGrid(b.points, b.tris, 0.03)), rim = new PointGrid(edges(cloth, tris), 0.02);
+  const far = (x: number, y: number, z: number, by: number): boolean => by > DEEP || (by > BESIDE && rim.closest(x, y, z, 0.02 + by).length > 0);
+  const used = new Set(tris), start = cloth.slice();
+  for (let pass = 0; pass < 6; pass++) {
+    const need = new Float32Array(n * 3), size = new Float32Array(n), over = new SurfaceGrid(cloth, tris, 0.02);
+    const lift = (v: number, by: number, way: readonly number[]): void => {
+      if (by <= size[v]) return;
+      size[v] = by;
+      for (let c = 0; c < 3; c++) need[v * 3 + c] = by * way[c];
+    };
+    for (const v of used) for (const floor of floors) {
+      const hit = floor.query(cloth[v * 3], cloth[v * 3 + 1], cloth[v * 3 + 2]);
+      // Beside an opening is not under the cloth.
+      if (hit && hit.distance < gap && Math.abs(hit.distance) - Math.abs(hit.height) < 0.0005 + 0.1 * Math.abs(hit.distance) && !far(cloth[v * 3], cloth[v * 3 + 1], cloth[v * 3 + 2], -hit.distance)) lift(v, gap - hit.distance, hit.normal);
+    }
+    for (const p of spots) for (let i = 0; i < p.length; i += 6) {
+      const l = Math.hypot(p[i + 3], p[i + 4], p[i + 5]) || 1, hit = over.query(p[i], p[i + 1], p[i + 2], [p[i + 3] / l, p[i + 4] / l, p[i + 5] / l]);
+      if (!hit || hit.distance <= -0.5 * gap || Math.abs(hit.distance) - Math.abs(hit.height) > 0.0005 + 0.1 * Math.abs(hit.distance) || far(p[i], p[i + 1], p[i + 2], hit.distance)) continue;
+      for (const v of hit.corners) lift(v, hit.distance + 0.6 * gap, hit.normal);
+    }
+    // Points on both sides of a seam go together.
+    const most = new Map<number, number>();
+    for (let v = 0; v < n; v++) if (size[v] > (size[most.get(id[v]) ?? -1] ?? 0)) most.set(id[v], v);
+    if (!most.size) return;
+    for (let v = 0; v < n; v++) { const from = most.get(id[v]); if (from !== undefined) { size[v] = size[from]; for (let c = 0; c < 3; c++) need[v * 3 + c] = need[from * 3 + c]; } }
+    const wide = need.slice();
+    even(wide, 3, id, tris, all, pass ? 0.5 * LIFT : LIFT, cloth);
+    for (let v = 0; v < n; v++) for (let c = 0; c < 3; c++) cloth[v * 3 + c] += size[v] && Math.abs(need[v * 3 + c]) > Math.abs(wide[v * 3 + c]) ? need[v * 3 + c] : wide[v * 3 + c];
+    // Nor further than that in all, or a fold that crosses a sleeve is pushed out again and again.
+    for (let v = 0; v < n; v++) {
+      const by = Math.hypot(cloth[v * 3] - start[v * 3], cloth[v * 3 + 1] - start[v * 3 + 1], cloth[v * 3 + 2] - start[v * 3 + 2]);
+      if (by > DEEP + gap) for (let c = 0; c < 3; c++) cloth[v * 3 + c] = start[v * 3 + c] + ((cloth[v * 3 + c] - start[v * 3 + c]) * (DEEP + gap)) / by;
+    }
+  }
+}
+/** Where on each triangle to look: its corners, and three places between. */
+const SPOTS = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0.5, 0.5, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [1 / 3, 1 / 3, 1 / 3]] as const;
+
+/** The same for clothes that move with bones, in the pose they settled in. */
+export function keepOver(cloth: Skinned, beneath: readonly Skinned[], mats: ArrayLike<number> | null): Skinned {
+  const at = mats ? pose(cloth, mats) : cloth.points.slice();
+  coverClothes(at, cloth.tris, beneath.map((b) => ({ tris: b.tris, points: mats ? pose(b, mats) : b.points })));
+  return { ...cloth, points: mats ? unpose(cloth, at, mats) : at };
+}
+
+/** How far what a garment hides is kept under it, in metres, and how close to its open edges that starts. `MORE` is the most a point moves for a further pose. */
+const MORE = 0.006, UNDER = 0.004, OPEN = [0.008, 0.02] as const;
+
+/**
+ * Tuck a garment under the one that hides it, in each pose with these bone matrices. The two do not move quite alike, so
+ * what is covered with the arms down can come through once they are raised. It never sinks into `skin`, which would
+ * show where the garment over it lies too low itself.
+ * After the first pose it only moves a little further, for under an arm that turns a small step can be a large one.
+ * `above` is a height in the pose the figure is built in, under the arms. Returns the points of `cloth`.
+ */
+export function tuckUnder(cloth: Skinned, over: Skinned, poses: readonly (ArrayLike<number> | null)[], above = -Infinity, skin?: { grid: SurfaceGrid; tris: Triangles }): Points {
+  let now = cloth;
+  const id = coincident(cloth.points, 2e4), n = id.length, open = openEdges(over.points, over.tris);
+  // Arms change nothing further down.
+  const upper = [between(cloth.points, cloth.tris, above), between(over.points, over.tris, above - 0.05)] as const;
+  for (const mats of poses) {
+    const [tris, lid] = mats ? upper : [cloth.tris, over.tris], mine = new Set(tris), its = [...new Set(lid)];
+    const at = mats ? pose(now, mats) : now.points.slice(), roofAt = mats ? pose(over, mats) : over.points, normals = vertexNormals(roofAt, lid);
+    const roof = new SurfaceGrid(roofAt, lid, 0.03), rim = new PointGrid(edges(roofAt, over.tris, open), 0.02);
+    const hidden = (x: number, y: number, z: number): number => { const [open] = rim.closest(x, y, z, OPEN[1]); return open ? ease(OPEN[0], OPEN[1], open.distance) : 1; };
+    const square = (h: { distance: number; height: number }): boolean => Math.abs(h.distance) - Math.abs(h.height) < 0.0005 + 0.1 * Math.abs(h.distance);
+    let moved = false;
+    for (let pass = 0; pass < 5; pass++) {
+      const move = new Float32Array(n), way = new Float32Array(n * 3), free = new Float32Array(n), inner = new SurfaceGrid(at, tris, 0.02);
+      const facing = vertexNormals(at, tris);
+      const sink = (v: number, by: number, along: readonly number[]): void => {
+        if (by <= move[v]) return;
+        move[v] = by;
+        for (let c = 0; c < 3; c++) way[v * 3 + c] = -by * along[c];
+      };
+      for (const v of mine) {
+        const [x, y, z] = [at[v * 3], at[v * 3 + 1], at[v * 3 + 2]], hit = roof.query(x, y, z);
+        if (!hit || !square(hit) || hit.distance > DEEP) continue;
+        free[v] = hidden(x, y, z);
+        if (hit.distance > -UNDER) sink(v, (hit.distance + UNDER) * free[v], hit.normal);
+      }
+      // A corner of the outer garment can dip through the middle of a face.
+      for (const v of its) {
+        const o = v * 3, l = Math.hypot(normals[o], normals[o + 1], normals[o + 2]) || 1, hit = inner.query(roofAt[o], roofAt[o + 1], roofAt[o + 2], [normals[o] / l, normals[o + 1] / l, normals[o + 2] / l]);
+        if (!hit || !square(hit) || hit.distance >= 0.5 * UNDER || hit.distance < -DEEP) continue;
+        for (const c of hit.corners) if (free[c]) sink(c, (0.6 * UNDER - hit.distance) * free[c], hit.normal);
+      }
+      // So can a face of either between them.
+      for (let t = 0; t < tris.length; t += 3) for (const s of SPOTS.slice(3)) {
+        const c = [tris[t], tris[t + 1], tris[t + 2]], [x, y, z] = [0, 1, 2].map((k) => s[0] * at[c[0] * 3 + k] + s[1] * at[c[1] * 3 + k] + s[2] * at[c[2] * 3 + k]);
+        if (!c.some((v) => free[v])) continue;
+        const f = [0, 1, 2].map((k) => facing[c[0] * 3 + k] + facing[c[1] * 3 + k] + facing[c[2] * 3 + k]), l = Math.hypot(...f) || 1, hit = roof.query(x, y, z, [f[0] / l, f[1] / l, f[2] / l]);
+        if (!hit || !square(hit) || hit.distance <= -0.5 * UNDER || hit.distance > DEEP) continue;
+        c.forEach((v, k) => { if (s[k] && free[v]) sink(v, (hit.distance + 0.6 * UNDER) * free[v], hit.normal); });
+      }
+      const most = new Map<number, number>();
+      for (let v = 0; v < n; v++) if (move[v] > (move[most.get(id[v]) ?? -1] ?? 0)) most.set(id[v], v);
+      if (!most.size) break;
+      moved = true;
+      for (let v = 0; v < n; v++) { const from = most.get(id[v]); if (from !== undefined) { move[v] = move[from]; for (let c = 0; c < 3; c++) way[v * 3 + c] = way[from * 3 + c]; } }
+      const wide = way.slice();
+      even(wide, 3, id, tris, free, 0.5 * LIFT, at);
+      for (let v = 0; v < n; v++) for (let c = 0; c < 3; c++) at[v * 3 + c] += move[v] && Math.abs(way[v * 3 + c]) > Math.abs(wide[v * 3 + c]) ? way[v * 3 + c] : wide[v * 3 + c];
+    }
+    if (!moved) continue;
+    const to = mats ? unpose(now, at, mats) : at;
+    if (now !== cloth || mats) for (let v = 0; v < n; v++) {
+      const step = Math.hypot(to[v * 3] - now.points[v * 3], to[v * 3 + 1] - now.points[v * 3 + 1], to[v * 3 + 2] - now.points[v * 3 + 2]);
+      if (step > MORE) for (let c = 0; c < 3; c++) to[v * 3 + c] = now.points[v * 3 + c] + (MORE / step) * (to[v * 3 + c] - now.points[v * 3 + c]);
+    }
+    now = { ...now, points: to };
+  }
+  const to = now.points;
+  if (skin && now !== cloth) for (let v = 0; v < to.length; v += 3) {
+    if (to[v] === cloth.points[v] && to[v + 1] === cloth.points[v + 1] && to[v + 2] === cloth.points[v + 2]) continue;
+    const hit = skin.grid.query(to[v], to[v + 1], to[v + 2]);
+    if (hit && hit.distance < 0.5 * CLEAR) for (let c = 0; c < 3; c++) to[v + c] += (0.5 * CLEAR - hit.distance) * hit.normal[c];
+  }
+  if (skin && now !== cloth) coverSkin(to, cloth.tris, skin.grid.points, skin.tris);
+  return to;
+}
+
+/** The most a coat is let out over the shoulders for raised arms, in metres, and where that starts, up from `above`. */
+const ROOM = 0.012, RISE = 0.04;
+
+/**
+ * Let a garment out over the shoulders, where they come through it in one of these poses. A raised arm draws the shoulder
+ * together, and the large faces of a coat would cut across it. `above` is a height in the pose the figure is built in.
+ */
+export function roomToRaise(cloth: Skinned, beneath: readonly Skinned[], poses: readonly ArrayLike<number>[], above: number): Skinned {
+  const near = beneath.map((b) => ({ ...b, tris: between(b.points, b.tris, above, above + 0.17) })).filter((b) => b.tris.length), upper = between(cloth.points, cloth.tris, above - 0.06);
+  const first = cloth.points;
+  let now = cloth;
+  for (const mats of poses) {
+    const to = keepOver({ ...now, tris: upper }, near, mats).points, points = now.points.slice();
+    for (let v = 0; v < points.length; v += 3) {
+      const share = ease(above, above + RISE, first[v + 1]), d = [0, 1, 2].map((c) => points[v + c] + share * (to[v + c] - points[v + c]) - first[v + c]), by = Math.min(1, ROOM / (Math.hypot(...d) || 1));
+      if (share) for (let c = 0; c < 3; c++) points[v + c] = first[v + c] + by * d[c];
+    }
+    now = { ...now, points };
+  }
+  return now;
+}
+
+/** The open edges of a mesh, as pairs of points. */
+function openEdges(points: Points, tris: Triangles): number[] {
+  const id = coincident(points, 2e4), uses = new Map<number, number>(), out: number[] = [];
+  const key = (a: number, b: number): number => Math.min(id[a], id[b]) * 0x4000000 + Math.max(id[a], id[b]);
   const each = (f: (a: number, b: number) => void): void => { for (let t = 0; t < tris.length; t += 3) for (let k = 0; k < 3; k++) f(tris[t + k], tris[t + ((k + 1) % 3)]); };
   each((a, b) => uses.set(key(a, b), (uses.get(key(a, b)) ?? 0) + 1));
-  each((a, b) => { if (uses.get(key(a, b)) === 1) for (let c = 0; c < 3; c++) at.push(0.5 * (points[a * 3 + c] + points[b * 3 + c])); });
-  return Float32Array.from(at);
+  each((a, b) => { if (uses.get(key(a, b)) === 1) out.push(a, b); });
+  return out;
 }
+
+/** The middles of those edges. */
+function edges(points: Points, tris: Triangles, open = openEdges(points, tris)): Points {
+  const out = new Float32Array((open.length / 2) * 3);
+  for (let k = 0; k < out.length; k++) { const e = (k - (k % 3)) / 3, c = k % 3; out[k] = 0.5 * (points[open[e * 2] * 3 + c] + points[open[e * 2 + 1] * 3 + c]); }
+  return out;
+}
+
+/** The faces with every corner in a range of heights. */
+export const between = (points: Points, tris: Triangles, low: number, high = Infinity): Triangles => tris.filter((_, k) => { const t = k - (k % 3); return [0, 1, 2].every((c) => { const y = points[tris[t + c] * 3 + 1]; return y > low && y < high; }); });
 
 /**
  * Draw a garment in towards the skin where another one hides it. A loose shirt sleeve would swing through the front of
@@ -278,6 +449,24 @@ export function swingArms(names: readonly string[], joints: readonly (readonly [
   return out;
 }
 
+/** The arms raised to the sides by `degrees`, of which the collar bones take their part. `collars` are the joints those turn about. */
+export function raiseArms(names: readonly string[], joints: readonly (readonly [number, number, number] | null)[], collars: readonly (readonly [number, number, number] | null)[], degrees: number): Float32Array {
+  const out = new Float32Array(names.length * 16);
+  names.forEach((name, b) => {
+    const limb = limbOf(name), side = limb === 1 || limb === 2 ? limb - 1 : /^clavicle_l/.test(name) ? 0 : /^clavicle_r/.test(name) ? 1 : -1, arm = joints[side], collar = collars[side];
+    // In the plane of the shoulders: a turn, then a move.
+    let [c, s, x, y] = [1, 0, 0, 0];
+    const turn = (at: readonly [number, number, number], by: number): void => {
+      const a = ((side ? -1 : 1) * by * Math.PI) / 180, u = Math.cos(a), v = Math.sin(a), dx = x - at[0], dy = y - at[1];
+      [c, s, x, y] = [u * c - v * s, v * c + u * s, at[0] + u * dx - v * dy, at[1] + v * dx + u * dy];
+    };
+    if (limb && arm) turn(arm, collar ? 0.77 * degrees : degrees);
+    if (collar) turn(collar, 0.23 * degrees);
+    out.set([c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, x, y, 0, 1], b * 16);
+  });
+  return out;
+}
+
 /** What is under a coat has to stay this far behind it when the arms swing, in metres. */
 const BEHIND = 0.004;
 /** And the give is spread over this much of the coat around it. */
@@ -285,14 +474,15 @@ const WIDE = 0.08;
 
 /**
  * Let the front of a coat go further with the arms where they would come through it, or its back. `swing` are the bone
- * matrices of the pose to try, `side` is 1 for the front and -1 for the back, `inner` what is worn under the coat.
+ * matrices of the pose to try, `side` says which cloth may give: 1 for what faces forward, -1 for what faces back, or all of it
+ * from a height up. `inner` is what is worn under the coat.
  * The coat keeps its shape in the pose it settled in.
  */
-export function giveWay(over: Skinned, inner: Skinned, names: readonly string[], swing: ArrayLike<number>, side: 1 | -1, mats: ArrayLike<number> | null): Skinned {
+export function giveWay(over: Skinned, inner: Skinned, names: readonly string[], swing: ArrayLike<number>, side: 1 | -1 | { above: number }, mats: ArrayLike<number> | null): Skinned {
   const n = over.points.length / 3, at = mats ? pose(over, mats) : over.points, below = mats ? pose(inner, mats) : inner.points, id = coincident(at, 2e4);
   const arm = names.map((b) => limbOf(b) === 1 || limbOf(b) === 2), normals = vertexNormals(at, over.tris), roof = new SurfaceGrid(at, over.tris, 0.03, 0.09), floor = new SurfaceGrid(below, inner.tris, 0.03, 0.09), after = pose(inner, swing);
   const square = (h: { distance: number; height: number }): boolean => Math.sqrt(Math.max(0, h.distance ** 2 - h.height ** 2)) < 0.003 + 0.3 * Math.abs(h.distance);
-  const ahead = (v: number): boolean => side * normals[v * 3 + 2] > 0.3 * (Math.hypot(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]) || 1);
+  const ahead = (v: number): boolean => typeof side === 'object' ? at[v * 3 + 1] > side.above : side * normals[v * 3 + 2] > 0.3 * (Math.hypot(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]) || 1);
   const hidden: number[] = [];
   for (let v = 0; v < below.length / 3; v++) {
     let w = 0;

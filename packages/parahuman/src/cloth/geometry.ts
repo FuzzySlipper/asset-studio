@@ -407,8 +407,11 @@ export class SurfaceGrid {
     const cx = Math.floor(x / cell) + 2048, cy = Math.floor(y / cell) + 2048, cz = Math.floor(z / cell) + 2048;
     let best = reach * reach, hit = -1, bu = 0, bv = 0;
     // How far it is to the nearest side of its own cell: what lies in a ring of cells is at least that and the rings between away.
-    const wall = Math.min(...[x, y, z].map((q) => { const f = q / cell - Math.floor(q / cell); return cell * Math.min(f, 1 - f); }));
-    for (let ring = rings > 1 ? 0 : 1; ring <= rings && (ring < 2 || (wall + (ring - 1) * cell) ** 2 < best); ring++) for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) for (let k = -ring; k <= ring; k += rings > 1 && Math.abs(i) < ring && Math.abs(j) < ring ? 2 * ring || 1 : 1) {
+    const fx = x / cell + 2048 - cx, fy = y / cell + 2048 - cy, fz = z / cell + 2048 - cz, wall = cell * Math.min(fx, 1 - fx, fy, 1 - fy, fz, 1 - fz);
+    // How far off a cell is, squared, along one axis.
+    const off = (step: number, f: number): number => { const d = step > 0 ? step - f : step < 0 ? f - step - 1 : 0; return d * d * cell * cell; };
+    for (let ring = 0; ring <= rings && (!ring || (wall + (ring - 1) * cell) ** 2 < best); ring++) for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) for (let k = -ring; k <= ring; k += Math.abs(i) < ring && Math.abs(j) < ring ? 2 * ring || 1 : 1) {
+      if (off(i, fx) + off(j, fy) + off(k, fz) > best) continue;
       for (const t of this.cells.get(((cx + i) * 4096 + cy + j) * 4096 + cz + k) ?? []) {
         if (seen[t / 3] === turn) continue;
         seen[t / 3] = turn;
