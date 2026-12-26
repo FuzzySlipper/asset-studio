@@ -14,6 +14,7 @@ export type NavTab =
   | 'reviews'
   | 'provenance'
   | 'editor-parahuman'
+  | 'editor-bodies'
   | 'editor-parabot'
   | 'editor-paracritter'
   | 'editor-mannequin'
@@ -44,6 +45,7 @@ const VALID_TABS = new Set<string>([
   'reviews',
   'provenance',
   'editor-parahuman',
+  'editor-bodies',
   'editor-parabot',
   'editor-paracritter',
   'editor-mannequin',

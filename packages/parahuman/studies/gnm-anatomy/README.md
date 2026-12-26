@@ -2,6 +2,8 @@
 
 The study bakes nine physiques on each of 18 MetaHuman LOD0 bodies. Its 162 GLBs are independent rest skins. All simulation runs at authoring time. The study leaves production Parahuman presets and defaults alone.
 
+The same viewer is available under **Universal Editors → Body Library** in Studio. See the [project body library guide](../../../../docs/parahuman/body-library.md) for saving named bodies, approving a subset and exporting a game-specific index. To install this study's prepared fields and thumbnails for Studio, run `studio parahuman bodies prepare --from workspace/metahuman-anatomy` from the repository root.
+
 ## Explore the bodies
 
 Open `index.html` directly in a WebGL2 browser. The page includes all the bodies and gallery thumbnails. You can move or rename this one file. The viewer decompresses each body when selected and needs no server or Unreal installation.

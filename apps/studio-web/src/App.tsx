@@ -777,6 +777,7 @@ export function App() {
         'editor-soundbank': 'Sound Banks',
         'editor-imggen': 'Image Gen',
         'editor-parahuman': 'Parahuman',
+        'editor-bodies': 'Body Library',
         'editor-parabot': 'Parabot',
         'editor-paracritter': 'Paracritter',
         'editor-motion': 'Motion',
@@ -1167,6 +1168,7 @@ export function App() {
               ['editor-style', '🎨', 'Style & Drift'],
               ['editor-imggen', '🪄', 'Image Gen'],
               ['editor-parahuman', '🧍', 'Parahuman'],
+              ['editor-bodies', '👥', 'Body Library'],
               ['editor-parabot', '🤖', 'Parabot'],
               ['editor-paracritter', '🐾', 'Paracritter'],
               ['editor-motion', '🏃', 'Motion & Rigging'],
@@ -2133,6 +2135,13 @@ export function App() {
               </div>
               <VignetteStudioView projectId={route.project} initialId={route.editorItem} onToast={showToast} />
             </div>
+          ) : route.tab === 'editor-bodies' ? (
+            <iframe
+              key={effectiveProject}
+              title="Parahuman Body Library"
+              src={`/bodies.html?project=${encodeURIComponent(effectiveProject)}`}
+              style="width:100%;height:100%;flex:1;min-height:0;border:0"
+            />
           ) : route.tab === 'editor-parahuman' ? (
             <ParahumanStudioView
               projectId={route.project}

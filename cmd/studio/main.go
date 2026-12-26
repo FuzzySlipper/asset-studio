@@ -136,7 +136,7 @@ Commands:
   feed           Send proof images/videos/batches to Asset Studio Hub (/feed)
   export-embed           Sync standalone zero-server Web Component bundles to a consumer directory
   export-parahuman-data  Export versioned parahuman-data/1 runtime packs, bone-map, and catalogs (--json)
-  parahuman      Run MPFB2 parametric human commands via the warm Node compute worker
+  parahuman      Author characters or curate and export a project's baked body library (--json)
   parabot        List/compile sand3d parts, assemble, export GLB+clips, and validate modular bots/bugs (--json)
   paracritter    Adopt, audit, and convert foreign-rigged creatures onto creature-v1 (--json)
   motion         Author range-limited motions on a Parahuman: describe, validate, bake, preview (--json)
@@ -497,13 +497,16 @@ func runFeed(args []string) error {
 }
 
 func runParahuman(args []string) error {
-	const usage = "usage: studio parahuman <presets|inspect|export-glb|export-vdtm|fit-ref> [flags]"
+	const usage = "usage: studio parahuman <bodies|presets|inspect|export-glb|export-vdtm|fit-ref> [flags]\n  bodies   Select, save and export project-approved bodies (studio parahuman bodies --help)"
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
 	}
 	sub := args[0]
 	subArgs := args[1:]
+	if sub == "bodies" {
+		return runBodies(subArgs)
+	}
 	repoRoot := findRepoRoot()
 	worker := nodeworker.New(repoRoot)
 	defer func() { _ = worker.Close() }()
@@ -832,7 +835,7 @@ func runParahuman(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown parahuman subcommand %q (expected presets|inspect|export-glb|export-vdtm|fit-ref)", sub)
+		return fmt.Errorf("unknown parahuman subcommand %q (expected bodies|presets|inspect|export-glb|export-vdtm|fit-ref)", sub)
 	}
 }
 

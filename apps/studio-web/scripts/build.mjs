@@ -1,4 +1,5 @@
 import { build } from 'esbuild';
+import { page as bodyEditor } from '../../../packages/parahuman/studies/gnm-anatomy/page.mjs';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -107,4 +108,5 @@ const html = `<!doctype html>
 </html>
 `;
 fs.writeFileSync(path.join(outDir, 'index.html'), html, 'utf8');
+fs.writeFileSync(path.join(outDir, 'bodies.html'), await bodyEditor(), 'utf8');
 console.log(`[studio-web] built embedded UI -> ${path.relative(repoRoot, outDir)}`);

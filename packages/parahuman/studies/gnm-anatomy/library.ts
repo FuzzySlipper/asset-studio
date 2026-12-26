@@ -1,24 +1,15 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gzipSync } from 'node:zlib';
 import '../../test/node-file-reader';
-import { unpackExternalBodyPack, unpackExternalBodyLod } from '../../src/kernel/metahuman-kernel';
+import { unpackSource } from './source';
 import { decode, evaluate, exportSkin, type FrameSource } from './model';
-import { examples, bodyKey, describeFrame } from './recipes';
+import { examples, bodyKey, describeFrame, type Recipe } from './recipes';
 import { preview } from './previews';
-import type { Packet } from './bake';
 
 export function loadSource(out: string, id: string): FrameSource {
-  const load = (kind: string) =>
-    JSON.parse(gunzipSync(readFileSync(join(out, 'inputs', id + '.' + kind + '.gz'))).toString());
-  const packet: Packet = load('primary');
-  Object.assign(packet.fields, load('physique'));
-  const bytes = (s: string) => new Uint8Array(Buffer.from(s, 'base64'));
-  const pack = unpackExternalBodyPack(bytes(packet.pack));
-  if (packet.high) Object.assign(pack, unpackExternalBodyLod(bytes(packet.high)).mesh);
-  const fields: FrameSource['fields'] = {};
-  for (const [key, field] of Object.entries(packet.fields)) fields[key] = new Int16Array(bytes(field).buffer);
-  return { pack, fields, height: packet.height };
+  const read = (kind: string) => readFileSync(join(out, 'inputs', id + '.' + kind + '.gz'));
+  return unpackSource(read('primary'), read('physique'));
 }
 
 // A link can open a copy of just the HTML file. Embed the active LOD,
@@ -48,28 +39,54 @@ export function embeddedData(out: string, ids: string[]) {
   return parts.join('\n');
 }
 
-// Each file stands alone. The viewer, edit recipes, simulation fields and
-// pose solvers stay outside the library consumed by a game.
-export async function library(out: string, ids: string[]) {
-  const entries = [];
+type Configured = { key: string; frame: string; name: string; recipe: Recipe };
+
+// Group by frame to unpack each skeleton once. Preserve the game's order
+// in its index even if the artist alternated frames while selecting.
+async function bake(source: string, bodies: Configured[], out?: string, cards?: string) {
+  const thumbnails: Record<string, string> = {};
+  const entries = new Map<
+    string,
+    { key: string; frame: string; label: string; build: string; statureM: number; mesh: string }
+  >();
+  for (const id of new Set(bodies.map((b) => b.frame))) {
+    const frame = decode(loadSource(source, id), id);
+    for (const { key, frame: frameID, name, recipe } of bodies) {
+      if (frameID !== id) continue;
+      const points = evaluate(frame, recipe);
+      if (out) {
+        const mesh = key + '.glb';
+        writeFileSync(join(out, mesh), new Uint8Array(await exportSkin(frame, recipe, points)));
+        entries.set(key, { key, frame: id, label: describeFrame(id), build: name, statureM: frame.height, mesh });
+      }
+      if (cards || !out) {
+        const png = preview(frame, points);
+        if (cards) writeFileSync(join(cards, key + '.png'), png);
+        else thumbnails[key] = Buffer.from(png).toString('base64');
+      }
+    }
+  }
+  return out ? bodies.map((b) => entries.get(b.key)) : thumbnails;
+}
+
+export function bakeBodies({ source, bodies, out }: { source: string; bodies: Configured[]; out: string }) {
+  return bake(source, bodies, out);
+}
+
+export async function library(out: string, ids: string[], cardsOnly = false) {
   const base = join(out, 'library');
   const cards = join(out, 'cards');
-  mkdirSync(base, { recursive: true });
+  if (!cardsOnly) mkdirSync(base, { recursive: true });
   mkdirSync(cards, { recursive: true });
-  for (const id of ids) {
-    const frame = decode(loadSource(out, id), id);
-    for (const [name, r] of Object.entries(examples)) {
-      const key = bodyKey(id, name);
-      const points = evaluate(frame, r);
-      const mesh = key + '.glb';
-      writeFileSync(join(base, mesh), new Uint8Array(await exportSkin(frame, r, points)));
-      writeFileSync(join(cards, key + '.png'), preview(frame, points));
-      entries.push({ key, frame: id, label: describeFrame(id), build: name, statureM: frame.height, mesh });
-    }
-    console.log('Baked', id, '·', describeFrame(id), entries.length);
-  }
-  writeFileSync(
-    join(base, 'index.json'),
-    JSON.stringify({ format: 'parahuman-body-library/1', bodies: entries }, null, 2),
+  const all = ids.flatMap((frame) =>
+    Object.entries(examples).map(([name, recipe]) => ({
+      key: bodyKey(frame, name),
+      frame,
+      name,
+      recipe,
+    })),
   );
+  const bodies = await bake(out, all, cardsOnly ? undefined : base, cards);
+  if (!cardsOnly)
+    writeFileSync(join(base, 'index.json'), JSON.stringify({ format: 'parahuman-body-library/1', bodies }, null, 2));
 }

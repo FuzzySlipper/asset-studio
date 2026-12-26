@@ -296,6 +296,10 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
     case 'ping':
       return { worker: 'asset-studio-node-worker', version: '0.1.0', packsLoaded: Boolean(packsDir) };
 
+    case 'parahuman.bodies': {
+      const { bakeBodies } = await import(new URL('./bodies.js', import.meta.url).href);
+      return bakeBodies(params);
+    }
     case 'parahuman.presets':
       return {
         presets: PRESETS.map((p) => ({

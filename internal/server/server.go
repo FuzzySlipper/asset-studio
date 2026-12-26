@@ -892,6 +892,8 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		s.handleExportLedger(rt, w, r)
 	case sub == "annotations" && r.Method == http.MethodGet:
 		s.handleListAnnotations(rt, w, r)
+	case sub == "parahuman-bodies" || strings.HasPrefix(sub, "parahuman-bodies/"):
+		s.handleBodies(rt, strings.TrimPrefix(sub, "parahuman-bodies"), w, r)
 	case sub == "parahuman-nedo" && r.Method == http.MethodPost:
 		s.handleNedoSettle(w, r)
 	case sub == "parahuman-gnm-fit" && r.Method == http.MethodPost:

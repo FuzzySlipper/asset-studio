@@ -19,7 +19,8 @@ import {
   figure,
   type Recipe,
 } from './model';
-import { arms, trunk, legs, fat, keys, dimensions, type Channel, bodyKey, describeFrame } from './recipes';
+import { arms, trunk, legs, fat, keys, dimensions, type Channel, bodyKey, describeFrame, limits } from './recipes';
+import { projectLibrary, type ConfiguredBody } from './project';
 import { gallery } from './gallery';
 import { joint, vector } from './geometry';
 
@@ -29,14 +30,13 @@ const canvas = document.querySelector('canvas')!;
 const message = get('message');
 const save = get('save') as HTMLButtonElement;
 
-function load(id: string) {
-  return decode(
-    embeddedSource(id, (key) => get(key).textContent!),
-    id,
-  );
-}
-function start() {
-  const names: string[] = JSON.parse(get('baked').textContent!);
+async function start() {
+  const embedded: string[] = JSON.parse(get('baked').textContent!);
+  const project = embedded.length ? undefined : await projectLibrary();
+  if (!embedded.length && !project) return;
+  const names = project?.frames ?? embedded;
+  const load = async (id: string) =>
+    decode(project ? await project.source(id) : embeddedSource(id, (key) => get(key).textContent!), id);
   const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(2, devicePixelRatio));
   renderer.setScissorTest(true);
@@ -65,18 +65,20 @@ function start() {
       for (const [value, label] of Object.entries(values)) choice(id, value, label);
     }
   else for (const id of names) choice('frame', id, id);
-  let name = names[0],
+  let name = project?.current?.frame ?? names[0],
     focus = 'Full',
     pose = 'Rest',
-    example = 'Power',
+    example = project ? (project.current?.name ?? 'Original') : 'Power',
     angle = '¾';
-  let recipe = { ...examples.Power };
-  let frame = load(name);
+  let recipe = { ...(project?.current?.recipe ?? examples[example]) };
+  let frame = await load(name);
   const pair = [figure(frame, frame.pack.basePositions), figure(frame, evaluate(frame, recipe))];
 
   const label = meta ? 'MetaHuman' : 'GNM';
-  get('basis').textContent = meta ? 'METAHUMAN LOD 0' : 'GNM BODY V4';
-  get('open').textContent = 'Library · ' + names.length * Object.keys(examples).length;
+  if (!project) {
+    get('basis').textContent = meta ? 'METAHUMAN LOD 0' : 'GNM BODY V4';
+    get('open').textContent = 'Library · ' + names.length * Object.keys(examples).length;
+  }
   let pinned = false;
   const pin = get('pin') as HTMLButtonElement;
   get('base-name').textContent = label + ' base';
@@ -206,7 +208,8 @@ function start() {
   }
   for (const [group, list] of Object.entries({ arms, legs, trunk, fat })) {
     for (const [key, label] of Object.entries(list)) {
-      control(group, key as Channel, label, key === 'cover' ? -0.2 : -0.35, group === 'arms' ? 1.35 : 1.2);
+      const [min, max] = limits[key as Channel];
+      control(group, key as Channel, label, min, max);
     }
   }
   control('abdomen', 'litres', 'Volume', 0, 4);
@@ -259,8 +262,9 @@ function start() {
     sliders.get('support')!.disabled = !recipe.gravity;
     if (meta) keys(dimensions).forEach((key, i) => select(key, name.split('_')[i]));
     else select('frame', name);
-    get('build-name').textContent = example || 'Custom';
-    select('examples', example);
+    const approved = project?.status(name, recipe);
+    get('build-name').textContent = approved?.name || example || 'Custom';
+    select('examples', approved?.custom ? '' : example);
     select('pattern', recipe.pattern);
     select('focus', focus);
     select('pose', pose);
@@ -315,11 +319,12 @@ function start() {
     recipe = { ...examples[key] };
   });
   let loading = false;
-  async function switchFrame(key: string, build?: string) {
+  async function switchFrame(key: string, build?: string, body?: ConfiguredBody) {
     if (loading) return;
     loading = true;
     pin.disabled = true;
     save.disabled = true;
+    project?.busy(true);
     get('open').toggleAttribute('disabled', true);
     get('meta-frame').inert = true;
     try {
@@ -328,7 +333,7 @@ function start() {
         message.textContent = 'Loading ' + describeFrame(key) + '…';
         // Let the loading label paint before decoding the selected body.
         await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
-        const next = load(key);
+        const next = await load(key);
         name = key;
         frame = next;
         if (!pinned) replaceFigure(0, frame.pack.basePositions);
@@ -337,7 +342,7 @@ function start() {
       }
       if (build) {
         example = build;
-        recipe = { ...examples[example] };
+        recipe = { ...(body?.recipe ?? examples[example]) };
         focus = 'Full';
         angle = '¾';
         pose = 'Rest';
@@ -353,7 +358,10 @@ function start() {
     } finally {
       loading = false;
       pin.disabled = false;
-      save.disabled = false;
+      if (project) {
+        project.busy(false);
+        project.status(name, recipe);
+      } else save.disabled = false;
       get('open').removeAttribute('disabled');
       get('meta-frame').inert = false;
     }
@@ -366,8 +374,16 @@ function start() {
       void switchFrame(parts.join('_'));
     }),
   );
-  const showLibrary = gallery(names, switchFrame);
-  get('open').onclick = () => showLibrary(name, example);
+  const showLibrary = gallery(names, switchFrame, project?.card);
+  get(project ? 'compare' : 'open').onclick = () => showLibrary(name, examples[example] ? example : 'Original');
+  // A previous pinned comparison may have just been removed from the game.
+  project?.connect(
+    (body) => void switchFrame(body.frame, body.name, body),
+    () => ({ frame: name, recipe }),
+    () => {
+      if (pinned) pin.click();
+    },
+  );
   function tab(id: string) {
     select('group', id);
     document.querySelectorAll<HTMLElement>('.panel').forEach((p) => (p.hidden = p.id !== id));
@@ -437,7 +453,7 @@ function start() {
     render();
   };
   save.onclick = async () => {
-    const filename = bodyKey(name, example || 'custom') + '.glb';
+    const filename = (project?.current?.key ?? bodyKey(name, example || 'custom')) + '.glb';
     save.disabled = true;
     try {
       const glb = await exportSkin(frame, recipe);
@@ -447,18 +463,19 @@ function start() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     } finally {
-      save.disabled = false;
+      if (project) project.status(name, recipe);
+      else save.disabled = false;
     }
   };
   install();
   update();
-  save.disabled = false;
+  if (!project) save.disabled = false;
   message.hidden = true;
   new ResizeObserver(render).observe(canvas);
 }
-requestAnimationFrame(() => {
+requestAnimationFrame(async () => {
   try {
-    start();
+    await start();
   } catch (error) {
     message.textContent = String(error);
     console.error(error);

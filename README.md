@@ -30,6 +30,10 @@ go test ./...
 go build -o bin/studio ./cmd/studio
 ```
 
+### Project body libraries
+
+Open **Universal Editors → Body Library** to approve bodies for a game, tune a custom variation and save it in the project. Studio includes 162 shared configurations. Use `studio parahuman bodies list --project DIR` to see the approved set and `studio parahuman bodies export --project DIR --out build/bodies` to bake it. The [body library guide](docs/parahuman/body-library.md) covers initial data preparation, an exact 30-body selection and runtime loading.
+
 ### Export Zero-Server Web Component Bundles
 
 Sync self-contained bundles (zero Node/bundler or server needed) into any external project:

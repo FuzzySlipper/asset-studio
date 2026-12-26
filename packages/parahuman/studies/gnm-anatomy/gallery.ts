@@ -2,7 +2,7 @@ import { bodyKey, describeFrame, examples } from './recipes';
 
 // The gallery shows bakes at a common scale. Only opening an entry
 // decompresses its authoring data.
-export function gallery(ids: string[], open: (id: string, example: string) => void) {
+export function gallery(ids: string[], open: (id: string, example: string) => void, card?: (key: string) => string) {
   const dialog = document.getElementById('library') as HTMLDialogElement;
   const by = document.getElementById('browse') as HTMLSelectElement;
   const selected = document.getElementById('filter') as HTMLSelectElement;
@@ -22,7 +22,10 @@ export function gallery(ids: string[], open: (id: string, example: string) => vo
       const example = compareFrames ? selected.value : key;
       const tile = document.createElement('button');
       const image = document.createElement('img');
-      image.src = 'data:image/png;base64,' + document.getElementById('card-' + bodyKey(id, example))!.textContent;
+      const asset = bodyKey(id, example);
+      image.src = card
+        ? card(asset)
+        : 'data:image/png;base64,' + document.getElementById('card-' + asset)!.textContent;
       image.alt = '';
       image.width = 256;
       image.height = 384;

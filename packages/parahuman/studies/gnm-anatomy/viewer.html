@@ -10,13 +10,21 @@
   </head>
   <body>
     <header>
-      <div>
+      <div id="title">
         <span class="mark" aria-hidden="true">◒</span> <b>Asset Studio</b><span class="slash">/</span> Anatomy study
       </div>
       <div class="badge"><span id="basis"></span> &nbsp; × &nbsp; NeDO</div>
       <button id="open" type="button">Body library</button>
+      <button id="manage" hidden>Manage approvals</button>
+      <button id="configure" class="save" hidden>Save body</button>
       <button class="save" id="save" disabled>Export skin GLB</button>
     </header>
+    <section id="empty" hidden>
+      <h1>No bodies approved</h1>
+      <p>Choose from the shared library or configure a new body for this project.</p>
+      <button id="choose" class="save">Manage approvals</button>
+      <button id="design">Create a body</button>
+    </section>
     <main>
       <article>
         <div class="tools">
@@ -54,18 +62,29 @@
         <div id="measure"></div>
       </article>
       <aside>
-        <div class="row">
-          <h2>Frame</h2>
-          <button id="clear">Clear edits</button>
+        <section id="current" hidden>
+          <h2>Project body</h2>
+          <select id="picker" aria-label="Approved bodies"></select>
+          <div id="identity" role="status"></div>
+          <button id="templates" aria-expanded="false">Explore all presets</button>
+        </section>
+        <div id="author">
+          <div class="row">
+            <h2>Frame</h2>
+            <button id="clear">Clear edits</button>
+          </div>
+          <div id="meta-frame">
+            <nav id="sex" aria-label="Frame sex"></nav>
+            <nav id="size" aria-label="Stature"></nav>
+            <nav id="build" aria-label="Base build"></nav>
+          </div>
+          <nav id="frame" aria-label="GNM frame" hidden></nav>
+          <div class="row">
+            <h2>Physique</h2>
+            <button id="compare" hidden>Compare all</button>
+          </div>
+          <div id="examples" class="chips" role="group" aria-label="Examples"></div>
         </div>
-        <div id="meta-frame">
-          <nav id="sex" aria-label="Frame sex"></nav>
-          <nav id="size" aria-label="Stature"></nav>
-          <nav id="build" aria-label="Base build"></nav>
-        </div>
-        <nav id="frame" aria-label="GNM frame" hidden></nav>
-        <h2>Physique</h2>
-        <div id="examples" class="chips" role="group" aria-label="Examples"></div>
         <nav id="group" aria-label="Edit region">
           <button value="trunk">Torso</button><button value="arms">Arms</button><button value="legs">Legs</button
           ><button value="fat">Fat</button><button value="belly">Belly</button>
@@ -111,6 +130,48 @@
         </details>
       </aside>
     </main>
+    <dialog id="collection" class="project-dialog" aria-labelledby="collection-title">
+      <div class="collection-head">
+        <div class="row">
+          <div>
+            <h2 id="collection-title"></h2>
+            <div id="selection-info"></div>
+          </div>
+          <button id="cancel-selection">Close</button>
+        </div>
+        <div class="filters">
+          <input type="search" id="search" aria-label="Filter bodies" placeholder="Search names or keys" />
+          <select id="filter-frame" aria-label="Frame"></select>
+          <select id="filter-build" aria-label="Physique"></select>
+          <button id="add-shown">Select shown</button>
+          <button id="clear-shown">Clear shown</button>
+          <button id="commit-selection" class="save"></button>
+        </div>
+        <div class="issue" role="status"></div>
+      </div>
+      <div id="project-cards"></div>
+    </dialog>
+    <dialog id="naming" class="project-dialog" aria-labelledby="naming-title">
+      <form id="save-form">
+        <h2 id="naming-title">Save project body</h2>
+        <p id="save-frame"></p>
+        <label>Body name<input id="body-name" required placeholder="Dock hand" /></label>
+        <label
+          >Game key<input
+            id="body-key"
+            pattern="[a-z0-9][a-z0-9_\-]*"
+            title="Lowercase letters, digits, dashes and underscores"
+            required
+            placeholder="dock-hand"
+        /></label>
+        <p id="save-hint"></p>
+        <div class="issue" role="status"></div>
+        <div class="row">
+          <button id="cancel-save" type="button">Cancel</button
+          ><button class="save" id="commit-save">Save and approve</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="library" aria-labelledby="lib-title">
       <div class="gallery-head">
         <b id="lib-title">Body library</b>

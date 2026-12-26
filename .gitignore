@@ -60,3 +60,7 @@ workers/py/nedo_drape/vendor/
 Thumbs.db
 *.swp
 *.log
+
+# Local MetaHuman authoring data and the generated browser editor
+packages/parahuman-data/.bodies/
+internal/server/webdist/bodies.html

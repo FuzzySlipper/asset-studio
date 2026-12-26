@@ -6,8 +6,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
 
 await build({
-  entryPoints: [path.join(appRoot, 'src', 'main.ts')],
-  outfile: path.join(appRoot, 'dist', 'main.js'),
+  entryPoints: {
+    main: path.join(appRoot, 'src', 'main.ts'),
+    bodies: path.join(appRoot, '../../packages/parahuman/studies/gnm-anatomy/library.ts'),
+  },
+  outdir: path.join(appRoot, 'dist'),
   bundle: true,
   platform: 'node',
   format: 'esm',

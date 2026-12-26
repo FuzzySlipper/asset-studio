@@ -1,5 +1,6 @@
 // Run from any directory. Keep generated identities and the offline study outside source control.
 import { build } from 'esbuild';
+import { page } from './page.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, renameSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -15,7 +16,6 @@ const out = resolve(
 const inputs = join(out, 'inputs');
 mkdirSync(inputs, { recursive: true });
 
-const read = (file) => readFileSync(join(here, file), 'utf8');
 function gnmFrames() {
   // GNM Body v4.0 identity order. Paired parent-to-child scale deltas are independent
   // of body_000.., the fixed-skeleton residuals. All three go through the stock binder.
@@ -60,12 +60,7 @@ function gnmFrames() {
 }
 
 function metaHumanFrames() {
-  const frames = [];
-  for (const sex of ['m', 'f'])
-    for (const height of ['med', 'srt', 'tal'])
-      for (const build of ['nrw', 'unw', 'ovw']) {
-        frames.push([sex, height, build].join('_'));
-      }
+  const { frames } = JSON.parse(readFileSync(join(root, 'packages/parahuman-data/sources/bodies.json'), 'utf8'));
   for (const id of frames) {
     const folder = join(inputs, id);
     if (
@@ -130,12 +125,10 @@ const frames = JSON.parse(readFileSync(join(out, 'frames.json'), 'utf8'));
 const outfile = join(inputs, 'library.mjs');
 await build({ entryPoints: [join(here, 'library.ts')], outfile, bundle: true, platform: 'node', format: 'esm' });
 const { library, embeddedData } = await import(pathToFileURL(outfile));
-if (!viewerOnly) await library(out, frames);
-const viewer = await build({ entryPoints: [join(here, 'viewer.ts')], write: false, bundle: true, minify: true });
-const html = read('viewer.html')
-  .replace('/* css */', () => read('style.css'))
-  .replace('/* script */', () => viewer.outputFiles[0].text)
-  .replace('DATA_HERE', () => JSON.stringify(frames))
-  .replace('<!-- assets -->', () => embeddedData(out, frames));
-writeFileSync(join(out, 'index.html'), html);
-console.log(join(out, 'index.html'));
+const prepare = process.argv.includes('--prepare');
+if (!viewerOnly) await library(out, frames, prepare);
+if (!prepare) {
+  const html = await page(frames, embeddedData(out, frames));
+  writeFileSync(join(out, 'index.html'), html);
+  console.log(join(out, 'index.html'));
+}
