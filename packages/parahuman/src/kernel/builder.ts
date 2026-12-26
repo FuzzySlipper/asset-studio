@@ -1,4 +1,4 @@
-import { addTailoredPieces, isCutCollar } from '../cloth/tailor';
+import { addTailoredPieces, isCutCollar, sleeves } from '../cloth/tailor';
 import {
   AnimationClip,
   BufferAttribute,
@@ -1342,6 +1342,7 @@ function buildDrapedGarmentMesh(
   geom.computeBoundingSphere();
   geom.computeBoundingBox();
 
+  if (garment.sleeveSide?.length === nv) sleeves.set(geom, Float32Array.from(garment.sleeveSide, Math.abs));
   const sk = new SkinnedMesh(geom, material);
   sk.name = garment.name;
   if (garment.closure) sk.geometry.userData.closure = garment.closure;

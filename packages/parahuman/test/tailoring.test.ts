@@ -79,7 +79,7 @@ describe('tailored pieces', () => {
       const piece = h.meshes[id], garment = h.meshes[id.split('.').slice(0, 2).join('.')], g = piece.geometry.attributes;
       // A collar stands up from the neck, everything else lies on the cloth.
       expect(reach(piece, garment)).toBeLessThan(0.06);
-      const bones = new Set(garment.geometry.attributes.skinIndex.array);
+      const bones = new Set([...garment.geometry.attributes.skinIndex.array, ...garment.geometry.attributes.JOINTS_1.array]);
       let lost = 0, uneven = 0;
       for (let v = 0; v < g.position.count; v++) {
         if (!Number.isFinite(g.position.getX(v) + g.position.getY(v) + g.position.getZ(v))) lost++;

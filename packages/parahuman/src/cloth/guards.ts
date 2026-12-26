@@ -12,7 +12,6 @@ export type GuardPlace = 'bracers' | 'shoulders' | 'knees' | 'shins';
 export type GuardCut = 'smooth' | 'plated';
 export const GUARD_PLACES: readonly GuardPlace[] = ['bracers', 'shoulders', 'knees', 'shins'];
 
-const onLeg = (place: GuardPlace): boolean => place === 'knees' || place === 'shins';
 
 /** Guards bend with the body and are made after the cloth has settled. */
 export const isGuard = (name: string): boolean => name.startsWith('armor.guards.');
@@ -60,8 +59,6 @@ export interface GuardPatch {
   /** Bones that move the patch, and their shares: one row per point. */
   bones: number[];
   shares: Float32Array;
-  /** The same for the cloth held under the guard. On a leg it goes with the skin near the rim, where it can be seen. */
-  clothShares: Float32Array;
   outline: Outline;
 }
 
@@ -272,13 +269,11 @@ export function growPatch(body: GuardBody, place: GuardPlace, side: 'l' | 'r', s
   }
   if (!covered) return null;
   const stiff = clamp(stiffness) * outline.stiff;
-  const clothShares = shares.slice(), leg = onLeg(place);
   for (let i = 0; i < shares.length; i++) {
     const pull = stiff * (mean[i % bones.length] / covered - shares[i]);
     shares[i] += pull;
-    clothShares[i] += (leg ? ease(0, 0.025, field[Math.floor(i / bones.length)]) : 1) * pull;
   }
-  return { place, side, points, tris, normals, field, bones, shares, clothShares, outline };
+  return { place, side, points, tris, normals, field, bones, shares, outline };
 }
 
 /** One point of a guard while its outline and joints are being cut: position, normal, field, plate, ground, then bone shares. */
@@ -511,22 +506,25 @@ function nearestOn({ points }: GuardPatch, reach: number): { near: (q: V3) => bo
 }
 
 /** Hold the cloth under a guard down, `lid` above the patch, and let it go beyond the edge. `onLimb` tells how much of a cloth point belongs to the limb.
- * `follow` is told which point of the patch a held point has to move with, and how closely. */
-export function holdCloth(cloth: Points, patch: GuardPatch, lid: number, onLimb: (v: number) => number, follow: (v: number, i: number, share: number) => void): void {
+ * `follow` is told how closely a held point has to move with the skin under it, and how much of that is with point `i` of the stiff patch. */
+export function holdCloth(cloth: Points, patch: GuardPatch, lid: number, onLimb: (v: number, i: number) => number, follow: (v: number, i: number, share: number, stiff: number) => void): void {
   const { points, normals, field } = patch, find = nearestOn(patch, 0.13);
   for (let v = 0; v < cloth.length / 3; v++) {
     const q = at(cloth, v);
     if (!find.near(q)) continue;
-    const i = find.at(q), by = i < 0 ? 0 : ease(-REACH, 0, field[i]) * ease(0.1, 0.4, onLimb(v));
-    if (by <= 0) continue;
-    const n = at(normals, i), up = dot(sub(q, at(points, i)), n);
-    // Legs bend sharply beside their guards. Cloth there has to go with the skin, or it would show.
-    const close = onLeg(patch.place) ? ease(-REACH, -0.35 * REACH, field[i]) * ease(0.1, 0.4, onLimb(v)) : by;
+    const i = find.at(q);
+    if (i < 0) continue;
+    // Cloth past the border of the patch is not on it: it may hang from the chest beside a shoulder.
+    const n = at(normals, i), d = sub(q, at(points, i)), up = dot(d, n), on = ease(0.1, 0.4, onLimb(v, i)) * ease(0.03, 0.012, Math.sqrt(Math.max(0, dot(d, d) - up * up)) - 0.35 * Math.abs(up));
+    const by = ease(-REACH, 0, field[i]) * on;
+    if (on <= 0) continue;
+    // Limbs bend sharply beside their guards. Cloth there has to go with the skin, or it would show.
+    const close = ease(-REACH, -0.35 * REACH, field[i]) * on;
     // Folds stay in their order, pressed almost flat. Past the edge the cloth eases off the skin, which moves under it.
     const least = 0.7 * lid + 0.004 * ease(0, -0.012, field[i]);
     const move = up > Math.max(lid, least) ? by * 0.96 * (Math.max(lid, least) - up) : close * Math.max(0, least - up);
     for (const c of X) cloth[v * 3 + c] += move * n[c];
-    follow(v, i, close);
+    if (close > 0) follow(v, i, close, ease(0.008, 0.035, field[i]));
   }
 }
 

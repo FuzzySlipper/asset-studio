@@ -2,11 +2,12 @@ import { BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3, type SkinnedMe
 import { subdivide, subdividePoints } from './cloth/geometry';
 import type { ClothPart, ClothScene, ClothSettleOptions, ClothSettleReport, ClothSettleResult } from './cloth/types';
 import type { HumanModel } from './human';
+import { applyPose } from './pose';
 import { wearsWaistcoat, type HumanParams, type ParamId } from './params';
 import { extractClothConstraints } from './kernel/cloth-constraints';
 import { isGuard } from './cloth/guards';
 import { isTailoredPiece } from './cloth/pieces';
-import { holdsNeck, looseSheet, mixSkin, recutPieces } from './cloth/tailor';
+import { bindToSkin, holdsNeck, looseSheet, mixSkin, recutPieces, sleeves } from './cloth/tailor';
 import { classifyMeshGarment } from './vdtm-export';
 
 /** Drapes saved before the browser solver carry only the first group of fields. */
@@ -20,6 +21,8 @@ export interface NedoDrape {
   positions: Record<string, string>;
   /** How many times each garment's triangles were split in four. Missing means none. */
   subdivisions?: Record<string, number>;
+  /** Bone matrices of the pose the clothes settled in. Missing means the portrait pose. */
+  pose?: string;
 }
 
 export type NedoRunner = (scene: ClothScene, options: ClothSettleOptions, onProgress?: (fraction: number) => void) => Promise<ClothSettleResult>;
@@ -57,7 +60,7 @@ const SKIN = [['skinIndex', 'skinWeight'], ['JOINTS_1', 'WEIGHTS_1']];
 /** Split every triangle in four, carrying UVs, colours and skin weights to the new vertices.
  * Original vertices keep their indices, in the order the cloth settle returns them. */
 export function refineGarment(source: BufferGeometry, times: number): BufferGeometry {
-  let geo = source.clone();
+  let geo = source.clone(), sides = sleeves.get(source);
   for (let pass = 0; pass < times; pass++) {
     const count = geo.attributes.position.count;
     const { tris, parents } = subdivide(count, Uint32Array.from(geo.index!.array));
@@ -71,10 +74,31 @@ export function refineGarment(source: BufferGeometry, times: number): BufferGeom
     }
     mixSkin(geo, parents, null, 2, next, count);
     next.setIndex(new BufferAttribute(tris, 1));
+    sides = sides && subdividePoints(sides, parents, 1);
     geo = next;
   }
   geo.userData = { ...source.userData };
+  if (sides) sleeves.set(geo, sides);
   return geo;
+}
+
+/** Bone matrices of the portrait pose. The figure is left as it stands. */
+function portraitBones({ root, skeleton }: HumanModel): Float32Array {
+  const hands = Object.values(skeleton.handControls), curls = hands.map((h) => h.value);
+  const stood = skeleton.skeleton.bones.map((b) => ({ b, at: b.position.clone(), turn: b.quaternion.clone(), size: b.scale.clone() }));
+  applyPose(root, skeleton, 'portrait');
+  root.updateMatrixWorld(true);
+  skeleton.skeleton.update();
+  const mats = Float32Array.from(skeleton.skeleton.boneMatrices!);
+  hands.forEach((h, i) => { if (curls[i] !== null) h.set(curls[i]!); });
+  for (const { b, at, turn, size } of stood) {
+    b.position.copy(at);
+    b.quaternion.copy(turn);
+    b.scale.copy(size);
+  }
+  root.updateMatrixWorld(true);
+  skeleton.skeleton.update();
+  return mats;
 }
 
 /** Apply all layers together. A stale shirt on a different cut could explode even
@@ -87,8 +111,10 @@ export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
     return { mesh, base, points: decodePoints(data), geo: base && refineGarment(looseSheet(base), drape.subdivisions?.[key] ?? 0) };
   });
   if (!parts.length || parts.some(({ geo, points }) => !geo || points.length !== geo.attributes.position.count * 3)) return false;
-  for (const { mesh, base, points, geo } of parts) {
-    geo!.attributes.position.array.set(points);
+  for (const { points, geo } of parts) geo!.attributes.position.array.set(points);
+  // The cloth has slid over the body as it settled. From here on it moves with the skin it came to lie on.
+  bindToSkin(parts.map(({ mesh, geo }) => [mesh!.name, geo!]), human.meshes['body.skin'] as SkinnedMesh, drape.pose ? decodePoints(drape.pose) : portraitBones(human));
+  for (const { mesh, base, geo } of parts) {
     geo!.computeVertexNormals();
     geo!.computeBoundingSphere();
     geo!.computeBoundingBox();
@@ -182,6 +208,8 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, option
   const point = new Vector3();
   human.root.updateMatrixWorld(true);
   const local = human.root.matrixWorld.clone().invert();
+  human.skeleton.skeleton.update();
+  const bones = encodeWords(Float32Array.from(human.skeleton.skeleton.boneMatrices!));
   // Hardware clearance is measured from the pelvis axis.
   const pelvis = human.skeleton.skeleton.getBoneByName('pelvis');
   if (pelvis) {
@@ -238,5 +266,5 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, option
     positions[name] = encodeWords(bind);
     if (settled.subdivisions) subdivisions[name] = settled.subdivisions;
   }
-  return { source, report, positions, subdivisions };
+  return { source, report, positions, subdivisions, pose: bones };
 }

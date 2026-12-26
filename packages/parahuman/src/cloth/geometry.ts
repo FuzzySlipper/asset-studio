@@ -396,8 +396,9 @@ export class SurfaceGrid {
     }
   }
 
-  /** Distance and outward direction from the closest surface point within one cell. `height` is the part of the distance along that direction. */
-  query(x: number, y: number, z: number): { distance: number; height: number; normal: [number, number, number] } | null {
+  /** Distance and outward direction from the closest surface point within one cell. `height` is the part of the distance along that direction.
+   * `corners` and `shares` say where on the surface that is. With `facing`, only surface that faces that way counts. */
+  query(x: number, y: number, z: number, facing?: readonly [number, number, number]): { distance: number; height: number; normal: [number, number, number]; corners: [number, number, number]; shares: [number, number, number] } | null {
     const { points: p, tris, normals: n, cell } = this;
     const cx = Math.floor(x / cell) + 2048, cy = Math.floor(y / cell) + 2048, cz = Math.floor(z / cell) + 2048;
     let best = cell * cell, hit = -1, bu = 0, bv = 0;
@@ -406,6 +407,15 @@ export class SurfaceGrid {
       for (const t of this.cells.get(((cx + i) * 4096 + cy + j) * 4096 + cz + k) ?? []) {
         if (seen.has(t)) continue;
         seen.add(t);
+        if (facing) {
+          let along = 0, size = 0;
+          for (let c = 0; c < 3; c++) {
+            const s = n[tris[t] * 3 + c] + n[tris[t + 1] * 3 + c] + n[tris[t + 2] * 3 + c];
+            along += s * facing[c];
+            size += s * s;
+          }
+          if (along < 0.25 * Math.sqrt(size)) continue;
+        }
         const [u, v] = closestOnTriangle(p, tris[t] * 3, tris[t + 1] * 3, tris[t + 2] * 3, x, y, z);
         const w = 1 - u - v, a = tris[t] * 3, b = tris[t + 1] * 3, c = tris[t + 2] * 3;
         const dx = x - (w * p[a] + u * p[b] + v * p[c]);
@@ -425,7 +435,7 @@ export class SurfaceGrid {
     const nx = w * n[a] + bu * n[b] + bv * n[c], ny = w * n[a + 1] + bu * n[b + 1] + bv * n[c + 1], nz = w * n[a + 2] + bu * n[b + 2] + bv * n[c + 2];
     const l = Math.hypot(nx, ny, nz) || 1;
     const side = (x - (w * p[a] + bu * p[b] + bv * p[c])) * nx + (y - (w * p[a + 1] + bu * p[b + 1] + bv * p[c + 1])) * ny + (z - (w * p[a + 2] + bu * p[b + 2] + bv * p[c + 2])) * nz;
-    return { distance: Math.sign(side) * Math.sqrt(best), height: side / l, normal: [nx / l, ny / l, nz / l] };
+    return { distance: Math.sign(side) * Math.sqrt(best), height: side / l, normal: [nx / l, ny / l, nz / l], corners: [tris[hit], tris[hit + 1], tris[hit + 2]], shares: [w, bu, bv] };
   }
 }
 
