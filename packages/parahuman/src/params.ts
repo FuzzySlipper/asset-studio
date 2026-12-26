@@ -67,6 +67,8 @@ export type BreastStyle = 'single' | 'double';
 /** A waistcoat worn under the outerwear, by how it buttons. */
 export type WaistcoatStyle = 'none' | BreastStyle;
 export type ArmorStyle = 'none' | 'scout' | 'plate';
+export type GuardStyle = 'none' | 'smooth' | 'plated';
+export type GuardFinish = 'composite' | 'leather' | 'metal';
 export type BeltStyle = 'none' | 'cinched' | 'sash';
 export type BottomStyle =
   | 'jeans'
@@ -270,6 +272,15 @@ export interface HumanParams {
   'outfit.waistcoatButtons': ButtonStyle;
   'outfit.armor': ArmorStyle;
   'outfit.armorColor': string;
+  'outfit.bracers': GuardStyle;
+  'outfit.shoulderGuards': GuardStyle;
+  'outfit.kneeGuards': GuardStyle;
+  'outfit.shinGuards': GuardStyle;
+  /** Millimetres. */
+  'outfit.guardThickness': number;
+  'outfit.guardStiffness': number;
+  'outfit.guardFinish': GuardFinish;
+  'outfit.guardColor': string;
   'outfit.bottom': BottomStyle;
   'outfit.bottomColor': string;
   'outfit.shoes': ShoeStyle;
@@ -350,6 +361,15 @@ export interface EnumParam extends ParamBase {
 }
 
 export type ParamDef = RangeParam | ColorParam | EnumParam;
+
+const guard = (id: 'outfit.bracers' | 'outfit.shoulderGuards' | 'outfit.kneeGuards' | 'outfit.shinGuards', label: string, description: string, affects: string): ParamDef => ({
+  kind: 'enum', id, label, group: 'outfit', section: 'Guards', default: 'none', description, affects,
+  options: [
+    { value: 'none', label: 'None' },
+    { value: 'smooth', label: 'Smooth' },
+    { value: 'plated', label: 'Plated' },
+  ],
+});
 
 const n = (
   id: ParamId,
@@ -1129,6 +1149,34 @@ export const PARAMS: readonly ParamDef[] = [
     affects: 'Cuirass, pauldrons, bracers, and greaves.',
     swatches: ['#9aa3af', '#4a4f57', '#8d6c45', '#b99752', '#c8d1dc', '#5f463d'],
   },
+  guard('outfit.bracers', 'Bracers', 'Guards round the forearms, over the sleeves.', 'Forearms, and the sleeves under the guards.'),
+  guard('outfit.shoulderGuards', 'Shoulder guards', 'Guards over the shoulders and the tops of the arms.', 'Shoulders, and the cloth under the guards.'),
+  guard('outfit.kneeGuards', 'Knee guards', 'Pads over the front of the knees, which bend with the leg.', 'Knees, and the trousers under the guards.'),
+  guard('outfit.shinGuards', 'Shin guards', 'Guards over the front and sides of the shins, outside the boots.', 'Shins, and the trousers under the guards.'),
+  n('outfit.guardThickness', 'Guard thickness (mm)', 'outfit', 'Guards', 14, 4, 35, 0.5,
+    'How thick the guards are. They follow the body at any thickness, and hold the clothes down under them.',
+    'All guards.'),
+  n('outfit.guardStiffness', 'Guard stiffness', 'outfit', 'Guards', 0.7, 0, 1, 0.01,
+    'Soft guards bend with the skin. Stiff ones move as one piece, as far as the joint they cover allows.',
+    'How the guards move in a pose.', { display: 'percent' }),
+  {
+    kind: 'enum', id: 'outfit.guardFinish', label: 'Guard finish', group: 'outfit', section: 'Guards',
+    default: 'composite',
+    description: 'What the guards are made of.',
+    affects: 'Shine of the guards, and how they are painted.',
+    options: [
+      { value: 'composite', label: 'Composite' },
+      { value: 'leather', label: 'Leather' },
+      { value: 'metal', label: 'Metal' },
+    ],
+  },
+  {
+    kind: 'color', id: 'outfit.guardColor', label: 'Guard color', group: 'outfit', section: 'Guards',
+    default: '#4a5145',
+    description: 'Color of the guards.',
+    affects: 'All guards.',
+    swatches: ['#4a5145', '#2b2d30', '#6e6a5c', '#5a3d28', '#8a6a45', '#8d949c', '#394a5c'],
+  },
   {
     kind: 'enum', id: 'outfit.bottom', label: 'Bottom', group: 'outfit', section: 'Bottom',
     default: 'jeans',
@@ -1313,6 +1361,7 @@ export const MATERIAL_ONLY_PARAMS: ReadonlySet<ParamId> = new Set<ParamId>([
   'outfit.cloakColor',
   'outfit.waistcoatColor',
   'outfit.armorColor',
+  'outfit.guardColor',
   'outfit.bottomColor',
   'outfit.shoeColor',
   'outfit.accentColor',

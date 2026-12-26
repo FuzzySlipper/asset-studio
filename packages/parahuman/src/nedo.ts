@@ -4,8 +4,9 @@ import type { ClothPart, ClothScene, ClothSettleOptions, ClothSettleReport, Clot
 import type { HumanModel } from './human';
 import { wearsWaistcoat, type HumanParams, type ParamId } from './params';
 import { extractClothConstraints } from './kernel/cloth-constraints';
+import { isGuard } from './cloth/guards';
 import { isTailoredPiece } from './cloth/pieces';
-import { holdsNeck, mixSkin, recutPieces, thinSheet } from './cloth/tailor';
+import { holdsNeck, looseSheet, mixSkin, recutPieces } from './cloth/tailor';
 import { classifyMeshGarment } from './vdtm-export';
 
 /** Drapes saved before the browser solver carry only the first group of fields. */
@@ -37,7 +38,8 @@ export function decodePoints(data: string): Float32Array {
   return new Float32Array(bytes.buffer);
 }
 
-const PIECES = new Set(['outfit.facing', 'outfit.breast', 'outfit.buttons', 'outfit.cuffs', 'outfit.pockets', 'outfit.waistcoatLapels', 'outfit.waistcoatButtons', 'outfit.outerThickness', 'outfit.clothThickness']);
+const PIECES = new Set(['outfit.facing', 'outfit.breast', 'outfit.buttons', 'outfit.cuffs', 'outfit.pockets', 'outfit.waistcoatLapels', 'outfit.waistcoatButtons', 'outfit.outerThickness', 'outfit.clothThickness',
+  'outfit.bracers', 'outfit.shoulderGuards', 'outfit.kneeGuards', 'outfit.shinGuards', 'outfit.guardThickness', 'outfit.guardStiffness', 'outfit.guardFinish']);
 
 export function nedoSource(human: HumanModel): string {
   const shape = Object.entries(human.params).filter(([id, value]) => !id.startsWith('style.') && !id.endsWith('Color')
@@ -82,7 +84,7 @@ export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
   const parts = Object.entries(drape.positions).map(([key, data]) => {
     const mesh = human.meshes[key] as Mesh | undefined;
     const base = mesh && (pattern.get(mesh) ?? mesh.geometry);
-    return { mesh, base, points: decodePoints(data), geo: base && refineGarment(base, drape.subdivisions?.[key] ?? 0) };
+    return { mesh, base, points: decodePoints(data), geo: base && refineGarment(looseSheet(base), drape.subdivisions?.[key] ?? 0) };
   });
   if (!parts.length || parts.some(({ geo, points }) => !geo || points.length !== geo.attributes.position.count * 3)) return false;
   for (const { mesh, base, points, geo } of parts) {
@@ -96,8 +98,7 @@ export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
   }
   // Cutting presses the garment itself. One that did not settle keeps its pattern for a reset.
   for (const [name, mesh] of Object.entries(human.meshes)) if (/^garment\.[a-z]+$/.test(name) && !pattern.has(mesh)) {
-    const geo = mesh.geometry.clone(), thin = thinSheet(mesh.geometry);
-    if (thin) geo.attributes.position.array.set(thin);
+    const geo = looseSheet(mesh.geometry).clone();
     pattern.set(mesh, mesh.geometry);
     mesh.geometry = geo;
   }
@@ -188,7 +189,7 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, option
     local.premultiply(new Matrix4().makeTranslation(-center.x, 0, -center.z));
   }
 
-  function append(mesh: Mesh, garmentName: string, geo = pattern.get(mesh) ?? mesh.geometry) {
+  function append(mesh: Mesh, garmentName: string, geo = looseSheet(pattern.get(mesh) ?? mesh.geometry)) {
     if (!geo.index) return;
     const tri = geo.index.array as Uint16Array | Uint32Array;
     const part: ClothPart = {
@@ -196,10 +197,9 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, option
       triStart: indices.length / 3, triCount: tri.length / 3,
     };
     const pose = freezePose(mesh, local);
-    // Thickness is put on after the settle, so it does not change how the cloth falls.
-    const sheet = thinSheet(geo);
+    // Thickness and guards come after the settle, so they do not change how the cloth falls.
     pose(geo).forEach((posed, i) => {
-      (sheet ? point.fromArray(sheet, i * 3) : point.fromBufferAttribute(geo.attributes.position, i)).applyMatrix4(posed);
+      point.fromBufferAttribute(geo.attributes.position, i).applyMatrix4(posed);
       xyz.push(point.x, point.y, point.z);
     });
     for (const i of tri) indices.push(part.vertStart + i);
@@ -217,7 +217,7 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, option
   append(human.meshes['body.skin'], 'skin_body', full);
   full.dispose();
   human.root.traverseVisible(obj => {
-    if (!(obj as Mesh).isMesh || isTailoredPiece(obj.name)) return;
+    if (!(obj as Mesh).isMesh || isTailoredPiece(obj.name) || isGuard(obj.name)) return;
     const type = obj.name.startsWith('wardrobe.belt.') ? 'belt'
       : obj.name.startsWith('wardrobe.boots.') ? 'boots' : classifyMeshGarment(obj.name);
     if (soft.has(type) || type === 'belt' || type === 'boots' || type === 'armor') append(obj as Mesh, type);

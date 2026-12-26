@@ -612,6 +612,10 @@ export function mountParahumanEditor(
     'outfit.waistcoat',
     'outfit.belt',
     'outfit.armor',
+    'outfit.bracers',
+    'outfit.shoulderGuards',
+    'outfit.kneeGuards',
+    'outfit.shinGuards',
     'outfit.shoes',
   ] as const;
   type StashedOutfit = Pick<HumanParams, (typeof HIDDEN_OUTFIT_KEYS)[number]>;
@@ -637,6 +641,10 @@ export function mountParahumanEditor(
         'outfit.waistcoat': (src['outfit.waistcoat'] ?? 'none') as HumanParams['outfit.waistcoat'],
         'outfit.belt': (src['outfit.belt'] ?? 'none') as HumanParams['outfit.belt'],
         'outfit.armor': (src['outfit.armor'] ?? 'none') as HumanParams['outfit.armor'],
+        'outfit.bracers': (src['outfit.bracers'] ?? 'none') as HumanParams['outfit.bracers'],
+        'outfit.shoulderGuards': (src['outfit.shoulderGuards'] ?? 'none') as HumanParams['outfit.shoulderGuards'],
+        'outfit.kneeGuards': (src['outfit.kneeGuards'] ?? 'none') as HumanParams['outfit.kneeGuards'],
+        'outfit.shinGuards': (src['outfit.shinGuards'] ?? 'none') as HumanParams['outfit.shinGuards'],
         'outfit.shoes': (src['outfit.shoes'] ?? 'barefoot') as HumanParams['outfit.shoes'],
       };
       clothesHidden = true;
@@ -649,6 +657,10 @@ export function mountParahumanEditor(
           'outfit.waistcoat': 'none',
           'outfit.belt': 'none',
           'outfit.armor': 'none',
+          'outfit.bracers': 'none',
+          'outfit.shoulderGuards': 'none',
+          'outfit.kneeGuards': 'none',
+          'outfit.shinGuards': 'none',
           'outfit.shoes': 'barefoot',
         });
         remountWardrobe();

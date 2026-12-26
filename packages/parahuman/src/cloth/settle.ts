@@ -16,6 +16,7 @@ import {
   type Points,
   type Triangles,
 } from './geometry';
+import { clearGuard, heldBy, isGuard } from './guards';
 import { isTailoredPiece } from './pieces';
 import { cutSpare, findOpenings, nudge, sleeveWeights, type Spare } from './loose';
 import { SOLVER, solveCloth, type ClothFold, type ClothMaterialSpec, type ClothSpring, type ClothTack, type SolveContext } from './solver';
@@ -125,11 +126,18 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   const boots = joinPoints(scene, named('boots'));
   const beltPoints = joinPoints(scene, named('belt'));
   const belt = beltPoints && yRange(beltPoints);
-  const plates = joinPoints(scene, named('armor'));
+  const armour = named('armor').filter((p) => !isGuard(p.name));
+  const plates = joinPoints(scene, armour);
+  // Guards bend with the body, and the cloth under them was laid flat when they were put on. It stays there.
+  const guards = named('armor').filter((p) => isGuard(p.name) && !p.name.endsWith('.lining') && p.triCount > 0).map((p) => {
+    const { points, tris } = partMesh(scene, p);
+    return new SurfaceGrid(points, tris, 0.05);
+  });
+  const holds = new Map<ClothPart, Float32Array>();
   // Bracers and greaves sit inside sleeves and boots, where there is no room to push cloth out.
-  const torso = named('armor').filter((p) => !/bracer|greave/i.test(p.name));
+  const torso = armour.filter((p) => !/bracer|greave/i.test(p.name));
   const torsoPlates = joinPoints(scene, torso);
-  const hardware = joinPoints(scene, [...named('belt'), ...named('armor').filter((p) => /pauldron/i.test(p.name))]);
+  const hardware = joinPoints(scene, [...named('belt'), ...armour.filter((p) => /pauldron/i.test(p.name))]);
 
   const garments: Garment[] = [];
   const rest: number[] = [], tris: number[] = [], pins: number[] = [];
@@ -253,6 +261,17 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
     // A plate hides the cloth beneath it. Hold that cloth still, so it cannot come through.
     const held = loose && plates && !overPlates(garment) ? coveredBy(points, solid, plates) : undefined;
     held?.forEach((h, v) => (pin[v] ||= h));
+    for (const guard of guards) {
+      const hold = heldBy(before, faces, guard);
+      if (!hold) continue;
+      const all = holds.get(part);
+      holds.set(part, all ? all.map((h, v) => Math.max(h, hold[v])) : hold);
+      hold.forEach((h, v) => {
+        if (h < 1) return;
+        pin[toSim[v]] = 1;
+        points.set(before.subarray(v * 3, v * 3 + 3), toSim[v] * 3);
+      });
+    }
 
     // Hold a fitted bodice without hard pins, fading to nothing in the skirts.
     const tailored = garment === 'coat' || garment === 'waistcoat';
@@ -447,6 +466,13 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
       });
     }
     clearInnerLayers(points, g.tris, mergeSurfaces([...surfaces, ...inner.flatMap(laidOn)]), clearance, name === 'coat' || loose, 4 ** g.subdivisions);
+  }
+  for (const g of guards.length ? garments : []) {
+    const points = settled.get(g)!, hold = holds.get(g.part);
+    hold?.forEach((h, v) => {
+      for (let c = v * 3; h && c < v * 3 + 3; c++) points[c] += h * (g.before[c] - points[c]);
+    });
+    for (const guard of guards) if (!heldBy(g.before, g.tris, guard)) clearGuard(points, g.tris, guard, 0.006);
   }
   for (const g of garments) closeSeams(settled.get(g)!, g.toSim);
   const [contactsAfter, worstAfter] = contacts();

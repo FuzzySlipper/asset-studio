@@ -31,6 +31,7 @@ export interface Palette {
   top: Color;
   cloak: Color;
   armor: Color;
+  guard: Color;
   bottom: Color;
   shoe: Color;
   accent: Color;
@@ -77,6 +78,7 @@ export function makePalette(params: HumanParams): Palette {
     top: new Color(params['outfit.topColor']),
     cloak: new Color(params['outfit.cloakColor']),
     armor: new Color(params['outfit.armorColor']),
+    guard: new Color(params['outfit.guardColor']),
     bottom: new Color(params['outfit.bottomColor']),
     shoe: new Color(params['outfit.shoeColor']),
     accent: new Color(params['outfit.accentColor']),
@@ -180,6 +182,7 @@ export interface HumanMaterials {
   top: MeshStandardMaterial;
   cloak: MeshStandardMaterial;
   armor: MeshStandardMaterial;
+  guard: MeshStandardMaterial;
   bottom: MeshStandardMaterial;
   shoe: MeshStandardMaterial;
   sole: MeshStandardMaterial;
@@ -256,6 +259,8 @@ export function makeMaterials(
   const armor = standard(palette.armor, 0.34, 0.72);
   armor.vertexColors = false;
   armor.envMapIntensity = 0.9;
+  const guard = standard(palette.guard, 0.6);
+  guard.vertexColors = false;
   const bottom = standard(palette.bottom, 0.9);
   if (textures) bottom.map = textures.cloth;
   bottom.side = DoubleSide;
@@ -273,9 +278,9 @@ export function makeMaterials(
   const facialHair = standard(palette.brows, 0.62);
   if (textures) facialHair.map = textures.hair;
 
-  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
+  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
   return {
-    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
+    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
     dispose: () => {
       all.forEach((material) => material.dispose());
       textures?.skin.dispose();

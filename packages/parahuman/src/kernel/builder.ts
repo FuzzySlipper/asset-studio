@@ -1445,7 +1445,7 @@ export function buildMpfbSurfaces(
   for (const m of [materials.skin, materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent]) {
     m.vertexColors = false;
   }
-  for (const m of [materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent, materials.hair, materials.brow, materials.facialHair]) {
+  for (const m of [materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.guard, materials.bottom, materials.shoe, materials.accent, materials.hair, materials.brow, materials.facialHair]) {
     m.side = DoubleSide;
   }
   if (blockout) {
@@ -1458,12 +1458,13 @@ export function buildMpfbSurfaces(
     materials.cloak.color.set('#7a5b58');
     materials.armor.color.set('#969ea8');
     materials.armor.metalness = 0.25;
+    materials.guard.color.set('#737c74');
     materials.bottom.color.set('#6b7078');
     materials.shoe.color.set('#5a4e46');
     materials.accent.color.set('#967c56');
     for (const m of [
       materials.skin, materials.sclera, materials.iris, materials.pupil,
-      materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent,
+      materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.guard, materials.bottom, materials.shoe, materials.accent,
     ]) {
       m.roughness = 0.86;
     }
@@ -1480,6 +1481,7 @@ export function buildMpfbSurfaces(
     materials.cloak.roughness = 0.92;
     materials.armor.roughness = 0.32;
     materials.armor.metalness = 0.74;
+    Object.assign(materials.guard, { composite: { roughness: 0.6 }, leather: { roughness: 0.5 }, metal: { roughness: 0.34, metalness: 0.74 } }[params['outfit.guardFinish'] ?? 'composite']);
     materials.bottom.roughness = 0.90;
     materials.shoe.roughness = 0.62;
     materials.accent.roughness = 0.56;
@@ -1491,6 +1493,7 @@ export function buildMpfbSurfaces(
   enable8WeightSkinning(materials.top);
   enable8WeightSkinning(materials.cloak);
   enable8WeightSkinning(materials.armor);
+  enable8WeightSkinning(materials.guard);
   enable8WeightSkinning(materials.bottom);
   enable8WeightSkinning(materials.shoe);
   enable8WeightSkinning(materials.accent);

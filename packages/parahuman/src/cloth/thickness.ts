@@ -256,7 +256,7 @@ export function clearCloth(cloth: ThickCloth, beneath: LayersBeneath, closure: r
 }
 
 /** Close the open edges of a sheet and line them. `laid` holds the points of lapels and cuffs, which wrap some edges already. */
-export function lineCloth(cloth: ThickCloth, thickness: number, beneath: LayersBeneath, closure: readonly [number, number][] = [], laid?: PointGrid): Lining | null {
+export function lineCloth(cloth: ThickCloth, thickness: number, beneath: Pick<LayersBeneath, 'room'>, closure: readonly [number, number][] = [], laid?: PointGrid): Lining | null {
   const sheet = sew(cloth, closure), { id, count, points, tris, open, away } = sheet, free = unwrapped(sheet, laid), near = neighbours(count, tris), { positions, uv, index } = cloth;
   if (!open.length) return null;
   const normals = vertexNormals(points, tris), deep = new Float32Array(count).fill(thickness);
