@@ -288,7 +288,7 @@ export class PropTab implements LabTab {
     if (!Number.isFinite(low[0])) return null;
     const [wide, tall, deep] = high.map((edge, axis) => (edge - low[axis]) * cube);
     const [east, south] = prop.footprint ?? [1, 1];
-    const metres = this.rooms_()?.source?.cellMetres ?? 1;
+    const metres = this.current()?.source?.cellMetres ?? 1;
     const over = wide > east * metres + 1e-6 || deep > south * metres + 1e-6;
     return h('p', { class: over ? 'as-vk-warn' : 'as-vk-quiet' }, `It is ${[wide, deep, tall].map((edge) => Number(edge.toFixed(2))).join(' × ')} m${over ? `, which is more than its ${east} × ${south} cells of ${metres} m` : ''}.`);
   }
@@ -305,14 +305,14 @@ export class PropTab implements LabTab {
     ];
   }
 
-  private rooms_(): Where | null {
+  private current(): Where | null {
     const all = this.wheres();
     const prop = this.id === null ? undefined : this.set?.spec.props[this.id];
     return all.find((one) => one.key === this.where) ?? all.find((one) => one.source && prop && fits(prop, one.tags)) ?? all.find((one) => one.source) ?? null;
   }
 
   private stage(): void {
-    const where = this.rooms_();
+    const where = this.current();
     options(this.places, this.wheres().map(({ key, label }) => ({ value: key, label })), where?.key ?? '');
     const { set, id } = this;
     const prop = id === null ? undefined : set?.spec.props[id];

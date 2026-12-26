@@ -366,13 +366,13 @@ func (s *Server) handleExportVoxelProps(rt *ProjectRuntime, ref voxelKitFileRef,
 		writeError(w, http.StatusForbidden, reason)
 		return
 	}
-	voxelKitSaves.Lock()
-	defer voxelKitSaves.Unlock()
 	made, err := voxelexport.MakePropSet(r.Context(), doc, voxelexport.Options{RepoRoot: s.repoRoot, Set: body.Set, Folder: folder})
 	if err != nil {
 		writeVoxelKitError(w, err)
 		return
 	}
+	voxelKitSaves.Lock()
+	defer voxelKitSaves.Unlock()
 	for _, file := range made.Files {
 		if err := rt.PackStore.WriteRaw(ref.Export+"/"+file.Path, file.Data, false); err != nil {
 			writeVoxelKitError(w, err)

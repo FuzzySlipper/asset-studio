@@ -134,6 +134,11 @@ func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (
 		out.Meshes = append(out.Meshes, mesh.Asset)
 		out.Files = append(out.Files, Output{Path: mesh.File, Data: data})
 	}
+	for _, file := range out.Files {
+		if !filepath.IsLocal(filepath.FromSlash(file.Path)) {
+			return nil, fmt.Errorf("%q is outside of the folder", file.Path)
+		}
+	}
 	// The definitions come last, so that they never name a file that is not there.
 	out.Files = append(out.Files, Output{Path: name, Data: []byte(composed.Text)})
 	return out, nil

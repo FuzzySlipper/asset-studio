@@ -73,6 +73,8 @@ func TestProblemsOfThemesTilesetsAndPropSets(t *testing.T) {
 		{`"wall": "stone", "door"`, `"wall": "stoen", "door"`, "$[1].surfaces.wall", "not a surface of moss"},
 		{`"mesh": "drum_model"`, `"mesh": "drum_model", "object": "drum"`, "$[0].props.drum", "object and mesh"},
 		{`"mesh": "drum_model", `, ``, "$[0].props.drum", "has none"},
+		{`"id": "things"`, `"id": "../things"`, "$[0].id", "not an id"},
+		{`"id": "cellar"`, `"id": "Cellar"`, "$[1].id", "not an id"},
 		{`"anchor": "wall"`, `"anchor": "roof"`, "$[0].props.drum.anchor", "alcove"},
 		{`"footprint": [1, 2]`, `"footprint": [0, 2]`, "$[0].props.crate.footprint", "one cell"},
 		{`{"stone": "oak"}`, `{"stone": "elm"}`, "$[0].props.crate.materials.stone", "not a surface of moss"},

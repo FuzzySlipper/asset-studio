@@ -18,6 +18,13 @@ var (
 
 func itoa(i int) string { return strconv.Itoa(i) }
 
+// ownID checks the id of a definition, which is also the name of the file it is exported to.
+func (c checker) ownID(definition map[string]any) {
+	if id, there := c.text(definition, "id", "", true); there && !validID.MatchString(id) {
+		c.problem(".id", "'%s' is not an id: small letters, digits and underscores, a letter first.", id)
+	}
+}
+
 // tags checks a list of tags.
 func (c checker) tags(from map[string]any, path string) {
 	list, _ := c.list(from, "tags", path, false)

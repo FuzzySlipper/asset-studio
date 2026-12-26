@@ -39,10 +39,16 @@ func (d *Document) Validate() Report {
 		d.checkWhole(kit, &report, func(c checker, whole map[string]any) { c.checkKit(d, whole) })
 	}
 	for _, tileset := range d.Tilesets {
-		d.checkWhole(tileset, &report, func(c checker, whole map[string]any) { c.checkTileset(d, whole) })
+		d.checkWhole(tileset, &report, func(c checker, whole map[string]any) {
+			c.ownID(whole)
+			c.checkTileset(d, whole)
+		})
 	}
 	for _, set := range d.PropSets {
-		d.checkWhole(set, &report, func(c checker, whole map[string]any) { c.checkPropSet(d, whole) })
+		d.checkWhole(set, &report, func(c checker, whole map[string]any) {
+			c.ownID(whole)
+			c.checkPropSet(d, whole)
+		})
 	}
 	for _, model := range d.Models {
 		c := d.checker(model, &report)
