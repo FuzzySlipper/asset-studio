@@ -83,6 +83,12 @@ func TestThingsOfTheGame(t *testing.T) {
 	if report := read(t, soundLamp, soundSet).Validate(); len(report.Problems)+len(report.Warnings) != 0 {
 		t.Fatalf("%+v", report)
 	}
+	// One cube deep, it begins at the wall with no "min" said.
+	thin := strings.Replace(strings.Replace(soundLamp, `"size": [3, 2, 3]`, `"size": [3, 1, 3]`, 1), `, "min": [-1, 0, -1]`, ``, 1)
+	thin = strings.Replace(thin, `["sss", ".l."]`, `["sls"]`, 1)
+	if report := read(t, thin, soundSet).Validate(); len(report.Problems)+len(report.Warnings) != 0 {
+		t.Fatalf("%+v", report)
+	}
 	for _, test := range []struct {
 		from, to, path, says string
 		warning              bool
@@ -91,6 +97,9 @@ func TestThingsOfTheGame(t *testing.T) {
 		{`"min": [-1, 0, -1]`, `"min": [-1, -1, -1]`, ".min", "to the north", true},
 		{`"stands": "wall"`, `"stands": "ceiling"`, ".min", "do not end there", true},
 		{`"held": true`, `"held": false`, ".legend", "nothing holds it", true},
+		{`"held": true, "turn": 1, "variant": 2}, `, `"turn": 1, "variant": 2}, "h": {"surface": "stone", "held": true}, `, ".legend", "nothing holds it", true},
+		{`{"hinge": "up", "from": -90, "to": 90, "drag": 0.1}`, `{"hinge": "up", "to": 90, "glue": 0.4}`, ".parts.arm.joint", "one of them", false},
+		{`"aim": [0, 1, 0], `, ``, ".lamps.light.angle", "does nothing", true},
 		{`"held": true`, `"held": 1`, ".legend['s'].held", "true or false", false},
 		{`"turn": 1`, `"turn": 4`, ".legend['s'].turn", "0 to 3", false},
 		{`"variant": 2`, `"variant": 8192`, ".legend['s'].variant", "0 to 8191", false},

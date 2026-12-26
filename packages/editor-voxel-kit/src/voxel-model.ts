@@ -175,6 +175,48 @@ export function defaultMin([east, south]: readonly number[]): East {
   return [-Math.floor(east / 2), -Math.floor(south / 2), 0];
 }
 
+type Loose = Record<string, unknown>;
+const isObject = (value: unknown): value is Loose => typeof value === 'object' && value !== null && !Array.isArray(value);
+const place = (value: unknown): East | undefined => (Array.isArray(value) && value.length === 3 && value.every(Number.isFinite) ? (value as East) : undefined);
+const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined);
+const count = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+
+/** An object with these fields for its own, and without those that come to nothing. */
+function mended<T>(from: Loose, fields: Partial<Record<keyof T, unknown>>): T {
+  return Object.fromEntries(Object.entries({ ...from, ...fields }).filter(([, value]) => value !== undefined)) as T;
+}
+
+function soundJoint(joint: unknown): JointSpec | undefined {
+  if (joint === 'glued' || joint === 'loose') return joint;
+  if (!isObject(joint)) return undefined;
+  if ('hinge' in joint) return mended<HingeSpec>(joint, { hinge: ['east', 'south', 'up'].includes(joint.hinge as string) ? joint.hinge : 'up', from: count(joint.from), to: count(joint.to) ?? 0, drag: count(joint.drag) });
+  return 'glue' in joint ? { glue: count(joint.glue) ?? 1 } : undefined;
+}
+
+/**
+ * The parts of a file, which may say anything of them: what is not as it should be is left out, for the lab to open the model
+ * all the same. The validator tells of it, and the file keeps it until the part is changed.
+ */
+function soundParts(parts: unknown): Record<string, PartSpec> {
+  if (!isObject(parts)) return {};
+  return Object.fromEntries(
+    Object.entries(parts).map(([name, part]) => [name, isObject(part) ? mended<PartSpec>(part, { parent: text(part.parent), pivot: place(part.pivot), joint: soundJoint(part.joint) }) : {}]),
+  );
+}
+
+/** The lamps of a file, as {@link soundParts}. */
+function soundLamps(lamps: unknown): Record<string, LampSpec> | undefined {
+  if (!isObject(lamps)) return undefined;
+  const sound = (lamp: Loose): LampSpec => {
+    const spent = isObject(lamp.spent) ? Object.fromEntries(Object.entries(lamp.spent).filter(([, to]) => typeof to === 'string')) : undefined;
+    return mended<LampSpec>(lamp, {
+      at: place(lamp.at), color: text(lamp.color), candela: count(lamp.candela), reach: count(lamp.reach), aim: place(lamp.aim), angle: count(lamp.angle),
+      marks: Array.isArray(lamp.marks) ? lamp.marks.filter((mark) => typeof mark === 'string') : [], spent,
+    });
+  };
+  return Object.fromEntries(Object.entries(lamps).map(([name, lamp]) => [name, sound(isObject(lamp) ? lamp : {})]));
+}
+
 /** A model's cubes. Rows that are short or missing are empty there; the validator tells of them. */
 export function readModel(spec: VoxelModelSpec, cube = spec.cube ?? DEFAULT_CUBE): ModelBody {
   const [east, south, up] = spec.size;
@@ -191,7 +233,7 @@ export function readModel(spec: VoxelModelSpec, cube = spec.cube ?? DEFAULT_CUBE
     }
   }
   const [x, z, y] = spec.min ?? defaultMin(spec.size);
-  return { id: spec.id, cube, stands: spec.stands, corner: [x, y, z], grid, marks, parts: spec.parts ?? {}, clips: spec.clips ?? {}, lamps: spec.lamps };
+  return { id: spec.id, cube, stands: spec.stands, corner: [x, y, z], grid, marks, parts: soundParts(spec.parts), clips: spec.clips ?? {}, lamps: soundLamps(spec.lamps) };
 }
 
 /** The layers that draw a grid, equal ones above each other as one. */

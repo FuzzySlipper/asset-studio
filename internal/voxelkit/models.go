@@ -90,7 +90,10 @@ func (c checker) checkModel(d *Document, model Definition) {
 			hasSize = false
 		}
 	}
-	low, _ := c.wholeTriple(spec, "min", false)
+	low, placed := c.wholeTriple(spec, "min", false)
+	if !placed {
+		low = [3]int{-(size[0] / 2), -(size[1] / 2), 0}
+	}
 	stands := c.checkStands(spec, size, low, hasSize)
 
 	_, surfaces := c.surfacesOf(d, model)
@@ -98,7 +101,7 @@ func (c checker) checkModel(d *Document, model Definition) {
 	parts := map[string]bool{body: true}
 	drawn := map[string]bool{} // parts with cubes
 	partOf := map[string]string{}
-	holds := false
+	fixes := map[string]bool{} // marks that hold it
 	legend, _ := c.object(spec, "legend", "", true)
 	for _, mark := range names(legend) {
 		at := fmt.Sprintf(".legend['%s']", mark)
@@ -120,7 +123,7 @@ func (c checker) checkModel(d *Document, model Definition) {
 				if !sound {
 					c.problem(at+".held", "\"held\" is true or false.")
 				}
-				holds = holds || is
+				fixes[mark] = is
 			}
 			if turn, there := c.integer(entry, "turn", at, false); there && (turn < 0 || turn > 3) {
 				c.problem(at+".turn", "turn is how many quarter turns a picture is given, 0 to 3, not %d.", turn)
@@ -140,10 +143,14 @@ func (c checker) checkModel(d *Document, model Definition) {
 		}
 		parts[part], partOf[mark] = true, part
 	}
-	if stands != "floor" && !holds {
-		c.warn(".legend", "No mark is \"held\", so in a game nothing holds it to its %s.", stands)
-	}
 	used := c.checkLayers(spec, size, hasSize, legend)
+	holds := false
+	for mark, is := range fixes {
+		holds = holds || is && (used == nil || used[mark])
+	}
+	if stands != "floor" && !holds {
+		c.warn(".legend", "No cube is \"held\", so in a game nothing holds it to its %s.", stands)
+	}
 	lit := c.checkLamps(spec, legend, used)
 	for mark := range used {
 		drawn[partOf[mark]] = true
@@ -197,15 +204,14 @@ func (c checker) checkStands(spec map[string]any, size, low [3]int, hasSize bool
 	if !there {
 		return "floor"
 	}
-	_, placed := spec["min"]
 	switch stands {
 	case "floor":
 	case "wall":
-		if hasSize && (!placed || low[1] != 0) {
+		if hasSize && low[1] != 0 {
 			c.warn(".min", "The wall is to the north, where \"south\" is 0, and its cubes do not begin there.")
 		}
 	case "ceiling":
-		if hasSize && (!placed || low[2]+size[2] != 0) {
+		if hasSize && low[2]+size[2] != 0 {
 			c.warn(".min", "The ceiling is where \"up\" is 0, and its cubes do not end there.")
 		}
 	default:
@@ -232,7 +238,11 @@ func (c checker) checkJoint(part map[string]any, name, at string) {
 			c.problem(at, "'%s' is not a joint; there are glued and loose, or an object with \"glue\" or \"hinge\".", joint)
 		}
 	case map[string]any:
+		_, hinged := joint["hinge"]
 		if glue, there := c.number(joint, "glue", at); there {
+			if hinged {
+				c.problem(at, "It has both \"glue\" and \"hinge\", and is one of them.")
+			}
 			if glue < 0 || glue > 1 {
 				c.problem(at+".glue", "glue is a share of what the cubes themselves hold, 0 to 1, not %g.", glue)
 			}
@@ -307,6 +317,8 @@ func (c checker) checkLamps(spec, legend map[string]any, used map[string]bool) m
 		}
 		if angle, there := c.number(lamp, "angle", at); there && !(angle > 0 && angle < 180) {
 			c.problem(at+".angle", "angle is how wide its cone is, more than 0 and less than 180 degrees, not %g.", angle)
+		} else if _, aimed := lamp["aim"]; there && !aimed {
+			c.warn(at+".angle", "It shines every way, as there is no \"aim\", so its angle does nothing.")
 		}
 	}
 	return named

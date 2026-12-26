@@ -32,7 +32,7 @@ export function segmented<T extends string>(
   label: string,
   choices: readonly { id: T; label: string; title?: string }[],
   onpick: (id: T) => void,
-): { element: HTMLElement; set: (id: T) => void } {
+): { element: HTMLElement; set: (id: T) => void; allow: (allowed: (id: T) => boolean) => void } {
   const buttons = choices.map((choice) =>
     h('button', { type: 'button', class: 'as-vk-btn', title: choice.title ?? choice.label, onclick: () => pick(choice.id) }, choice.label),
   );
@@ -41,7 +41,8 @@ export function segmented<T extends string>(
     set(id);
     onpick(id);
   };
-  return { element: h('div', { class: 'as-vk-segmented', role: 'group', 'aria-label': label }, buttons), set };
+  const allow = (allowed: (id: T) => boolean) => buttons.forEach((one, at) => (one.disabled = !allowed(choices[at].id)));
+  return { element: h('div', { class: 'as-vk-segmented', role: 'group', 'aria-label': label }, buttons), set, allow };
 }
 
 export function check(label: string, title: string, checked: boolean, onpick: (on: boolean) => void): HTMLLabelElement {

@@ -134,10 +134,10 @@ A model is written layer by layer from the floor up, each layer's rows from nort
 ```
 
 `size` is east, south, up. `surfaces_file` is where the set is, from the model's folder, if the lab would not find it by
-itself. The game does not know `voxel_model`, so keep these files where it does not look for definitions, such as in a
+itself. Rusty Tales does not know `voxel_model`, so keep these files where it does not look for definitions, such as in a
 module's `source/` folder.
 
-What a game has of it, each left out where it is as usual:
+The Rusty Engine reads what `rusty asset cube-objects` packs of it, with these besides, each left out where it is as usual:
 
 ```json
 {

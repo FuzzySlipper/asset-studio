@@ -46,7 +46,7 @@ export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options:
   const palette = new Palette();
   const slots = marks.map(({ surface }) => palette.slot(surface));
   const shown = new VoxelGrid(grid.size, grid.cells.map((slot) => (slot ? slots[slot - 1] : 0)));
-  if (options.worn && set) wearEdges(shown, palette, set, corner[1] <= 0);
+  if (options.worn && set) wearEdges(shown, palette, set, (body.stands ?? 'floor') === 'floor' && corner[1] <= 0);
   return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], focus: corner.map((edge) => -edge) as Size3, free: true, stands: body.stands, uncut: options.uncut };
 }
 

@@ -193,7 +193,12 @@ export class ModelTab implements LabTab {
       },
     );
     this.game = new GamePanel({
-      onStands: (stands) => this.work?.model && this.editable() && lab.apply(putBody(lab.document, this.work.model, standing(readModel(this.work.model.spec), stands)), this.work.key),
+      onStands: (stands) => {
+        if (!this.work?.model || !this.editable()) return;
+        // Its origin moves, and the view with it.
+        this.fitted = null;
+        lab.apply(putBody(lab.document, this.work.model, standing(readModel(this.work.model.spec), stands)), this.work.key);
+      },
       onMark: (mark) => this.work?.model && this.editable() && lab.apply(putMark(lab.document, this.work.model, mark.mark, mark), this.work.key),
       onPart: (part, spec) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'parts', part, spec), this.work.key),
       onLamp: (name, lamp) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'lamps', name, lamp), this.work.key),
@@ -403,7 +408,12 @@ export class ModelTab implements LabTab {
       rebuilt(this.size, () => this.buildSize(model));
       this.motion.show(body);
       this.game.show(body);
-    } else this.boxes.show(shape);
+      // Of what hangs on a wall, north and south are no two sides.
+      this.mirror.allow((id) => symmetryFor(id, body.stands) === id);
+    } else {
+      this.boxes.show(shape);
+      this.mirror.allow(() => true);
+    }
     this.exporter.show(body.id);
     const select = this.actions.element.lastElementChild as HTMLElement;
     select.hidden = !shape;

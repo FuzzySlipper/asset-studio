@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { VoxelGrid, type Size3 } from '../src/grid.js';
 import { alongSide, cutAway, pick, reached, sculpted, type SculptTool } from '../src/sculpt.js';
 import { parseJsonText, setJsonList } from '../src/json-text.js';
+import { modelScene } from '../src/scenes.js';
 import { readKitDocument, type SurfaceSetSpec } from '../src/model.js';
 import {
   assetEntry,
@@ -306,6 +307,37 @@ describe('things of the game', () => {
     const { document, model } = opened();
     expect(putBody(document, model, body)[0].text).toBe(FILE);
     expect(entryOf({ surface: 'steel', part: 'body', held: false, turn: 0 })).toBe('steel');
+  });
+
+  it('open with whatever a file says of them, and keep it until it is changed', () => {
+    for (const joint of [null, 3, 'nailed', [], {}, { hinge: null }, { hinge: 'up', to: '9' }, { glue: 'much' }]) {
+      for (const lamp of [null, 'on', 7, [], {}, { marks: null }, { marks: 'l' }, { marks: [3, 'l'], at: [1, 2], aim: 'down', spent: 'd', color: 4, candela: {} }]) {
+        for (const part of [{ joint }, { pivot: 'here', parent: 4, joint }, null, 'body']) {
+          const odd = { ...LAMP, parts: { arm: part }, lamps: { light: lamp } } as unknown as VoxelModelSpec;
+          const body = readModel(odd);
+          expect(() => fittings(body)).not.toThrow();
+          expect(body.lamps!.light.marks.every((mark) => typeof mark === 'string')).toBe(true);
+          for (const stands of ['floor', 'ceiling'] as const) expect(() => standing(body, stands)).not.toThrow();
+          expect(() => halved(body)).not.toThrow();
+          const document = readKitDocument([{ path: 'models.json', text: JSON.stringify([odd]) }]);
+          expect(spec(putCubes(document, document.models[0], body))).toEqual(odd);
+        }
+      }
+    }
+    for (const nothing of [null, 'none', 4, []]) expect(readModel({ ...LAMP, parts: nothing, lamps: nothing } as unknown as VoxelModelSpec)).toMatchObject({ parts: {}, lamps: undefined });
+  });
+
+  it('wear at the edge below unless they stand on the floor', () => {
+    const set = { type: 'surface_set', id: 'set', surfaces: { steel: { worn: 'lamp' }, lamp: {}, paint: {} } } as unknown as SurfaceSetSpec;
+    const block = { ...LAMP, size: [24, 24, 24], min: undefined, stands: undefined, parts: undefined, lamps: undefined, legend: { s: 'steel' }, layers: [{ times: 24, rows: Array.from({ length: 24 }, () => 's'.repeat(24)) }] } as unknown as VoxelModelSpec;
+    const below = (stands: 'floor' | 'wall' | 'ceiling') => {
+      const { grid } = modelScene(standing(readModel(block), stands), set, { worn: true });
+      let worn = 0;
+      for (let z = 0; z < 24; z += 1) for (let x = 0; x < 24; x += 1) worn += Number(grid.get(x, 0, z) !== grid.get(12, 12, 12));
+      return worn;
+    };
+    expect(below('floor')).toBeLessThan(below('ceiling') / 2);
+    expect(below('wall')).toBe(below('ceiling'));
   });
 
   it('show where their hinges turn and their lights are', () => {
