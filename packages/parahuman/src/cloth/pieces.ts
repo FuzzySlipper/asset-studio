@@ -10,9 +10,9 @@
 import { boundaryVertices, PointGrid } from './geometry';
 import type { ContactSurface } from './tailoring';
 
-const PIECE = /^garment\.[a-z]+\.(pieces|facing|buttons|lining)$/;
+const PIECE = /^garment\.[a-z]+\.(pieces|facing|buttons|lining|sole|laces|stitching)$/;
 
-/** Collars, lapels, cuffs, flaps and buttons: laid on a garment, never cloth that hangs by itself. */
+/** Collars, lapels, cuffs, flaps, buttons and what is fixed to a boot: laid on a garment, never cloth that hangs by itself. */
 export const isTailoredPiece = (name: string): boolean => PIECE.test(name);
 
 export interface PieceCloth {

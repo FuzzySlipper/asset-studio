@@ -2,6 +2,7 @@
 import type { BufferGeometry, Mesh, MeshStandardMaterial } from 'three';
 import type { HumanModel } from '../human';
 import { measureFaceAnchors } from '../kernel/expressions';
+import { isLasted } from '../kernel/lasted-shoes';
 import { hexToSrgb } from './color';
 import { classifyMeshGarment } from '../vdtm-export';
 import type { PaintFrame, PaintImage, PaintKind, PaintScene, PaintSurface, Vec3 } from './types';
@@ -37,7 +38,7 @@ function kindOf(name: string, material: MeshStandardMaterial): PaintKind | null 
   if (name === 'body.skin') return 'skin';
   if (name.endsWith('.lining')) return null;
   if (name.startsWith('armor.')) return material.metalness > 0.3 ? 'metal' : 'leather';
-  if (!name.startsWith('garment.') || name.endsWith('.buttons')) return null;
+  if (!name.startsWith('garment.') || /\.(buttons|laces|stitching)$/.test(name)) return null;
   return /boot|shoe|belt|sandal|strap/.test(name) ? 'leather' : 'cloth';
 }
 
@@ -112,12 +113,14 @@ export function paintFrame(human: HumanModel): PaintFrame {
 }
 
 export function figureScene(human: HumanModel, options: FigureOptions = {}): PaintScene {
+  const lasted = isLasted(human.params['outfit.shoes']);
   const surfaces: PaintSurface[] = paintableMeshes(human).map(({ mesh, kind }) => {
     const g = mesh.geometry;
     return {
       id: mesh.name,
       kind,
       ...(kind === 'skin' ? {} : { slot: classifyMeshGarment(mesh.name) }),
+      ...(lasted && mesh.name.startsWith('garment.boots') ? { shoe: true } : {}),
       ...(g.userData.closure ? { shut: buttoned(g) } : {}),
       ...(g.userData.rim ? { rim: g.userData.rim as Uint8Array, faced: mesh.name.endsWith('.facing') } : {}),
       positions: Float32Array.from(g.getAttribute('position').array),

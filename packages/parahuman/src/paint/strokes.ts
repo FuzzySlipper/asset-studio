@@ -56,6 +56,8 @@ const PATCH: Record<PaintKind, number> = { cloth: 0.1, leather: 0.09, metal: 0.0
 const OPEN_VALUE: Record<PaintKind, number> = { cloth: 0.72, leather: 0.72, metal: 0.66, skin: 0.7 };
 /** How strongly folds and hollows count. */
 const SHAPE: Record<PaintKind, number> = { cloth: 1, leather: 0.9, metal: 1.25, skin: 0.55 };
+/** A shoe is round and open to the sky all over, so what is light on a sleeve is its plain colour. */
+const SHOE = { open: 0.93, shape: 0.45, rub: 0.3 };
 
 /**
  * A collar that borrows the texture space of the shirt under it folds over itself there, so its
@@ -265,7 +267,7 @@ export class SurfaceRules {
   /** Light and shadow at a place, before any stroke-to-stroke variation. 0 dark, 1 light. */
   private value(n: Vec3, fine: number, broad: number, near: number, mid: number, sky: number): number {
     const { kind } = this.s;
-    const shape = SHAPE[kind] * (kind === 'skin' ? 1 : 0.4 + 0.6 * this.k.dials.folds);
+    const shape = SHAPE[kind] * (this.s.shoe ? SHOE.shape : 1) * (kind === 'skin' ? 1 : 0.4 + 0.6 * this.k.dials.folds);
     let v = 0.1 + 0.4 * sky ** 0.8 * (1.1 + 0.25 * n[1]) + 0.16 * mid + 0.14 * near + 0.05 * n[1] + shape * (0.15 * Math.tanh(broad / 14) + 0.1 * Math.tanh(fine / 30));
     if (kind === 'metal') {
       // Polished plate mirrors its surroundings: a dark band where it looks at the horizon, light above.
@@ -273,7 +275,7 @@ export class SurfaceRules {
     }
     // Cloth under other cloth keeps some light: it shows as soon as the figure moves.
     if (kind === 'cloth') v = Math.max(v, 0.24 + 0.4 * v);
-    return LOCAL_VALUE + (v - OPEN_VALUE[kind]) * this.k.dials.form;
+    return LOCAL_VALUE + (v - (this.s.shoe ? SHOE.open : OPEN_VALUE[kind])) * this.k.dials.form;
   }
 
   /** Mix the colour of one stroke. `lab` holds the colour under it and is overwritten. */
@@ -318,7 +320,7 @@ export class SurfaceRules {
       }
     } else {
       // Knees, elbows, shoulders and edges rub pale. Mud climbs from the ground.
-      const rub = dials.wear * (mixed(this.joints) + 0.4 * ease(0.03, 0.004, edge));
+      const rub = dials.wear * (mixed(this.joints) + 0.4 * (this.s.shoe ? SHOE.rub : 1) * ease(0.03, 0.004, edge));
       const patchy = 0.5 + 0.5 * mixed(this.patchy);
       const worn = clamp(rub * (0.35 + 1.1 * patchy), 0, 1);
       lab[0] += (0.72 - lab[0]) * 0.32 * worn;
@@ -436,7 +438,7 @@ export class SurfaceRules {
         if (layer === 2) {
           if (idle && !strand && this.k.dials.crop && r0() > 0.06) continue;
           const g = clamp((Math.abs(fine) - gate) / 40, 0, 1);
-          const push = skin ? 0.55 : s.kind === 'metal' ? 1.2 : 1;
+          const push = skin ? 0.55 : s.kind === 'metal' ? 1.2 : s.shoe ? SHOE.shape : 1;
           value += (ridge ? 0.1 + 0.16 * g : hollow ? -0.1 - 0.18 * g : 0) * push * (skin ? 1 : dials.folds) * dials.form;
           alpha *= strand ? 0.9 : 0.35 + 0.65 * g;
           if (skin && !strand && sheet && zones && zones.head > 0.5) alpha *= 0.6;

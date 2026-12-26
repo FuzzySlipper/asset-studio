@@ -34,6 +34,9 @@ export interface Palette {
   guard: Color;
   bottom: Color;
   shoe: Color;
+  sole: Color;
+  lace: Color;
+  thread: Color;
   accent: Color;
   velvet: Color;
   button: Color;
@@ -81,6 +84,10 @@ export function makePalette(params: HumanParams): Palette {
     guard: new Color(params['outfit.guardColor']),
     bottom: new Color(params['outfit.bottomColor']),
     shoe: new Color(params['outfit.shoeColor']),
+    sole: new Color(params['outfit.soleColor']),
+    lace: new Color(params['outfit.laceColor']),
+    // Waxed thread shows against the leather, light on dark.
+    thread: mix(new Color(params['outfit.shoeColor']), new Color('#c9ab78'), 0.6),
     accent: new Color(params['outfit.accentColor']),
     velvet: mix(new Color(params['outfit.cloakColor']), BLACK, 0.62),
     button: buttonColor(params['outfit.buttons'], params['outfit.cloakColor']),
@@ -186,6 +193,10 @@ export interface HumanMaterials {
   bottom: MeshStandardMaterial;
   shoe: MeshStandardMaterial;
   sole: MeshStandardMaterial;
+  lace: MeshStandardMaterial;
+  thread: MeshStandardMaterial;
+  /** Eyelets and boot buttons. */
+  fitting: MeshStandardMaterial;
   accent: MeshStandardMaterial;
   velvet: MeshStandardMaterial;
   button: MeshStandardMaterial;
@@ -266,7 +277,8 @@ export function makeMaterials(
   bottom.side = DoubleSide;
   const shoe = standard(palette.shoe, 0.78);
   if (textures) shoe.map = textures.shoe;
-  const sole = standard(palette.accent, 0.86);
+  const sole = standard(palette.sole, 0.74), lace = standard(palette.lace, 0.92), thread = standard(palette.thread, 0.85), fitting = standard(new Color('#8a7446'), 0.35, 0.7);
+  for (const m of [sole, lace, thread, fitting]) m.vertexColors = false;
   const accent = standard(palette.accent, 0.82);
   const velvet = standard(palette.velvet, 0.98);
   velvet.side = DoubleSide;
@@ -278,9 +290,9 @@ export function makeMaterials(
   const facialHair = standard(palette.brows, 0.62);
   if (textures) facialHair.map = textures.hair;
 
-  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
+  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
   return {
-    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
+    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
     dispose: () => {
       all.forEach((material) => material.dispose());
       textures?.skin.dispose();

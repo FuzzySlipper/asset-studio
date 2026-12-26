@@ -145,7 +145,7 @@ export function featureId(mesh: Mesh): PartId {
   if (n === 'garment.belt' || n === 'outfit.belt') return PART_ID.belt;
   if (/^garment\.(cloak|tabard)$/.test(n)) return PART_ID.outerwear;
   if (/^armor\./.test(n)) return PART_ID.armor;
-  if (n === 'garment.boots' || n === 'garment.sneakers') return PART_ID.shoeL;
+  if (/^garment\.(boots|sneakers)(\.|$)/.test(n)) return PART_ID.shoeL;
   return PART_ID.body;
 }
 
@@ -155,7 +155,7 @@ const MPFB_HAND_R_RE = /^(hand_r|(?:index|middle|ring|pinky|thumb)_0[123]_r)$/;
 function fillPartTags(tags: Uint8Array, part: Surface['parts'][number]): void {
   const mesh = part.mesh;
   const baseId = featureId(mesh);
-  if (mesh.name === 'garment.boots' || mesh.name === 'garment.sneakers') {
+  if (/^garment\.(boots|sneakers)(\.|$)/.test(mesh.name)) {
     const pos = mesh.geometry.getAttribute('position');
     for (let i = 0; i < part.count; i++) {
       tags[part.start + i] = pos.getX(i) >= 0 ? PART_ID.shoeL : PART_ID.shoeR;

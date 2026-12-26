@@ -16,7 +16,7 @@ export function soleClearance(
       !chains.legL?.includes('foot_l') || !chains.legR?.includes('foot_r')) return;
   const height = root.worldToLocal(hips.getWorldPosition(new Vector3())).y;
   if (height <= 0) return;
-  const mesh = ['garment.boots', 'garment.sneakers', 'body.skin']
+  const mesh = ['garment.boots.sole', 'garment.boots', 'garment.sneakers', 'body.skin']
     .map(name => root.getObjectByName(name) as SkinnedMesh | undefined)
     .find(obj => obj?.visible && obj.geometry.attributes.skinWeight);
   if (!mesh) return;

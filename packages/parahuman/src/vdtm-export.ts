@@ -405,7 +405,7 @@ function collapseVertexWeights(
 
 export function classifyMeshGarment(part: string): VdtmGarmentName {
   // The inside of thick cloth belongs to its garment.
-  const name = part.replace(/^(garment\.[a-z]+)\.lining$/, '$1');
+  const name = part.replace(/^(garment\.[a-z]+)\.lining$|^(garment\.boots)\.[a-z]+$/, '$1$2');
   if (name === 'body.skin') return 'skin_body';
   if (name === 'body.head' || name === 'body.neck') return 'skin_head';
   if (name === 'body.hand.L') return 'skin_hand_l';

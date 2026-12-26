@@ -1,4 +1,4 @@
-import { addTailoredPieces, isCutCollar, sleeves } from '../cloth/tailor';
+import { addTailoredPieces, isCutCollar, shoes, sleeves } from '../cloth/tailor';
 import {
   AnimationClip,
   BufferAttribute,
@@ -18,7 +18,7 @@ import {
 } from 'three';
 import type { Anatomy, LandmarkAnchor } from '../anatomy';
 import { makeMaterials, makePalette, type HumanMaterials } from '../palette';
-import { wearsWaistcoat, type HumanParams, type LandmarkId } from '../params';
+import { trousersAtBoots, wearsWaistcoat, type HumanParams, type LandmarkId } from '../params';
 import { FINGERS, FINGER_SEGMENTS, SIDES, fingerBone, type BoneId, type FingerId, type Side } from '../rig/bones';
 import { IDENTITY_BIND_MATRIX, type BuiltSkeleton } from '../rig/skeleton';
 import type { HandCurlControl } from '../rig/hand-curl';
@@ -30,10 +30,12 @@ import { getBodyKernel, type BodyKernel } from './body-kernel';
 import { buildMpfbHair, buildSkullSampler, type HairMeshData, type SkullSampler } from './hair';
 import { buildMouthInteriorMesh } from './expressions';
 import { BodyField } from './drape';
+import { isLasted } from './lasted-shoes';
 import { buildBodySurfaceIndex, transferGarmentWeights } from './garments';
 import type { DrapedGarmentResult, PatternBootStyle, PatternBottomStyle, PatternTunicStyle } from './pattern-garments';
 import {
   drapeFullWardrobe,
+  lastedShoes,
   hasDetailMorphOverrides,
   stripDetailMorphOverrides,
   transferWardrobeToMorph,
@@ -1102,6 +1104,8 @@ function buildCapturedSkinShellMesh(
   return sk;
 }
 
+const SHOE_PARTS: Record<string, 'sole' | 'lace' | 'thread' | 'fitting'> = { sole: 'sole', laces: 'lace', stitching: 'thread', buttons: 'fitting' };
+
 function buildDrapedGarmentMesh(
   garment: DrapedGarmentResult,
   morph: MorphEvaluation,
@@ -1134,6 +1138,16 @@ function buildDrapedGarmentMesh(
         transferredIdx[v * 4 + k] = resolved[k].bi;
         transferredW[v * 4 + k] = resolved[k].w / wSum;
       }
+    }
+  } else if (garment.weightMode === 'shares' && garment.shares) {
+    const { names, bones, shares } = garment.shares, ids = names.map((group) => group.map((name) => liveRig.indexByName.get(name) ?? 0)), per = names[0].length;
+    transferredIdx = new Uint16Array(nv * 4);
+    transferredW = new Float32Array(nv * 4);
+    for (let v = 0; v < nv; v++) for (let j = 0; j < per; j++) {
+      const share = shares[v * per + j];
+      if (share <= 0) continue;
+      transferredIdx[v * 4 + j] = ids[bones[v]][j];
+      transferredW[v * 4 + j] = share;
     }
   } else if (garment.weightMode === 'legSplit' && garment.legSide && garment.legSide.length === nv) {
     transferredIdx = new Uint16Array(nv * 4);
@@ -1346,6 +1360,7 @@ function buildDrapedGarmentMesh(
   const sk = new SkinnedMesh(geom, material);
   sk.name = garment.name;
   if (garment.closure) sk.geometry.userData.closure = garment.closure;
+  if (garment.shoe) shoes.set(geom, garment.shoe);
   sk.userData.part = garment.kind;
   sk.userData.garmentStats = garment.stats;
   if (displaced) sk.userData.capturedResidual = true;
@@ -1484,7 +1499,9 @@ export function buildMpfbSurfaces(
     materials.armor.metalness = 0.74;
     Object.assign(materials.guard, { composite: { roughness: 0.6 }, leather: { roughness: 0.5 }, metal: { roughness: 0.34, metalness: 0.74 } }[params['outfit.guardFinish'] ?? 'composite']);
     materials.bottom.roughness = 0.90;
-    materials.shoe.roughness = 0.62;
+    materials.shoe.roughness = isLasted(params['outfit.shoes']) ? 0.5 : 0.62;
+    // Horn and jet on buttons, brass on eyelets.
+    if (params['outfit.shoes'] === 'button-boots') Object.assign(materials.fitting, { roughness: 0.24, metalness: 0 }).color.set('#17120f');
     materials.accent.roughness = 0.56;
   }
   enable8WeightSkinning(materials.skin);
@@ -1541,7 +1558,7 @@ export function buildMpfbSurfaces(
     meshes['head.tusks'] = tusksMesh;
   }
 
-  const materialFor = (kind: DrapedGarmentResult['kind']): MeshStandardMaterial => {
+  const materialFor = ({ kind, name }: DrapedGarmentResult): MeshStandardMaterial => {
     if (kind === 'armor') return materials.armor;
     if (kind === 'waistcoat' && wearsWaistcoat(params)) return materials.waistcoat;
     if (kind === 'cloak' || kind === 'tabard' || kind === 'poncho' || kind === 'coat' || kind === 'waistcoat' || kind === 'apron') return materials.cloak;
@@ -1554,7 +1571,7 @@ export function buildMpfbSurfaces(
       kind === 'kilt' ||
       kind === 'loincloth'
     ) return materials.bottom;
-    if (kind === 'boots' || kind === 'sneakers') return materials.shoe;
+    if (kind === 'boots' || kind === 'sneakers') return SHOE_PARTS[name.split('.')[2]] ? materials[SHOE_PARTS[name.split('.')[2]]] : materials.shoe;
     if (kind === 'belt') return materials.accent;
     return materials.top;
   };
@@ -1566,7 +1583,7 @@ export function buildMpfbSurfaces(
       morph,
       fitted,
       liveRig,
-      materialFor(g.kind),
+      materialFor(g),
       settings,
       resPart ? { part: resPart, ease: outfit!.ease, drapedField, outfitQuality: outfit!.quality, meshQuality: quality } : undefined,
     );
@@ -1717,7 +1734,7 @@ function resolveDrapedGarments(
   const beltStyle = params['outfit.belt'] ?? 'none';
   const shoes = params['outfit.shoes'];
   const bootStyle: PatternBootStyle =
-    shoes === 'riding-boots' || shoes === 'boots' || shoes === 'sneakers' ? shoes : 'none';
+    shoes === 'riding-boots' || shoes === 'boots' || shoes === 'sneakers' || isLasted(shoes) ? shoes : 'none';
 
   const waistcoat = wearsWaistcoat(params);
 
@@ -1748,6 +1765,10 @@ function resolveDrapedGarments(
     quality,
     runCoverage: quality !== 'low',
     bareCoat: (params['outfit.lapels'] ?? 'soft') !== 'soft',
+    shoes: {
+      toe: params['outfit.toeShape'], cap: params['outfit.toeCap'], heel: params['outfit.heelHeight'],
+      cuff: params['outfit.bootCuff'] === 'turned' ? params['outfit.bootCuffHeight'] : 0, covered: trousersAtBoots(params) === 'over',
+    },
   };
 
   let garments: DrapedGarmentResult[];
@@ -1756,6 +1777,7 @@ function resolveDrapedGarments(
     const baseMorph = kernel.evaluateMorph(stripDetailMorphOverrides(params), { maxStep });
     const baseBundle = drapeFullWardrobe(baseMorph, mesh.skinTri, wardrobeReq);
     garments = transferWardrobeToMorph(baseBundle, baseMorph, morph, mesh.skinTri, mesh.regions);
+    if (isLasted(bootStyle)) garments = [...garments.filter((g) => g.kind !== 'boots'), ...lastedShoes(morph, wardrobeReq)];
     field = needsField ? new BodyField(morph.skinPositions, mesh.skinTri, 0.018, 0.14) : undefined;
   } else {
     const bundle = drapeFullWardrobe(morph, mesh.skinTri, wardrobeReq);

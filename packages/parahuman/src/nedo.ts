@@ -42,7 +42,8 @@ export function decodePoints(data: string): Float32Array {
 }
 
 const PIECES = new Set(['outfit.facing', 'outfit.breast', 'outfit.buttons', 'outfit.cuffs', 'outfit.pockets', 'outfit.waistcoatLapels', 'outfit.waistcoatButtons', 'outfit.outerThickness', 'outfit.clothThickness',
-  'outfit.bracers', 'outfit.shoulderGuards', 'outfit.kneeGuards', 'outfit.shinGuards', 'outfit.guardThickness', 'outfit.guardStiffness', 'outfit.guardFinish']);
+  'outfit.bracers', 'outfit.shoulderGuards', 'outfit.kneeGuards', 'outfit.shinGuards', 'outfit.guardThickness', 'outfit.guardStiffness', 'outfit.guardFinish',
+  'outfit.toeShape', 'outfit.toeCap', 'outfit.heelHeight', 'outfit.bootCuff', 'outfit.trouserLegs']);
 
 export function nedoSource(human: HumanModel): string {
   const shape = Object.entries(human.params).filter(([id, value]) => !id.startsWith('style.') && !id.endsWith('Color')

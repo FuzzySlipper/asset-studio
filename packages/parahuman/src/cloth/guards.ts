@@ -20,7 +20,7 @@ export const isGuard = (name: string): boolean => name.startsWith('armor.guards.
 type V3 = [number, number, number];
 const X = [0, 1, 2] as const;
 const clamp = (x: number, lo = 0, hi = 1): number => Math.min(hi, Math.max(lo, x));
-const ease = (a: number, b: number, x: number): number => {
+export const ease = (a: number, b: number, x: number): number => {
   const t = clamp((x - a) / (b - a));
   return t * t * (3 - 2 * t);
 };
@@ -573,4 +573,29 @@ export function clearGuard(cloth: Points, tris: Triangles, over: SurfaceGrid, ga
       cloth[v * 3 + c] += Math.abs(need[o]) > Math.abs(move[o]) ? need[o] : move[o];
     }
   }
+}
+
+/** Draw cloth that hangs round a boot into it, `lid` below its surface. Cloth above the top is gathered in over a few centimetres. */
+export function tuckIn(cloth: Points, tris: Triangles, boot: SurfaceGrid, { side, top }: { side: 1 | -1; top: number }, lid: number, above = 0.09): void {
+  const n = cloth.length / 3, id = coincident(cloth, 2e4), count = id.reduce((m, v) => Math.max(m, v + 1), 0), near = neighbours(count, tris.map((v) => id[v])), move = new Float32Array(count * 3), share = new Float32Array(count);
+  // Legs that end near the top are drawn down until they reach well inside.
+  let hem = Infinity;
+  for (let v = 0; v < n; v++) if (cloth[v * 3] > 0 === side > 0) hem = Math.min(hem, cloth[v * 3 + 1]);
+  const drop = hem < top + 0.05 ? Math.max(0, hem - top + 0.05) : 0;
+  if (drop) for (let v = 0; v < n; v++) if (cloth[v * 3] > 0 === side > 0) cloth[v * 3 + 1] -= drop * ease(hem + 0.18, hem + 0.01, cloth[v * 3 + 1]);
+  for (let v = 0; v < n; v++) {
+    const [x, y, z] = at(cloth, v);
+    if (x > 0 !== side > 0 || y > top + above) continue;
+    share[id[v]] = y > top - 0.004 ? 0.999 * ease(top + above, top, y) : 1;
+    if (share[id[v]] < 1) continue;
+    const hit = boot.query(x, y, z);
+    if (!hit || hit.distance < -lid) continue;
+    for (const c of X) move[id[v] * 3 + c] = hit.corners.reduce((sum, corner, k) => sum + hit.shares[k] * boot.points[corner * 3 + c], 0) - lid * hit.normal[c] - cloth[v * 3 + c];
+  }
+  const set = move.slice();
+  for (let round = 0; round < 24; round++) {
+    even(move, 3, near, 1);
+    for (let i = 0; i < count; i++) for (const c of X) move[i * 3 + c] = share[i] === 1 ? set[i * 3 + c] : share[i] ? move[i * 3 + c] : 0;
+  }
+  for (let v = 0; v < n; v++) for (const c of X) cloth[v * 3 + c] += move[id[v] * 3 + c] * (share[id[v]] === 1 ? 1 : share[id[v]] ** 0.5);
 }

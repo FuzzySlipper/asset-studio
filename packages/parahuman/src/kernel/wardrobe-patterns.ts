@@ -63,6 +63,7 @@ import {
 } from './pattern-garments';
 import type { MorphEvaluation } from './types';
 import type { HumanQuality } from '../surfaces';
+import { buildLastedShoes, isLasted, type LastedShoeOptions } from './lasted-shoes';
 import { buildPlateArmorKit, type ArmorKitStyle } from './track2-fitter';
 
 // ── Shared MPFB region slice helpers ─────────────────────────────────────────
@@ -3429,6 +3430,13 @@ export interface FullWardrobeRequest {
   runCoverage?: boolean;
   /** Cut the coat without its soft collar and lapels. */
   bareCoat?: boolean;
+  /** How lasted shoes are made. */
+  shoes?: Pick<LastedShoeOptions, 'toe' | 'cap' | 'heel' | 'cuff' | 'covered'>;
+}
+
+/** Shoes made on a last. They are measured on the foot itself, so a changed body gets a new pair. */
+export function lastedShoes(morph: MorphEvaluation, req: FullWardrobeRequest): DrapedGarmentResult[] {
+  return isLasted(req.bootStyle) ? buildLastedShoes(morph, { ...req.shoes, style: req.bootStyle, shaft: req.bootHeight, flare: req.bootFlare, quality: req.quality }) : [];
 }
 
 export interface FullWardrobeBundle {
@@ -3708,6 +3716,7 @@ export function drapeFullWardrobe(
     req.runCoverage === false ? '0' : '1',
     req.bareCoat ? 'bare' : '',
     req.waistcoat ? 'waistcoat' : '',
+    isLasted(req.bootStyle) ? JSON.stringify(req.shoes ?? {}) : '',
   ].join('|');
 
   const cached = wardrobeCache.get(key);
@@ -3930,18 +3939,18 @@ export function drapeFullWardrobe(
       bottomResult.kind !== 'shorts'
         ? bottomResult.positions
         : undefined;
-    const bootsResult = buildPatternBoots(morph, {
+    const [bootsResult, ...fixed] = isLasted(req.bootStyle) ? lastedShoes(morph, req) : [buildPatternBoots(morph, {
       style: req.bootStyle,
       bootHeight: req.bootHeight,
       bootCuffHeight: req.bootCuffHeight,
       bootFlare: req.bootFlare,
       quality,
       underLayer: bootUnder,
-    });
-    garments.push(bootsResult);
+    })];
+    garments.push(bootsResult, ...fixed);
     // The tails of a long coat are cut around the dressed leg. Without
     // the boot layer the hem can settle inside a flared riding cuff.
-    if (req.cloakStyle === 'coat' && req.bootStyle !== 'sneakers') {
+    if (req.cloakStyle === 'coat' && req.bootStyle !== 'sneakers' && req.bootStyle !== 'low-shoes') {
       field.addLayer(bootsResult.positions, 0.006, 0.018);
       field.smoothLayers(0.65);
     }

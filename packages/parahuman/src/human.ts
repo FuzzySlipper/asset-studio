@@ -542,7 +542,9 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
           m.button.color.copy(palette.button);
           m.waistcoat.color.copy(palette.waistcoat);
           m.waistcoatButton.color.copy(palette.waistcoatButton);
-          m.sole.color.copy(palette.accent);
+          m.sole.color.copy(palette.sole);
+          m.lace.color.copy(palette.lace);
+          m.thread.color.copy(palette.thread);
         }
       } else {
         rebuild(next, quality, mode);

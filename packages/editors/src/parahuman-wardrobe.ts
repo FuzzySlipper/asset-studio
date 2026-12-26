@@ -1900,7 +1900,7 @@ export function mountWardrobeOnHuman(
       attachGeomsToBone(built.left, piece, 'shin.L', `wardrobe.boots.L.${piece.id}`, bootTint);
       attachGeomsToBone(built.right, piece, 'shin.R', `wardrobe.boots.R.${piece.id}`, bootTint);
       hideProc('garment.boots');
-      hideProc('garment.boots.cap');
+      for (const part of ['cap', 'lining', 'sole', 'laces', 'stitching', 'buttons']) hideProc(`garment.boots.${part}`);
       let culledSkinTris = 0;
       if (cullOccluded) {
         const yCut = built.targetH - 0.025 * heightScale;

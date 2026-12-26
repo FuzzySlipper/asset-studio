@@ -1,10 +1,11 @@
 import { drawIn, followSkin, giveWay, PER, swingArms, type Skinned } from './follow';
 import { BufferAttribute, BufferGeometry, Matrix4, SkinnedMesh, Vector3, type Mesh } from 'three';
 import type { HumanMaterials } from '../palette';
-import { wearsWaistcoat, type HumanParams } from '../params';
+import type { ShoeOnFoot } from '../kernel/pattern-garments';
+import { trousersAtBoots, wearsWaistcoat, type HumanParams } from '../params';
 import { PointGrid, SurfaceGrid } from './geometry';
 import { even, gatherSleeve } from './gather';
-import { clearGuard, GUARD_PLACES, growPatch, holdCloth, raiseShell, type GuardBody, type GuardPatch, type GuardPlace, type GuardShell } from './guards';
+import { clearGuard, ease, GUARD_PLACES, growPatch, holdCloth, raiseShell, tuckIn, type GuardBody, type GuardPatch, type GuardPlace, type GuardShell } from './guards';
 import { cutCollar, cutPieces, isTailoredPiece, type PieceMesh, type PieceStyle } from './pieces';
 import { contactSurface, mergeSurfaces } from './tailoring';
 import { clearCloth, LayersBeneath, lineCloth, seatThick, type Lining } from './thickness';
@@ -143,6 +144,9 @@ const FOLLOWS = new RegExp(`${TOP.source}|^garment\\.(waistcoat|coat|trousers|br
 /** How far each point of a garment belongs to a sleeve, 0 to 1. Not an attribute, so that exporters leave it out. */
 export const sleeves = new WeakMap<BufferGeometry, Float32Array>();
 
+/** The faces of a skin that has some left out. */
+const whole = new WeakMap<BufferGeometry, Uint32Array>();
+
 function skinned(geo: BufferGeometry): Skinned {
   const n = geo.attributes.position.count, bones = new Uint16Array(n * PER), weights = new Float32Array(n * PER);
   SKIN.forEach(([ids, shares], set) => {
@@ -151,7 +155,7 @@ function skinned(geo: BufferGeometry): Skinned {
       weights[v * PER + set * 4 + j] = geo.attributes[shares].getComponent(v, j);
     }
   });
-  return { points: geo.attributes.position.array as Float32Array, tris: Uint32Array.from(geo.index!.array), bones, weights };
+  return { points: geo.attributes.position.array as Float32Array, tris: whole.get(geo) ?? Uint32Array.from(geo.index!.array), bones, weights };
 }
 
 function bind(geo: BufferGeometry, { points, bones, weights }: Skinned): void {
@@ -352,19 +356,26 @@ function addGuards(meshes: Meshes, params: HumanParams, materials: HumanMaterial
   if (guards.worn.length) guarded.set(skin, guards);
 }
 
-/** Mix the bone shares of a held point with those of the skin it is pressed to and of the guard above it. */
-function moveWith(geo: BufferGeometry, v: number, patch: GuardPatch, i: number, share: number, stiff: number, { skin, near }: Guards): void {
-  const sets = SKIN.filter(([ids]) => geo.attributes[ids]), sum = new Map<number, number>(), B = patch.bones.length, p = geo.attributes.position.array, n = patch.normals;
-  const add = (bone: number, w: number): void => { if (w > 1e-5) sum.set(bone, (sum.get(bone) ?? 0) + w); };
-  const hit = near.query(p[v * 3], p[v * 3 + 1], p[v * 3 + 2], [n[i * 3], n[i * 3 + 1], n[i * 3 + 2]]), held = hit ? stiff : 1;
-  for (const [ids, weights] of sets) for (let j = 0; j < 4; j++) add(geo.attributes[ids].getComponent(v, j), geo.attributes[weights].getComponent(v, j) * (1 - share));
-  if (hit) for (let c = 0; c < 3; c++) for (let j = hit.corners[c] * PER; j < (hit.corners[c] + 1) * PER; j++) add(skin.bones[j], skin.weights[j] * hit.shares[c] * share * (1 - held));
-  patch.bones.forEach((bone, b) => add(bone, patch.shares[i * B + b] * share * held));
-  const top = [...sum].sort((a, b) => b[1] - a[1]).slice(0, sets.length * 4), total = top.reduce((s, [, w]) => s + w, 0) || 1;
+const gain = (sum: Map<number, number>, bone: number, w: number): void => { if (w > 1e-5) sum.set(bone, (sum.get(bone) ?? 0) + w); };
+
+/** Give a point the strongest of these bone shares. */
+function setSkin(geo: BufferGeometry, v: number, sum: ReadonlyMap<number, number>): void {
+  const sets = SKIN.filter(([ids]) => geo.attributes[ids]), top = [...sum].sort((a, b) => b[1] - a[1]).slice(0, sets.length * 4), total = top.reduce((s, [, w]) => s + w, 0) || 1;
   for (let k = 0; k < sets.length * 4; k++) {
     geo.attributes[sets[k >> 2][0]].setComponent(v, k & 3, top[k]?.[0] ?? 0);
     geo.attributes[sets[k >> 2][1]].setComponent(v, k & 3, (top[k]?.[1] ?? 0) / total);
   }
+}
+
+/** Mix the bone shares of a held point with those of the skin it is pressed to and of the guard above it. */
+function moveWith(geo: BufferGeometry, v: number, patch: GuardPatch, i: number, share: number, stiff: number, { skin, near }: Guards): void {
+  const sets = SKIN.filter(([ids]) => geo.attributes[ids]), sum = new Map<number, number>(), B = patch.bones.length, p = geo.attributes.position.array, n = patch.normals;
+  const add = (bone: number, w: number): void => gain(sum, bone, w);
+  const hit = near.query(p[v * 3], p[v * 3 + 1], p[v * 3 + 2], [n[i * 3], n[i * 3 + 1], n[i * 3 + 2]]), held = hit ? stiff : 1;
+  for (const [ids, weights] of sets) for (let j = 0; j < 4; j++) add(geo.attributes[ids].getComponent(v, j), geo.attributes[weights].getComponent(v, j) * (1 - share));
+  if (hit) for (let c = 0; c < 3; c++) for (let j = hit.corners[c] * PER; j < (hit.corners[c] + 1) * PER; j++) add(skin.bones[j], skin.weights[j] * hit.shares[c] * share * (1 - held));
+  patch.bones.forEach((bone, b) => add(bone, patch.shares[i * B + b] * share * held));
+  setSkin(geo, v, sum);
   for (const name of sets.flat()) geo.attributes[name].needsUpdate = true;
 }
 
@@ -435,6 +446,13 @@ function finish(name: string, meshes: Readonly<Meshes>, params: HumanParams, sha
     geo.attributes.position.needsUpdate = true;
     geo.computeVertexNormals();
   }
+  const feet = LEGWEAR.test(name) && shod.has(meshes['body.skin']);
+  if (feet && !(thick > 0)) {
+    if (!loose.has(geo)) loose.set(geo, geo.clone());
+    fitToShoes(geo, meshes['body.skin']);
+    geo.attributes.position.needsUpdate = true;
+    geo.computeVertexNormals();
+  }
   if (!(thick > 0)) return cut(name, meshes, params, shape);
   const grid = beneath(name, meshes, shape), closure = geo.userData.closure as [number, number][] | undefined;
   const sheet = { positions: geo.attributes.position.array as Float32Array, uv: geo.attributes.uv.array as Float32Array, index: Uint32Array.from(geo.index.array) };
@@ -449,6 +467,7 @@ function finish(name: string, meshes: Readonly<Meshes>, params: HumanParams, sha
   sheet.positions.set(settled);
   seatThick(sheet, thick, grid, closure, folds);
   if (guards) fitToGuards(name, geo, meshes[name] as SkinnedMesh, guards, thick);
+  if (feet) fitToShoes(geo, meshes['body.skin'], thick);
   const out = cut(name, meshes, params, shape), laid = laidOn(out);
   if (laid) clearCloth(sheet, grid, closure, laid);
   const lining = lineCloth(sheet, thick, grid, closure, laid);
@@ -500,9 +519,49 @@ function cut(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape:
   return out;
 }
 
-/** Hang guards, collars, lapels, cuffs, flaps and buttons on a freshly built figure. */
+/** The shoes made on a last, by the geometry of their leather. */
+export const shoes = new WeakMap<BufferGeometry, ShoeOnFoot>();
+/** The shoes a figure wears, and what trousers do at their tops. */
+const shod = new WeakMap<Mesh, { legs: 'over' | 'tucked'; worn: { form: ShoeOnFoot['forms'][number]; outside: SurfaceGrid; bones: number[] }[] }>();
+
+/** Leave out the skin inside a shoe. A shoe has a shape of its own, which the foot would come through. */
+function hideFeet(skin: BufferGeometry, { hides }: ShoeOnFoot): void {
+  const p = skin.attributes.position.array, t = skin.index!.array, hidden = Uint8Array.from({ length: p.length / 3 }, (_, v) => Number(hides(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]))), keep: number[] = [];
+  for (let i = 0; i < t.length; i += 3) if (!(hidden[t[i]] && hidden[t[i + 1]] && hidden[t[i + 2]])) keep.push(t[i], t[i + 1], t[i + 2]);
+  whole.set(skin, Uint32Array.from(t));
+  skin.setIndex(new BufferAttribute(Uint32Array.from(keep), 1));
+}
+
+/** Hang trousers over the shoes or tuck them in, and let them move with the shoes there. */
+function fitToShoes(geo: BufferGeometry, skin: Mesh, thick = 0): void {
+  const feet = shod.get(skin), cloth = geo.attributes.position.array as Float32Array;
+  if (!feet) return;
+  const tris = Uint32Array.from(geo.index!.array);
+  for (const { form, outside, bones } of feet.worn) {
+    if (feet.legs === 'tucked') tuckIn(cloth, tris, outside, form, 0.0072 + thick);
+    else clearGuard(cloth, tris, outside, 0.0062 + thick);
+    for (let v = 0; v < cloth.length / 3; v++) {
+      const y = cloth[v * 3 + 1];
+      if (cloth[v * 3] > 0 !== form.side > 0 || y > form.top + 0.03) continue;
+      const hit = outside.query(cloth[v * 3], y, cloth[v * 3 + 2]), share = hit ? ease(0.045, 0.012, Math.abs(hit.distance)) * ease(form.top + 0.03, form.top, y) : 0;
+      if (!hit || share <= 0) continue;
+      const sum = new Map<number, number>();
+      for (const [ids, weights] of SKIN) if (geo.attributes[ids]) for (let j = 0; j < 4; j++) gain(sum, geo.attributes[ids].getComponent(v, j), geo.attributes[weights].getComponent(v, j) * (1 - share));
+      hit.corners.forEach((corner, c) => bones.forEach((bone, b) => gain(sum, bone, form.shares[corner * bones.length + b] * hit.shares[c] * share)));
+      setSkin(geo, v, sum);
+    }
+  }
+  for (const name of SKIN.flat()) if (geo.attributes[name]) geo.attributes[name].needsUpdate = true;
+}
+
+/** Hang guards, collars, lapels, cuffs, flaps and buttons on a freshly built figure, and put its feet in their shoes. */
 export function addTailoredPieces(meshes: Meshes, params: HumanParams, materials: HumanMaterials): void {
   addGuards(meshes, params, materials);
+  const skin = meshes['body.skin'] as SkinnedMesh, shoe = meshes['garment.boots'] && shoes.get(meshes['garment.boots'].geometry), legs = trousersAtBoots(params);
+  if (shoe && legs) {
+    const names = skin.skeleton.bones.map((b) => b.name);
+    shod.set(skin, { legs, worn: shoe.forms.map((form) => ({ form, outside: new SurfaceGrid(form.points, form.tris, 0.02, legs === 'tucked' ? 0.12 : 0.045), bones: form.names.map((n) => Math.max(0, names.indexOf(n))) })) });
+  }
   const cut = carriers(meshes).map((name) => [name, meshes[name].geometry] as const);
   // A settle starts from the garments as they were cut.
   for (const [, geo] of cut) {
@@ -525,13 +584,14 @@ export function addTailoredPieces(meshes: Meshes, params: HumanParams, materials
       meshes[id] = mesh;
     }
   }
+  if (shoe) hideFeet(skin.geometry, shoe);
 }
 
 /** Cut the pieces again after their garments took a new shape. Returns the geometry each piece now needs. */
 export function recutPieces(meshes: Readonly<Meshes>, params: HumanParams): Map<Mesh, BufferGeometry> {
   const out = new Map<Mesh, BufferGeometry>();
   for (const name of carriers(meshes)) {
-    if (!guarded.has(meshes['body.skin']) && !Object.keys(meshes).some((id) => isTailoredPiece(id) && id.startsWith(`${name}.`))) continue;
+    if (!guarded.has(meshes['body.skin']) && !(LEGWEAR.test(name) && shod.has(meshes['body.skin'])) && !Object.keys(meshes).some((id) => isTailoredPiece(id) && id.startsWith(`${name}.`))) continue;
     for (const [id, geo] of finish(name, meshes, params, (m) => out.get(m) ?? m.geometry)) if (meshes[id]) out.set(meshes[id], geo);
   }
   return out;

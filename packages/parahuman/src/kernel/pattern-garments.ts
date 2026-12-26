@@ -29,7 +29,9 @@ export type PatternBottomStyle =
   | 'loincloth';
 export type PatternCloakStyle = 'short' | 'long' | 'tabard' | 'poncho' | 'coat' | 'waistcoat' | 'apron';
 export type PatternBeltStyle = 'none' | 'cinched' | 'sash';
-export type PatternBootStyle = 'none' | 'riding-boots' | 'boots' | 'sneakers';
+/** Shoes made on a last that is formed from the foot. */
+export type LastedShoeStyle = 'laced-boots' | 'elastic-boots' | 'button-boots' | 'tall-boots' | 'low-shoes';
+export type PatternBootStyle = 'none' | 'riding-boots' | 'boots' | 'sneakers' | LastedShoeStyle;
 
 export interface TunicPatternOptions {
   /** End a shirt above the hem of the waistcoat worn over it, as one that is tucked in. */
@@ -93,6 +95,13 @@ export interface DrapedGarmentStats {
   coverage?: GarmentCoverageReport;
 }
 
+export interface ShoeOnFoot {
+  /** Whether a point of the skin is out of sight inside a shoe. */
+  hides: (x: number, y: number, z: number) => boolean;
+  /** The outside of each shoe as one plain surface, with three bone shares per point, and the height of its top. */
+  forms: { side: 1 | -1; points: Float32Array; tris: Uint32Array; names: readonly string[]; shares: Float32Array; top: number }[];
+}
+
 export type GarmentKind =
   | 'tunic'
   | 'robe'
@@ -148,7 +157,11 @@ export interface DrapedGarmentResult {
   /** Optional rigid bone binding (e.g. plate armor attached solidly to spine_03, upperarm_l, lowerarm_l, calf_l). */
   rigidBones?: Array<{ bone: string; weight: number }>;
   /** Optional weight transfer strategy hint for builder.ts. */
-  weightMode?: 'all' | 'torso' | 'upperBody' | 'legSplit' | 'rigid';
+  weightMode?: 'all' | 'torso' | 'upperBody' | 'legSplit' | 'rigid' | 'shares';
+  /** For `shares`: three weights per point, and which group of bones they belong to. */
+  shares?: { names: readonly (readonly string[])[]; bones: readonly number[]; shares: Float32Array };
+  /** What a shoe does to the leg inside it and the trousers near it. */
+  shoe?: ShoeOnFoot;
   stats: DrapedGarmentStats;
 }
 

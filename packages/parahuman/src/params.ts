@@ -80,7 +80,10 @@ export type BottomStyle =
   | 'kilt'
   | 'loincloth'
   | 'none';
-export type ShoeStyle = 'sneakers' | 'boots' | 'riding-boots' | 'barefoot';
+export type ShoeStyle = 'sneakers' | 'boots' | 'riding-boots' | 'laced-boots' | 'elastic-boots' | 'button-boots' | 'tall-boots' | 'low-shoes' | 'barefoot';
+export type ToeShape = 'style' | 'round' | 'square' | 'pointed';
+export type ToeCap = 'style' | 'none' | 'plain';
+export type TrouserLegs = 'style' | 'over' | 'tucked';
 export const NEUTRAL_BUST_VOLUME = 0.18;
 export type FacialHair = 'none' | 'stubble' | 'moustache' | 'beard';
 
@@ -287,7 +290,14 @@ export interface HumanParams {
   'outfit.bootHeight': number;
   'outfit.bootCuffHeight': number;
   'outfit.bootFlare': number;
+  'outfit.toeShape': ToeShape;
+  'outfit.toeCap': ToeCap;
+  'outfit.heelHeight': number;
+  'outfit.bootCuff': 'none' | 'turned';
+  'outfit.trouserLegs': TrouserLegs;
   'outfit.shoeColor': string;
+  'outfit.soleColor': string;
+  'outfit.laceColor': string;
   'outfit.accentColor': string;
   'outfit.fit': number;
   'outfit.fullness': number;
@@ -1204,12 +1214,17 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'enum', id: 'outfit.shoes', label: 'Footwear', group: 'outfit', section: 'Footwear',
     default: 'sneakers',
-    description: 'Footwear silhouette. Riding boots fit the MPFB legs and clear tucked trousers/breeches.',
-    affects: 'Shoe upper, sole, cuff height and toe box.',
+    description: 'What is worn on the feet. The first five are made on a last formed from the foot, with a sole, a heel and real fastenings.',
+    affects: 'Shoes, the feet inside them and the trouser legs near them.',
     options: [
-      { value: 'riding-boots', label: 'Riding boots' },
-      { value: 'sneakers', label: 'Sneakers' },
-      { value: 'boots', label: 'Boots' },
+      { value: 'laced-boots', label: 'Laced boots' },
+      { value: 'elastic-boots', label: 'Elastic-sided boots' },
+      { value: 'button-boots', label: 'Button boots' },
+      { value: 'tall-boots', label: 'Tall riding boots' },
+      { value: 'low-shoes', label: 'Low laced shoes' },
+      { value: 'riding-boots', label: 'Riding boots (simple)' },
+      { value: 'sneakers', label: 'Sneakers (simple)' },
+      { value: 'boots', label: 'Boots (simple)' },
       { value: 'barefoot', label: 'Barefoot' },
     ],
   },
@@ -1218,7 +1233,67 @@ export const PARAMS: readonly ParamDef[] = [
     default: '#d6d0c4',
     description: 'Upper and sole base color.',
     affects: 'Shoe shell and toe cap.',
-    swatches: ['#d6d0c4', '#ece7dd', '#2c2b2e', '#6a3f2e', '#4d5a48', '#b35a3f'],
+    swatches: ['#d6d0c4', '#ece7dd', '#2c2b2e', '#6a3f2e', '#4d5a48', '#b35a3f', '#5a3a24', '#33241c'],
+  },
+  {
+    kind: 'enum', id: 'outfit.toeShape', label: 'Toe shape', group: 'outfit', section: 'Footwear',
+    default: 'style',
+    description: 'Shape of the toe. Each style has its own unless one is chosen. The simple footwear ignores it.',
+    affects: 'Front of the shoe and its sole.',
+    options: [
+      { value: 'style', label: 'As the style' },
+      { value: 'round', label: 'Round' },
+      { value: 'square', label: 'Square' },
+      { value: 'pointed', label: 'Pointed' },
+    ],
+  },
+  {
+    kind: 'enum', id: 'outfit.toeCap', label: 'Toe cap', group: 'outfit', section: 'Footwear',
+    default: 'style',
+    description: 'A second layer of leather sewn over the toe. The simple footwear ignores it.',
+    affects: 'Front of the shoe.',
+    options: [
+      { value: 'style', label: 'As the style' },
+      { value: 'none', label: 'None' },
+      { value: 'plain', label: 'Plain' },
+    ],
+  },
+  n('outfit.heelHeight', 'Heel height', 'outfit', 'Footwear', 1, 0, 2, 0.05,
+    'Height of the heel, as a share of what the style usually has. The simple footwear ignores it.', 'Heel, and the slope of the shoe.', { display: 'percent' }),
+  {
+    kind: 'enum', id: 'outfit.bootCuff', label: 'Boot top', group: 'outfit', section: 'Footwear',
+    default: 'none',
+    description: 'Turn the top of a boot down. Folded cuff height sets how far. The simple footwear ignores it.',
+    affects: 'Top of the boot.',
+    options: [
+      { value: 'none', label: 'Plain' },
+      { value: 'turned', label: 'Turned down' },
+    ],
+  },
+  {
+    kind: 'enum', id: 'outfit.trouserLegs', label: 'Trouser legs', group: 'outfit', section: 'Footwear',
+    default: 'style',
+    description: 'Hang trousers over the boots or tuck them in. Tall riding boots and breeches are tucked in unless chosen otherwise. The simple footwear ignores it.',
+    affects: 'Trousers from the boot top down.',
+    options: [
+      { value: 'style', label: 'As the style' },
+      { value: 'over', label: 'Over the boots' },
+      { value: 'tucked', label: 'Tucked in' },
+    ],
+  },
+  {
+    kind: 'color', id: 'outfit.soleColor', label: 'Sole color', group: 'outfit', section: 'Footwear',
+    default: '#2f2119',
+    description: 'Color of sole and heel. The simple footwear ignores it.',
+    affects: 'Sole and heel.',
+    swatches: ['#2f2119', '#17130f', '#5b3d26', '#8a6844'],
+  },
+  {
+    kind: 'color', id: 'outfit.laceColor', label: 'Lace color', group: 'outfit', section: 'Footwear',
+    default: '#2b2019',
+    description: 'Color of laces, elastic and the socks worn with low shoes. The simple footwear ignores it.',
+    affects: 'Laces, elastic and socks.',
+    swatches: ['#2b2019', '#17130f', '#6b5136', '#b9a888'],
   },
   {
     kind: 'color', id: 'outfit.accentColor', label: 'Accent color', group: 'outfit', section: 'Footwear',
@@ -1348,6 +1423,14 @@ export function clampParams(params: HumanParams): HumanParams {
   return next;
 }
 
+/** Whether trousers hang over the boots or are tucked in. Legwear that ends above them does neither. */
+export function trousersAtBoots(params: HumanParams): 'over' | 'tucked' | null {
+  const legs = params['outfit.bottom'];
+  if (legs !== 'trousers' && legs !== 'jeans' && legs !== 'breeches') return null;
+  const chosen = params['outfit.trouserLegs'] ?? 'style';
+  return chosen !== 'style' ? chosen : legs === 'breeches' || params['outfit.shoes'] === 'tall-boots' ? 'tucked' : 'over';
+}
+
 /** Whether a waistcoat is worn as a layer of its own. A figure whose outerwear is the open waistcoat has one already. */
 export const wearsWaistcoat = (params: HumanParams): boolean => (params['outfit.waistcoat'] ?? 'none') !== 'none' && params['outfit.cloak'] !== 'waistcoat';
 
@@ -1364,6 +1447,8 @@ export const MATERIAL_ONLY_PARAMS: ReadonlySet<ParamId> = new Set<ParamId>([
   'outfit.guardColor',
   'outfit.bottomColor',
   'outfit.shoeColor',
+  'outfit.soleColor',
+  'outfit.laceColor',
   'outfit.accentColor',
 ]);
 
