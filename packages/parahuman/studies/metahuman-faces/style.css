@@ -476,3 +476,47 @@ summary {
     grid-template-columns: 1fr 1fr;
   }
 }
+#regions {
+  margin: 14px 0 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#regions button {
+  font-size: 11px;
+  padding: 6px 0;
+}
+#looks {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+#looks button {
+  font-size: 11px;
+  padding: 5px 2px;
+  white-space: nowrap;
+}
+#hint {
+  line-height: 1.5;
+}
+.tools {
+  gap: 6px;
+  padding: 9px 12px;
+}
+.tools button {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+#reference {
+  padding: 7px 5px;
+}
+@media (max-height: 800px) and (min-width: 821px) {
+  #regions {
+    margin: 8px 0 4px;
+  }
+  #hint {
+    margin-top: 5px;
+  }
+  .slider {
+    min-height: 26px;
+  }
+}

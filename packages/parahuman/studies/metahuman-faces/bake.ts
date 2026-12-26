@@ -1,7 +1,7 @@
 import { openClothDevice } from '../../src/cloth/solver';
 import { ambientOcclusion, skinTopology, smoothField } from '../../src/skin/fields';
 import { BufferGeometry, BufferAttribute } from 'three';
-import { skin, type Mesh, type Frame } from './model';
+import { skin, type Mesh } from './model';
 import { mm, readModel, structure } from './structure';
 import { registration, tissue } from './tissue';
 
@@ -37,10 +37,18 @@ export function lighting(mesh: Mesh, base: Float32Array) {
   return Uint8Array.from(smoothField(topology, light, 1, 2), (v) => Math.round(255 * v));
 }
 
-export async function bake(gpu: GPU, inputs: Inputs, names: string[], store: (result: Omit<Frame, 'light'>) => void) {
+export async function bake(
+  gpu: GPU,
+  inputs: Inputs,
+  names: string[],
+  store: (result: { name: string; base: Float32Array; fields: Record<string, Float32Array> }) => void,
+  upperOnly = false,
+) {
   const model = readModel(inputs.model);
   const surface = skin(inputs.meshes[0]);
   const vertices = registration(mm(model.mean), surface, inputs.fixed);
+  const shift = 78;
+  const upper = registration(mm(model.mean), surface, inputs.fixed, shift);
   const hardware = await openClothDevice(gpu);
   // Without hardware NeDO there are no settled fields to export.
   if (!hardware) throw Error('Face preparation needs a hardware WebGPU adapter for NeDO.');
@@ -50,9 +58,14 @@ export async function bake(gpu: GPU, inputs: Inputs, names: string[], store: (re
     for (const name of names) {
       const { positions, rotations } = inputs.read(name);
       const base = mm(positions);
-      const bones = structure(model, surface, inputs.markers, rotations, inputs.fixed);
-      const fat = await tissue(device, surface, vertices, base, inputs.fixed);
-      store({ name, base, fields: { ...bones, ...fat } });
+      const lower = upperOnly
+        ? {}
+        : {
+            ...structure(model, surface, inputs.markers, rotations, inputs.fixed),
+            ...(await tissue(device, surface, vertices, base, inputs.fixed)),
+          };
+      const orbit = await tissue(device, surface, upper, base, inputs.fixed, shift);
+      store({ name, base, fields: { ...lower, ...orbit } });
     }
   } finally {
     device.destroy();

@@ -29,6 +29,7 @@ const fragmentShader = `
 varying vec3 n,local;
 varying vec2 info;
 uniform vec3 eye;
+uniform float irisScale;
 uniform int part;
 uniform bool showChange;
 void main(){
@@ -41,7 +42,7 @@ void main(){
   float ao=info.x;
   if(part==1){skin=vec3(.15,.106,.081);ao=.65;}
   if(part>1){
-    float r=length(local.xy-eye.xy);
+    float r=length(local.xy-eye.xy)/irisScale;
     vec3 iris=mix(vec3(.028,.038,.039),vec3(.119,.156,.15),smoothstep(2.,4.6,r));
     iris*=1.-.75*smoothstep(4.65,5.9,r);
     iris=mix(vec3(.007),iris,smoothstep(1.8,2.3,r));
@@ -49,7 +50,7 @@ void main(){
     ao=.73-.29*smoothstep(1.6,5.5,local.y-eye.y);
     shine=13.*pow(shine,12.);
   }
-  if(showChange && part==0){
+  if(showChange){
     float t=clamp(info.y/8.,0.,1.);
     skin=mix(vec3(.158,.211,.255),vec3(.057,.679,.625),smoothstep(0.,.31,t));
     skin=mix(skin,vec3(1.,.689,.236),smoothstep(.31,.62,t));
@@ -82,7 +83,12 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
     const mat = new ShaderMaterial({
       vertexShader,
       fragmentShader,
-      uniforms: { part: { value: part }, eye: { value: new Vector3() }, showChange: { value: false } },
+      uniforms: {
+        part: { value: part },
+        eye: { value: new Vector3() },
+        irisScale: { value: 1 },
+        showChange: { value: false },
+      },
     });
     const obj = new Surface(geo, mat);
     obj.frustumCulled = false;
@@ -107,11 +113,15 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
           center.z += pos.getZ(i);
         }
         center.divideScalar(mesh.count);
+        const pivot = 3 * meshes[0].anatomy!.eyes[id - 2].joint;
+        const radius = (p: Float32Array) =>
+          Math.hypot(p[start] - p[pivot], p[start + 1] - p[pivot + 1], p[start + 2] - p[pivot + 2]);
+        mat.uniforms.irisScale.value = radius(points) / radius(frame.base);
       }
-      if (id !== 0) continue;
+      if (id !== 0 && !reference) continue;
       for (let i = 0; i < mesh.count; i++) {
         const j = start + 3 * i;
-        const ao = 0.12 + 0.88 * (frame.light[i] / 255) ** 1.35;
+        const ao = id === 0 ? 0.12 + 0.88 * (frame.light[i] / 255) ** 1.35 : 1;
         info.setXY(
           i,
           ao,
@@ -143,12 +153,18 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
     angle: number,
     pitch: number,
     zoom: number,
+    close: boolean,
     reference?: Float32Array,
   ) {
     prepare(frame, points, reference);
     const { x, y, width: w, height: h } = rect;
-    const half = Math.max(138, (118 * h) / w) / zoom;
+    const half = (close ? Math.max(38, (69 * h) / w) : Math.max(150, (118 * h) / w)) / zoom;
     const center = new Vector3(0, -6, 23);
+    if (close) {
+      const [l, r] = meshes[0].anatomy!.eyes.map((e) => new Vector3().fromArray(frame.base, 3 * e.joint));
+      center.lerpVectors(l, r, 0.5 + 0.5 * Math.sin(angle));
+      center.z += 6;
+    }
     camera.left = (-half * w) / h;
     camera.right = -camera.left;
     camera.top = half;

@@ -4,7 +4,21 @@ import { join } from 'node:path';
 import { Mesh, Vector3 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import '../../test/node-file-reader';
-import { blank, bones, keys, pads, targets, skin, evaluate, looks, tissueMl, type Recipe } from './model';
+import {
+  blank,
+  bones,
+  controls,
+  keys,
+  pads,
+  targets,
+  skin,
+  evaluate,
+  looks,
+  tissueMl,
+  loadSettings,
+  type Recipe,
+} from './model';
+import { checkFit, eyeCases } from './check-eyes';
 import { decode, topology, type Catalog } from './pack';
 import { exportFace } from './render';
 
@@ -21,12 +35,38 @@ export async function check(out: string) {
   };
   const meshes = topology(read('topology')),
     model = skin(meshes[0]);
+  const first = catalog.names[0],
+    second = catalog.names[1];
+  const v1 = {
+    format: 'studio-face-study/1',
+    first,
+    second,
+    recipe: {
+      cheekWidth: 3,
+      cheekHeight: 1.5,
+      cheekDepth: 1.5,
+      jawWidth: 3,
+      chinDepth: 2,
+      chinLength: 0,
+      malar: 0,
+      buccal: -3,
+      jowl: 0,
+      drape: 0.75,
+    },
+  };
+  assert.deepEqual(loadSettings(JSON.stringify(v1), catalog.names)?.recipe, looks.Sculpted);
+  for (const recipe of Object.values(looks)) {
+    const saved = JSON.stringify({ format: 'studio-face-study/2', first, second, recipe });
+    assert.deepEqual(loadSettings(saved, catalog.names), { first, second, recipe });
+  }
   assert.equal(new Set(catalog.names).size, 29);
   assert.deepEqual(
     meshes.map((m) => m.count),
     [24049, 4246, 770, 770],
   );
-  const cases: Record<string, Recipe> = { blank, ...looks };
+  const cases: Record<string, Recipe> = { blank, ...looks, ...eyeCases };
+  for (const k of keys(controls))
+    for (const sign of [1, -1]) cases[k + sign] = { ...blank, [k]: sign * controls[k][1] };
   for (const key of keys(bones)) for (const amount of [-6, 6]) cases[key + amount] = { ...blank, [key]: amount };
   for (const key of keys(pads)) {
     cases[key + '-full'] = { ...blank, [key]: targets[key], drape: 0 };
@@ -41,6 +81,7 @@ export async function check(out: string) {
   }
   cases.redistributed = { ...blank, malar: -4, buccal: -2, jowl: 6 };
   const { tri, offset, end } = model;
+  const anatomy = meshes[0].anatomy!;
   const a = new Vector3(),
     b = new Vector3(),
     c = new Vector3(),
@@ -68,6 +109,7 @@ export async function check(out: string) {
     const rest = new Float64Array(tri.length);
     for (let i = 0; i < tri.length; i += 3) face(x, i).toArray(rest, i);
     const samples = new Map<string, Float32Array>();
+    const checkEyes = checkFit(meshes, frame);
     for (const [label, r] of Object.entries(cases)) {
       const { points, edited, structure } = evaluate(model, frame, r);
       const id = name + ' ' + label;
@@ -78,15 +120,21 @@ export async function check(out: string) {
           id + ' ineffective',
         );
       assert.ok(points.every(Number.isFinite), id);
-      assert.deepEqual(points.subarray(end), frame.base.subarray(end), id + ' changed teeth or eyeballs');
-      for (const vertex of catalog.fixed)
+      const teeth = meshes[1];
+      for (let i = 3 * teeth.offset; i < 3 * (teeth.offset + teeth.count); i++) {
+        const shift = i % 3 === 1 ? r.mouthHeight : i % 3 === 2 ? r.muzzle : 0;
+        if (Math.abs(points[i] - frame.base[i] - shift) > 0.0001) assert.fail(id + ' distorted teeth');
+      }
+      checkEyes(label, points, r);
+      const fixed = keys(controls).some((k) => r[k]) ? anatomy.seam : catalog.fixed;
+      for (const vertex of fixed)
         for (let i = 3 * vertex; i < vertex * 3 + 3; i++)
           assert.equal(edited[i], x[i], id + ' moved locked vertex ' + vertex);
       for (let i = 0; i < tri.length; i += 3) {
         const n = face(edited, i);
         if (n.x * rest[i] + n.y * rest[i + 1] + n.z * rest[i + 2] <= 0) assert.fail(id + ' folded triangle ' + i / 3);
       }
-      const target = r.malar + r.buccal + r.jowl;
+      const target = keys(pads).reduce((sum, k) => sum + r[k], 0);
       const error = Math.abs(tissueMl(model, structure, edited) / 2 - target);
       drift = Math.max(drift, error);
       assert.ok(error < 0.05, id + ' tissue error ' + error + ' mL per side');
@@ -95,9 +143,15 @@ export async function check(out: string) {
     for (const pad of keys(pads)) {
       const up = samples.get(pad + '-full')!,
         down = samples.get(pad + '-settled')!;
-      let travel = 0;
-      for (let i = 1; i < up.length; i += 3) travel = Math.max(travel, up[i] - down[i]);
-      assert.ok(travel > 0.2, name + ' ' + pad + ' gravity travel ' + travel);
+      // Compare gravity travel per added mL. The under-eye pad holds
+      // only 2 mL while the lower cheek accepts 13 mL.
+      let travel = 0,
+        rise = 0;
+      for (let i = 1; i < up.length; i += 3) {
+        travel = Math.max(travel, up[i] - down[i]);
+        rise = Math.max(rise, down[i] - up[i]);
+      }
+      assert.ok(travel > 0.05 * targets[pad] && travel > 2 * rise, name + ' ' + pad + ' gravity travel ' + travel);
     }
     for (const [control, marker, axis, sign] of [
       ['cheekWidth', 'cheekbone_L', 0, 1],
@@ -115,8 +169,8 @@ export async function check(out: string) {
     }
     // Round-trip the actual export through a second reader, including all
     // UV splits and millimetre-to-metre conversion.
-    const { points } = evaluate(model, frame, looks.Sculpted);
-    const glb = await exportFace(meshes, points, name, looks.Sculpted);
+    const { points } = evaluate(model, frame, eyeCases.coupled);
+    const glb = await exportFace(meshes, points, name, eyeCases.coupled);
     const { scene } = await loader.parseAsync(glb, '');
     for (const m of meshes) {
       const node = scene.getObjectByName(m.name) as Mesh;

@@ -99,10 +99,61 @@ export function sources() {
   // extend behind the visible lip and eyelid curves. Moving those hidden
   // folds separately from their opposite surfaces can open a seam.
   const head = dna.meshes.get(0);
+  // Semantic attachment indices in the same space as the identity model.
+  const landmarks = json('face_landmarks');
+  const gizmos = json('landmarks_config');
+  const point = (name) => landmarks[name].vID + meshes[0].offset;
+  const curve = (name) => landmarks[name].vIDs.map((id) => id + meshes[0].offset);
+  meshes[0].anatomy = {
+    eyes: ['L', 'R'].map((side, i) => {
+      const key = side.toLowerCase();
+      return {
+        joint: dna.jointNames.indexOf('FACIAL_' + side + '_Eye'),
+        upper: curve('crv_eyelid_upper_' + key),
+        lower: curve('crv_eyelid_lower_' + key),
+        inner: point('pt_eye_corner_inner_' + key),
+        outer: point('pt_eye_corner_outer_' + key),
+        mesh: i + 2,
+      };
+    }),
+    upperLip: point('pt_lip_upper_outer_m'),
+    lowerLip: point('pt_lip_lower_outer_m'),
+    seal: [...landmarks.inner_lips.upperlip_zipper, ...landmarks.inner_lips.lowerlip_zipper].map(
+      (id) => id + meshes[0].offset,
+    ),
+    corners: [point('pt_mouth_corner_l'), point('pt_mouth_corner_r')],
+    nose: dna.jointNames.indexOf('FACIAL_C_NoseTip'),
+    bridge: gizmos.gizmo_nose.vID + meshes[0].offset,
+    nostrils: [...curve('crv_nostril_l'), ...curve('crv_nostril_r')],
+    earTips: ['L', 'R'].map((side) => gizmos['gizmo_ear_' + side].vID + meshes[0].offset),
+    earRoots: [point('pt_ear_heel_l'), point('pt_ear_heel_r')],
+    // Ear influences distinguish the pinna from the nearby scalp.
+    earWeights: head.skinWeights.map(({ jointIndices, weights }) =>
+      Math.round(
+        255 * jointIndices.reduce((sum, id, k) => sum + (/_Ear\d*$/.test(dna.jointNames[id]) ? weights[k] : 0), 0),
+      ),
+    ),
+    seam: json('masks_face').neck_seam.map(([i]) => i),
+  };
   const fade = (t) => {
     t = Math.min(1, Math.max(0, t));
     return t * t * (3 - 2 * t);
   };
+  // The broad cheek controls stop below the orbital rim. For a small
+  // under-eye pad follow the actual lower lid instead, tapering through
+  // the tissue between the lash line and the upper cheek.
+  const lower = meshes[0].anatomy.eyes.flatMap((e) => e.lower.map((v) => v - meshes[0].offset));
+  meshes[0].infraorbital = Uint8Array.from(head.px, (value, i) => {
+    const y = head.py[i] * 10 - 1470;
+    if (y > 18 || y < -30 || head.pz[i] < 4) return 0;
+    let d2 = Infinity;
+    for (const id of lower)
+      d2 = Math.min(
+        d2,
+        (value - head.px[id]) ** 2 + (head.py[i] - head.py[id]) ** 2 + (head.pz[i] - head.pz[id]) ** 2,
+      );
+    return Math.round(255 * fade((Math.sqrt(d2) * 10 - 1.75) / 10) * fade((18 - y) / 10));
+  });
   meshes[0].mobility = Uint8Array.from(head.px, (value, i) => {
     const x = Math.abs(value * 10),
       y = head.py[i] * 10 - 1470,
@@ -120,13 +171,13 @@ export function sources() {
     .map((f) => f.slice(0, -7))
     .sort();
   const markers = Object.fromEntries(
-    Object.entries(json('landmarks_config'))
+    Object.entries(gizmos)
       .filter(([k]) => k.startsWith('gizmo_'))
       .map(([k, v]) => [k.slice(6), v.vID + meshes[0].offset]),
   );
   // Eye, lip, ear and neck constraints are registered on the shared skin.
-  const fixed = [...json('masks_face').neck_seam.map(([id]) => id)];
-  for (const [key, value] of Object.entries(json('face_landmarks'))) {
+  const fixed = [...meshes[0].anatomy.seam];
+  for (const [key, value] of Object.entries(landmarks)) {
     if (value.mesh === 'head_lod0_mesh' && /^crv_(lip|eyelid|ear)/.test(key)) fixed.push(...value.vIDs);
   }
   return {

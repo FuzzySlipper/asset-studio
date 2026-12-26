@@ -25,12 +25,17 @@
             <button value="compare">Compare</button>
             <button value="all" id="all">All faces</button>
           </nav>
+          <nav id="focus" aria-label="Detail">
+            <button value="face" aria-pressed="true">Face</button>
+            <button value="eyes">Eyes</button>
+            <button value="section">Section</button>
+          </nav>
           <nav id="angle" aria-label="View">
             <button value="0">Front</button><button value="35">¾</button><button value="90">Side</button>
           </nav>
           <select id="reference" aria-label="Left reference">
             <option value="base">Original left</option>
-            <option value="structure">Structure only left</option>
+            <option value="structure">Structure left</option>
             <option value="unsettled">Gravity off left</option>
           </select>
           <button id="change" aria-pressed="false">Show change</button>
@@ -66,18 +71,23 @@
           <button id="clear">Clear edits</button>
         </div>
         <div id="looks"></div>
-        <div class="row group">
-          <h2>Structure</h2>
-          <button id="reset-bones">Reset</button>
+        <nav id="regions" aria-label="Control group">
+          <button value="orbit">Eyes</button><button value="nose">Nose</button><button value="mouth">Mouth</button>
+          <button value="bones">Jaw &amp; cheeks</button><button value="skull">Head &amp; ears</button
+          ><button value="pads">Soft tissue</button>
+        </nav>
+        <div class="row">
+          <h2 id="group-label"></h2>
+          <button id="reset-group">Reset group</button>
         </div>
-        <div id="bones"></div>
-        <div class="row group">
-          <h2>Soft tissue · NeDO</h2>
-          <button id="reset-pads">Reset</button>
+        <div id="sliders"></div>
+        <div id="settling">
+          <label class="settle"
+            ><input id="gravity" type="checkbox" checked /> Settle added tissue under gravity</label
+          >
+          <div id="drape"></div>
         </div>
-        <div id="pads"></div>
-        <label class="settle"><input id="gravity" type="checkbox" checked /> Settle added tissue under gravity</label>
-        <div id="drape"></div>
+        <p id="hint"></p>
         <details>
           <summary>How to compare</summary>
           <p>
@@ -85,8 +95,9 @@
             same tissue without gravity. Select a face in the gallery to see it alone. A is the export target.
           </p>
           <p>
-            Structure values are landmark targets in millimetres. Width is the outward movement per side. The model
-            adjusts nearby skin and joint positions together.
+            Width and spacing are per side. Socket depth moves the eye back and changes lid exposure and brow relief.
+            Eyes zooms to both sockets. Section slices the right globe and lids through the current eye pivot. The eye
+            readout measures horizontal center spacing and lid opening at the right pupil.
           </p>
           <p>
             Volumes are per side. Positive values use precomputed NeDO pressure and gravity. Negative values scale the

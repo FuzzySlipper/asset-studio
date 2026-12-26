@@ -16,7 +16,7 @@ The [offline anatomy study](../../packages/parahuman/studies/gnm-anatomy/README.
 
 Run `pnpm --filter @asset-studio/parahuman extract-metahuman` to refresh the Studio body packs from the local install. See [MetaHuman extraction](../parahuman/body-kernels.md#metahuman-base-extraction-local-ue-install) for the single-archetype and source directory flags.
 
-For the [face study](../../packages/parahuman/studies/metahuman-faces/README.md), run `node packages/parahuman/studies/metahuman-faces/build.mjs --install` and `node packages/parahuman/studies/metahuman-faces/check.mjs`. The optional Body Library link opens the installed standalone study. Use `--viewer-only --install` to refresh the UI from already baked face data.
+For the [face study](../../packages/parahuman/studies/metahuman-faces/README.md), run `node packages/parahuman/studies/metahuman-faces/build.mjs --install` and `node packages/parahuman/studies/metahuman-faces/check.mjs`. The optional Body Library link opens the installed standalone study. Use `--reuse --install` to upgrade a lower-face bake with the orbital landmarks and upper-face NeDO responses. Use `--viewer-only --install` for later UI changes.
 
 ## Rebuilding Parahuman Packs After MPFB2 Target/Slider Changes
 
@@ -120,6 +120,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-26: Expanded face study with coupled eye pivots, globe and lids, a right-eye section, cranium, ear, brow, nose and lip controls, and NeDO temple, brow and under-eye pads. Version 1 recipes retain their old geometry. Verified 2,842 shapes and 29 static GLBs. On Ada, +5 mm socket depth moved the globe back 4.1 mm and narrowed the right opening from 9.17 to 7.86 mm.
 - 2026-12-26: Face study adds 29 local UE 5.8.4 identities, six structural controls and per-preset NeDO upper cheek, lower cheek and jawline pads. All 1,397 stored model values per face matched the editor API within 1e-6. The 29-face NeDO bake took 422 s on the RX 9070 XT. Checked 870 shapes and 29 head GLBs with peak paired volume error below 0.008 mL per side. The optional face-study.html lives outside runtime packs.
 - 2026-12-25: Body Library now allows tangential slide at the rib wall using the existing six-layer NeDO fields. On f_med_nrw at 3.32 L, Natural, 75% drape and zero projection, support and lift, the share of added volume below 70% of the hip-to-shoulder rise changed from 51% to 73%. The checks cover 2,232 shapes and 216 GLBs. Re-export custom bust edits for the new contours. No new preparation is needed with six-layer packs.
 - 2026-12-25: Extended Bust volume to a four-litre paired target at reference height and added independent projection and drape. Rebuild legacy fields with build.mjs --reuse before installing them. The six-layer NeDO grids use 20,592 tetrahedra per pad. On f_med_nrw at maximum volume and 35% projection, raising drape from zero to full lowered the frontmost point by 38 mm with identical support and lift. Verified the saved Titan GLB was unchanged.

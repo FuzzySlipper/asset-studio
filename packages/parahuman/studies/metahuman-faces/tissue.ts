@@ -1,10 +1,10 @@
 import { createWorld } from 'nedo-web-sim';
 import { Vector3 } from 'three';
 import { addCell, smooth, smoothDelta, vector } from '../gnm-anatomy/geometry';
-import { keys, pads, targets, tissueMl, type Skin, type Pad, type Fields } from './model';
+import { keys, lowerPads, upperPads, targets, tissueMl, type Skin, type Pad, type Fields } from './model';
 
-// Curved sheets between the mouth and ear, from under the jaw up to
-// the lower orbital rim. All simulation coordinates are in metres.
+// Two curved sheets per side use the same grid. The second is registered
+// 78 mm higher, across the orbital rims and temple. The solver uses metres.
 const W = 23,
   H = 25,
   N = W * H,
@@ -36,8 +36,14 @@ for (let k = 1; k <= layers; k++) for (const i of rim) anchors.push(i + k * N);
 function mask(pad: Pad, a: number, y: number) {
   // Locations in the neutral registration. Upper fat lies forward
   // of the cheekbone, the jowl wraps under the jaw beside the chin.
-  const [center, h, span, rise] =
-    pad === 'malar' ? [0.65, -13, 0.49, 27] : pad === 'buccal' ? [0.82, -41, 0.6, 36] : [0.71, -67, 0.55, 26];
+  const [center, h, span, rise] = {
+    malar: [0.65, -13, 0.49, 27],
+    buccal: [0.82, -41, 0.6, 36],
+    jowl: [0.71, -67, 0.55, 26],
+    temple: [1.25, 34, 0.49, 37],
+    underEye: [0.47, 5, 0.39, 16],
+    browPad: [0.49, 45, 0.49, 19],
+  }[pad];
   return Math.max(0, 1 - ((a - center) / span) ** 2 - ((y - h - 10 * (a - center)) / rise) ** 2) ** 1.6;
 }
 
@@ -48,13 +54,13 @@ interface Vertex {
   side: number;
   r: number;
 }
-export function registration(mean: Float32Array, skin: Skin, lock: number[]) {
+export function registration(mean: Float32Array, skin: Skin, lock: number[], shift = 0) {
   const vertices: Vertex[] = [];
   const fixed = new Set(lock);
   for (let i = skin.offset; i < skin.end; i += 3) {
     const a = Math.atan2(Math.abs(mean[i]), mean[i + 2] - 26);
     const x = u(a),
-      y = v(mean[i + 1]),
+      y = v(mean[i + 1] - shift),
       id = (i - skin.offset) / 3;
     if (x < 0 || x >= W - 1 || y < 0 || y >= H - 1 || fixed.has(id)) continue;
     vertices.push({ id, x, y, side: mean[i] > 0 ? 1 : -1, r: Math.hypot(mean[i], mean[i + 2] - 26) });
@@ -69,7 +75,7 @@ export function registration(mean: Float32Array, skin: Skin, lock: number[]) {
   return vertices.filter((p) => p.r >= envelope[Math.round(p.y) * W + Math.round(p.x)] - 5);
 }
 
-function fit(verts: Vertex[], base: Float32Array, side: number) {
+function fit(verts: Vertex[], base: Float32Array, side: number, shift: number) {
   const ids = verts.filter((p) => p.side === side);
   const rest = new Float32Array(3 * N);
   const directions = new Float32Array(3 * N);
@@ -90,9 +96,13 @@ function fit(verts: Vertex[], base: Float32Array, side: number) {
   }
   for (let i = 0; i < N; i++) {
     const a = angle(i % W),
-      y = level(Math.floor(i / W));
+      y = level(Math.floor(i / W)) + shift;
     const r = mass[i] ? radius[i] / mass[i] : 70;
-    const dir = new Vector3(Math.sin(a), -0.53 * smooth(-48, -93, y), Math.cos(a)).normalize();
+    const dir = new Vector3(
+      Math.sin(a),
+      shift ? 0.28 * smooth(28, 80, y) : -0.53 * smooth(-48, -93, y),
+      Math.cos(a),
+    ).normalize();
     dir.toArray(directions, 3 * i);
     rest.set([r * Math.sin(a) * 0.001, y * 0.001, (26 + r * Math.cos(a)) * 0.001], 3 * i);
   }
@@ -114,7 +124,11 @@ function fit(verts: Vertex[], base: Float32Array, side: number) {
         t = y - row;
       const a = angle(x),
         h = level(y);
-      const weight = smooth(0.2, 0.49, a) * smooth(1.56, 1.22, a) * smooth(10, -5, h) * smooth(-95, -82, h);
+      const weight =
+        smooth(0.2, shift ? 0.36 : 0.49, a) *
+        smooth(1.56, shift ? 1.32 : 1.22, a) *
+        smooth(10, -5, h) *
+        smooth(-95, -82, h);
       for (let d = 0; d < 3; d++) {
         const i = (row * W + col) * 3 + d,
           j = i + 3 * W;
@@ -124,7 +138,7 @@ function fit(verts: Vertex[], base: Float32Array, side: number) {
       }
     }
   }
-  return { rest, directions, area, transfer };
+  return { rest, directions, area, transfer, shift };
 }
 type Patch = ReturnType<typeof fit>;
 async function run(world: Awaited<ReturnType<typeof createWorld>>, device: GPUDevice, steps: number) {
@@ -136,7 +150,7 @@ async function run(world: Awaited<ReturnType<typeof createWorld>>, device: GPUDe
 
 // Solve each pressure footprint against a tethered elastic skin. Recover
 // the target millilitres on the actual face, after transfer and smoothing.
-async function inflate(device: GPUDevice, patches: Patch[]) {
+async function inflate(device: GPUDevice, patches: Patch[], zones: Pad[]) {
   const world = await createWorld({
     device,
     fixedDt: 1 / 240,
@@ -146,7 +160,7 @@ async function inflate(device: GPUDevice, patches: Patch[]) {
   });
   try {
     const sheets = patches.flatMap(({ rest, directions, area }, side) =>
-      keys(pads).map((key) => {
+      zones.map((key) => {
         const sheet = world.addCloth({
           positions: rest,
           triangles,
@@ -168,7 +182,7 @@ async function inflate(device: GPUDevice, patches: Patch[]) {
             stiffness: 32000 * a * support,
           });
           vector(directions, i)
-            .multiplyScalar(380 * a * mask(key, angle(i % W), h))
+            .multiplyScalar(380 * a * mask(key, angle(i % W), h + patches[side].shift))
             .toArray(forces, 3 * i);
         });
         sheet.setExternalForces(forces);
@@ -188,12 +202,17 @@ async function inflate(device: GPUDevice, patches: Patch[]) {
   }
 }
 
-function cage({ rest, directions }: Patch, delta?: Float32Array) {
+function cage({ rest, directions, shift }: Patch, delta?: Float32Array) {
   const positions = new Float32Array(3 * N * (layers + 1));
   for (let i = 0; i < N; i++) {
     const y = level(Math.floor(i / W));
     const p = vector(rest, i);
-    const inner = p.clone().addScaledVector(vector(directions, i), -0.009 - 0.006 * smooth(8, -42, y));
+    const inner = p
+      .clone()
+      .addScaledVector(
+        vector(directions, i),
+        shift ? -0.006 - 0.003 * smooth(0, 1, angle(i % W)) : -0.009 - 0.006 * smooth(8, -42, y),
+      );
     if (delta) p.add(vector(delta, i));
     for (let k = 0; k <= layers; k++)
       inner
@@ -253,9 +272,17 @@ async function settle(device: GPUDevice, patches: Patch[], growth: Growth[]) {
   }
 }
 
-export async function tissue(device: GPUDevice, skin: Skin, ids: Vertex[], base: Float32Array, locked: number[]) {
+export async function tissue(
+  device: GPUDevice,
+  skin: Skin,
+  ids: Vertex[],
+  base: Float32Array,
+  locked: number[],
+  shift = 0,
+) {
   const source = base.subarray(skin.offset, skin.end);
-  const patches = [fit(ids, source, 1), fit(ids, source, -1)];
+  const zones: Pad[] = shift ? keys(upperPads) : keys(lowerPads);
+  const patches = [fit(ids, source, 1, shift), fit(ids, source, -1, shift)];
   function transfer(data: Growth[], key: Pad) {
     const d = new Float32Array(skin.end);
     const local = d.subarray(skin.offset);
@@ -265,8 +292,8 @@ export async function tissue(device: GPUDevice, skin: Skin, ids: Vertex[], base:
     return d;
   }
   const fields = {} as Pick<Fields, Pad | `${Pad}Fall`>;
-  const growth = await inflate(device, patches);
-  for (const key of keys(pads)) {
+  const growth = await inflate(device, patches, zones);
+  for (const key of zones) {
     const field = transfer(growth, key);
     let scale = 1;
     for (let trial = 0; trial < 4; trial++) {
@@ -280,7 +307,7 @@ export async function tissue(device: GPUDevice, skin: Skin, ids: Vertex[], base:
     fields[key] = field.map((v) => (v * scale) / targets[key]);
   }
   const fall = await settle(device, patches, growth);
-  for (const key of keys(pads)) {
+  for (const key of zones) {
     fields[(key + 'Fall') as `${Pad}Fall`] = transfer(fall, key).map((v) => v / targets[key]);
   }
   return fields;

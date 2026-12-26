@@ -16,10 +16,10 @@ const pack = (frame) => join(inputs, frame + '.gz');
 const catalog = join(inputs, 'catalog.json');
 mkdirSync(inputs, { recursive: true });
 
-function writeFrame({ name, base, fields }) {
+function writeFrame({ name, base, fields }, previous) {
   // Store the original positions at full precision. A wrapped or NaN
   // displacement would bake the wrong face for the same saved recipe.
-  const buffers = [Buffer.from(base.buffer)];
+  const buffers = [previous || Buffer.from(base.buffer)];
   for (const [key, d] of Object.entries(fields)) {
     if (!d.every((v) => Math.abs(v) < 3.2767)) throw Error(name + ' invalid response ' + key);
     buffers.push(Buffer.from(Int16Array.from(d, (v) => Math.round(v * 10000)).buffer));
@@ -31,10 +31,23 @@ function writeFrame({ name, base, fields }) {
 
 async function prepare() {
   const src = sources();
-  const needsBake = (name) => !flag('reuse') || !existsSync(pack(name));
+  const lastMesh = src.meshes.at(-1);
+  const restLength = 12 * (lastMesh.offset + lastMesh.count);
+  const fieldLength = 6 * (src.meshes[0].offset + src.meshes[0].count);
+  // Migrate a prepared lower-face study without recalculating the six
+  // structural and six cheek fields. A resumed run may contain both sizes.
+  const previous = flag('reuse') && existsSync(catalog) ? JSON.parse(readFileSync(catalog)) : null;
+  const cachedSize = (name) => {
+    if (!previous || !existsSync(pack(name))) return 0;
+    const bytes = readFileSync(pack(name));
+    return bytes.readUInt32LE(bytes.length - 4);
+  };
+  const cached = new Map(src.names.map((n) => [n, cachedSize(n)]));
+  const upgrade = src.names.filter((n) => cached.get(n) === restLength + fieldLength * 12);
+  const needsBake = (name) => cached.get(name) !== restLength + fieldLength * 18 && !upgrade.includes(name);
   const names = src.names.filter(needsBake);
   const toLight = src.names.filter((name) => needsBake(name) || !existsSync(pack(name + '.light')));
-  if (toLight.length) {
+  if (toLight.length || upgrade.length) {
     const outfile = join(inputs, 'bake.mjs');
     await build({
       entryPoints: [join(here, 'bake.ts')],
@@ -55,23 +68,35 @@ async function prepare() {
       ],
     });
     const { bake, lighting } = await import(pathToFileURL(outfile));
-    if (names.length) {
+    if (names.length || upgrade.length) {
       const { create, globals } = await import('webgpu');
       Object.assign(globalThis, globals);
       const gpu = create([]);
-      await bake(gpu, src, names, (frame) => {
-        writeFrame(frame);
-        console.log('Baked', frame.name);
-        writeFileSync(
-          catalog,
-          JSON.stringify({
-            names: src.names,
-            fields: Object.keys(frame.fields),
-            markers: src.markers,
-            fixed: src.fixed,
-          }),
-        );
-      });
+      for (const [batch, partial] of [
+        [upgrade, true],
+        [names, false],
+      ])
+        if (batch.length)
+          await bake(
+            gpu,
+            src,
+            batch,
+            (frame) => {
+              const old = partial ? gunzipSync(readFileSync(pack(frame.name))) : undefined;
+              writeFrame(frame, old);
+              console.log('Baked', frame.name);
+              writeFileSync(
+                catalog,
+                JSON.stringify({
+                  names: src.names,
+                  fields: [...(partial ? previous.fields.slice(0, 12) : []), ...Object.keys(frame.fields)],
+                  markers: src.markers,
+                  fixed: src.fixed,
+                }),
+              );
+            },
+            partial,
+          );
     }
     const last = src.meshes.at(-1);
     for (const name of toLight) {
@@ -88,6 +113,10 @@ async function prepare() {
 
 async function page() {
   const data = JSON.parse(readFileSync(catalog));
+  // An old or interrupted bake lacks the eye registration or the NeDO
+  // fields. Don't replace a working viewer with mismatched frame data.
+  if (!data.fields.includes('underEyeFall') || !JSON.parse(gunzipSync(readFileSync(pack('topology'))))[0].anatomy)
+    throw Error('Run the face study build with --reuse to prepare the upper face before repacking.');
   const text = (name) => readFileSync(join(here, name), 'utf8');
   const script = await build({ entryPoints: [join(here, 'viewer.ts')], minify: true, bundle: true, write: false });
   const blocks = ['topology', ...data.names, ...data.names.map((n) => n + '.light')]
