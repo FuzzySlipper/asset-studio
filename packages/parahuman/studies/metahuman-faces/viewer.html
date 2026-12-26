@@ -78,6 +78,13 @@
           <select id="bodyB" aria-label="Body B"></select>
         </div>
         <p id="note"></p>
+        <div id="game-export" class="row">
+          <select id="game-profile" aria-label="Parahuman rig">
+            <option value="mpfb-123">Parahuman · full body</option>
+            <option value="mpfb-57-fps">FPS · limbs only</option>
+          </select>
+          <button id="game" title="Export A on the selected Motion Builder rig">Game GLB</button>
+        </div>
         <div class="row group" id="motion-bar">
           <button id="motion" aria-expanded="false" aria-controls="performance">Facial motion</button>
           <button id="play" title="Play or pause the selected study">▶ Play</button>
@@ -205,6 +212,11 @@
             maps. The training kit stays in the preview. Head GLB saves a plain static head. Animated character GLB
             includes the expression loop, Blink, Gaze, Smile, Scowl, Jaw and Speech on A. Use Save audio in Speech and
             start the FLAC at the beginning of the Speech clip.
+          </p>
+          <p>
+            Game GLB fits A to Motion Builder. Full body keeps eye joints, blink and two talking shapes.
+            FPS exports arms and legs on the 57-joint profile. Use the GLB as your reference rig
+            for a matching motion pack. Neither includes study animation or the preview outfit.
           </p>
         </details>
       </aside>

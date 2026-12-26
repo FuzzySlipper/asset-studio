@@ -301,6 +301,18 @@ select {
   padding-top: 10px;
   margin: 12px 0 5px;
 }
+#game-export {
+  margin: 9px 0 3px;
+}
+#game-profile {
+  min-width: 0;
+  font-size: 12px;
+}
+#game-export #game {
+  color: #b9eee4;
+  background: #324344;
+  white-space: nowrap;
+}
 #looks {
   display: flex;
   gap: 5px;

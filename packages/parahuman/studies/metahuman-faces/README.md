@@ -68,7 +68,46 @@ Try **Deep set** and **Open**. Spacing and height move the orbital region. Socke
 
 The signed millimetre controls are authoring targets. Width and spacing are per side. Tilt and flare use degrees. Size and lip fullness use percent. Each group has a separate reset. Double-click a slider to reset just that setting.
 
-All exports use metres. The character keeps the body's 342 joints and four export influences per vertex. The teeth and eyes follow the head. The animated export adds eye turns and relative position and normal targets on the skin and oral mesh. No export includes the DNA evaluator, hair or clothing.
+All exports use metres. **Character GLB** and **Animated character GLB** keep the body's 342 joints and four export influences per vertex. The teeth and eyes follow the head. The animated export adds eye turns and relative position and normal targets on the skin and oral mesh. Viewer exports omit the DNA evaluator, hair and clothing.
+
+## Game GLB and Motion Builder
+
+Fit a body to A, choose a rig under the body selectors and press **Game GLB**. Swap to export B. Save the character recipe alongside the GLB if you want to revise it. The exported surface stays at LOD 0. This step reduces the rig and facial controls, leaving mesh reduction to a later step.
+
+| Menu choice | Motion profile | Result |
+| --- | --- | --- |
+| Parahuman · full body | `mpfb-123` | 125 joints including `eye.L` and `eye.R`, four skin influences, four facial controls |
+| FPS · limbs only | `mpfb-57-fps` | 57 joints, trimmed arms and legs, no face. Each cut edge travels with its limb |
+
+The fit takes joint axes and hierarchy from the Studio Parahuman rig and joint centres from the edited body and sockets. It combines the source weights before reducing to four. The five spine joints become four, two neck joints become one and passive correctives share weight with nearby joints. This approximates the source bends. Check shoulders, hand grips and costume contact in the poses you intend to ship.
+
+**Bake motion against that character.** Matching joint names alone do not guarantee the same bind pose or reach. Reuse the motion spec across characters and bake a pack per distinct rig. The CLI reads A from a saved `studio-character/1` recipe. Run from the Studio root with the local body and face inputs installed.
+
+```bash
+study=packages/parahuman/studies/metahuman-faces
+node "$study/game.mjs" --recipe actor.character.json --out build/actor.glb
+./bin/studio motion bake docs/motion/specs/walk.motion.json --rig mpfb-123 \
+  --reference-rig build/actor.glb --skeleton-only --out build/walk.glb
+node "$study/game.mjs" --recipe actor.character.json --rig mpfb-57-fps --out build/limbs.glb
+```
+
+Use `--study DIR` for a different prepared face directory. Both profiles record `asset.extras.eyeMidpoint` in model metres. For existing first-person packs, pass the source camera anchor and this midpoint as comma-separated triples to `studio motion retarget --first-person` using `--source-eye` and `--target-eye`. Use the limbs GLB as `--reference-rig`. Retest weapon seating on each hand shape.
+
+**Face controls.** Rotate the eye bones around their fitted pivots. Drive `blink_L` and `blink_R` independently from 0 to 1. For simple talking, use `mouth_open` for the jaw and blend in `mouth_oh` for rounded vowels. Set both oral targets on the teeth mesh and skin together. Rusty Engine resolves the matching names to the same weight. Use `Animation.ReadMorphTargets` to look up their order and `Animation.SetMorphWeights` to set them on the instance. Its current pose player samples joint keys and expects the product to drive the facial weights.
+
+### Four demo characters
+
+The local demo bake requires FFmpeg, Studio's wardrobe hair and MPFB packs, the CLI and the built Node worker. Use a fresh directory or one reserved for regenerated examples. Add `--only isaiah` to rebuild one character.
+
+```bash
+pnpm --filter @asset-studio/motion build
+pnpm --filter @asset-studio/node-worker build
+node packages/parahuman/studies/metahuman-faces/game.mjs --demo --out workspace/metahuman-faces/parahuman
+```
+
+[The cast](demo-cast.json) pairs Bruce with Heavy, Zuri with Original, Isaiah with Titan and Jelena with Sprinter. Each directory contains a dressed `ID.glb` with **Walk**, **Wave**, **Crouch**, **Standing-Idle** and a silent **LookAndTalk** preview. Open it directly in a glTF player. The companion `ID_clips.glb` has just the skeleton and four body clips for testing external playback. The face example also supplies `ID.face.json`. Interpolate the named columns between adjacent sample times in seconds for Engine playback. The edited `ID.character.json` reopens the underlying resting shape in Studio. Hair, eyebrows, fitted boots and painted training clothes are demo additions.
+
+These are baked assets for comparing against the rusty-parahuman demo cast in Engine. Keep them separate from `parahuman/1` procedural recipes, generated runtime packs and approved golden sheets.
 
 ## Prepare from the local engine installation
 
@@ -84,11 +123,13 @@ The builder finds the installed engine as the body extractor does. Set `UE_ROOT`
 
 The default output is `workspace/metahuman-faces`. Both scripts accept a different output directory as the first positional argument. Use `--reuse` to resume a bake with the same model and solver settings. Use `--viewer-only` to repack the portable page after UI changes. Run a full bake after changing the model, the input presets or the physical fields. `--install` also updates the Studio host's optional `packages/parahuman-data/.bodies/face-study.html` served at `/face-study.html`. This directory is excluded from game data exports and source control.
 
-For an earlier face bake, use `node packages/parahuman/studies/metahuman-faces/build.mjs --reuse --install` once. This reuses the existing fields while adding any missing jaw and neck responses, body registration, skin maps and `inputs/motion.gz`. Rerun with `--reuse` after changing the DNA control mix in `sources.mjs`. Add `--hosted-only` to skip the larger portable file when updating just the server. The checker reads the portable file.
+For an earlier face bake, use `node packages/parahuman/studies/metahuman-faces/build.mjs --reuse --install` once. This reuses the existing fields while adding any missing jaw and neck responses, body registration, skin maps, `inputs/motion.gz` and `inputs/game-rigs.json` from the local MPFB packs. Rerun with `--reuse` after changing the DNA control mix in `sources.mjs` or Motion Builder's joint definitions. Add `--hosted-only` to skip the larger portable file when updating just the server. The checker reads the portable file.
 
 Automatic analysis uses `xsada_face_base_fp32_v2_0_0.uasset` from the engine's StreamingADA plugin and the WebAssembly binary from the study's ONNX Runtime Web dependency. During preparation these go into the ignored inputs folder. A fresh bake without the plugin retains manual speech. The hosted solver assets load on demand from `/face-study-data/`. The portable page includes both. Upgrade the Studio server alongside the hosted study when coming from the hand-timed version.
 
 ## How it works
+
+- Both game profiles are reloaded on all 18 frames. The checks cover the joint hierarchy, weight bounds and sums, rest pose, socket pivots, blinking, oral movement and independent translation of all four FPS limbs.
 
 - The source reader decodes the evaluated face state stored in each preset. The shared DNA supplies geometry layout and UVs. The head model couples 870 joint positions, 24,049 welded skin vertices, teeth and both eye meshes. The face states are in common identity coordinates before alignment to any particular body.
 - Jaw, chin and cheekbone controls use a regularized least-squares fit to the local geometry and bind-pose PCA basis. The other structural controls apply geometric constraints registered to the preset's own landmarks, pivots and ear skinning weights. The model approximates skeletal support without explicit skull geometry.

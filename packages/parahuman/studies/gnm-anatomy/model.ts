@@ -227,7 +227,9 @@ export function figure(frame: Frame, surface: Surface, preview = true) {
     let sum = 0;
     for (let k = 0; k < 4; k++) {
       idx[4 * i + k] = b.skinIdx8[8 * i + k];
-      weights[4 * i + k] = b.skinW8[8 * i + k];
+      // Remove negative round-off in a few f_med_unw hand influences
+      // before normalization. Strict glTF import rejects negative weights.
+      weights[4 * i + k] = Math.max(0, b.skinW8[8 * i + k]);
       sum += weights[4 * i + k];
     }
     for (let k = 0; k < 4; k++) weights[4 * i + k] /= sum;

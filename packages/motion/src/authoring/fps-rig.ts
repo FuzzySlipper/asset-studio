@@ -715,6 +715,29 @@ export async function exportCreatureClipsGlb(
   };
 }
 
+// Reconstructing the local rest from world matrices loses a few float
+// bits. Engine clip packs use the exact bind pose, so retain the source
+// TRS when the entire hierarchy and rest agree to rounding precision.
+function preserveReferenceRest(bones: Bone[], reference: Skeleton): void {
+  if (bones.length !== reference.bones.length) return;
+  const named = (b: Object3D): string => b.userData.name ?? b.name;
+  const parent = (b: Bone) => (b.parent as Bone | null)?.isBone ? named(b.parent!) : null;
+  const byName = new Map(reference.bones.map((b) => [named(b), b]));
+  const local = new Matrix4();
+  for (const b of bones) {
+    const src = byName.get(b.name);
+    if (!src || parent(b) !== parent(src)) return;
+    local.compose(src.position, src.quaternion, src.scale);
+    if (!b.matrix.elements.every((x, i) => Math.abs(x - local.elements[i]) < 1e-6)) return;
+  }
+  for (const b of bones) {
+    const src = byName.get(b.name)!;
+    b.position.copy(src.position);
+    b.quaternion.copy(src.quaternion);
+    b.scale.copy(src.scale);
+  }
+}
+
 /**
  * Exports one or more clips as a compact skeleton-only binary GLB (no mesh geometry).
  * Ideal for multi-clip FPS animation packs (`--skeleton-only --rig mpfb-57-fps --clips ...`),
@@ -860,6 +883,10 @@ export async function exportSkeletonOnlyClipsGlb(
   skelRoot.traverse((o) => {
     if ((o as Bone).isBone) skinBones.push(o as Bone);
   });
+  if (rig === 'mpfb-123' || rig === 'mpfb-57-fps') {
+    preserveReferenceRest(skinBones, options.referenceSkeleton ?? sourceSkeleton);
+    skelRoot.updateMatrixWorld(true);
+  }
   const skinJointNames = skinBones.map((b) => nodeRenames?.[b.name] ?? b.name);
   const skinIbm = new Float32Array(skinBones.length * 16);
   const invMat = new Matrix4();

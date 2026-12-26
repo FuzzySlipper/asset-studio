@@ -39,8 +39,12 @@ interface Frame {
   ball: number;
 }
 
+type FootSurface = Pick<MorphEvaluation, 'skinPositions' | 'landmarks'> & {
+  topology: Pick<MorphEvaluation['topology'], 'regions' | 'skinTri'>;
+};
+
 /** Take the skin of one foot and lower leg into a frame that runs along the foot, from the middle of the heel to the middle of the ball. */
-function frameOf(morph: MorphEvaluation, side: 1 | -1): Frame | null {
+function frameOf(morph: FootSurface, side: 1 | -1): Frame | null {
   const p = morph.skinPositions, { regions, skinTri } = morph.topology, lm = morph.landmarks, [L, own] = side > 0 ? ['L', [7, 9]] : ['R', [8, 10]];
   const ankle = lm[`ankle${L}`], knee = lm[`knee${L}`], toe = lm[`toe${L}`], number = new Map<number, number>(), tris: number[] = [];
   if (!ankle || !knee || !toe) return null;
@@ -115,7 +119,7 @@ const BONES = [['foot_l', 'ball_l', 'calf_l'], ['foot_r', 'ball_r', 'calf_r']];
 const NAMES: Record<ShoePart['id'], string> = { upper: 'garment.boots', lining: 'garment.boots.lining', sole: 'garment.boots.sole', laces: 'garment.boots.laces', stitching: 'garment.boots.stitching', buttons: 'garment.boots.buttons' };
 
 /** Make a pair. The first garment is the leather, the others are what is fixed to it. */
-export function buildLastedShoes(morph: MorphEvaluation, opts: LastedShoeOptions): DrapedGarmentResult[] {
+export function buildLastedShoes(morph: FootSurface, opts: LastedShoeOptions): DrapedGarmentResult[] {
   const start = performance.now(), base = STYLES[opts.style], detail = SHOE_DETAIL[opts.quality ?? 'medium'], pair: { side: 1 | -1; frame: Frame; shoe: Shoe }[] = [];
   for (const side of [1, -1] as const) {
     const frame = frameOf(morph, side);

@@ -8,6 +8,7 @@ export interface Anatomy {
   nostrils: number[];
   bridge: number;
   upperLip: number;
+  brows: number[][];
   lowerLip: number;
   seal: number[];
   incisors: number[];

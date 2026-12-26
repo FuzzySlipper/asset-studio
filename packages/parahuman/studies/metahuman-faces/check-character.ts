@@ -13,6 +13,7 @@ import {
 } from './character';
 import { exportCharacter } from './character-export';
 import { checkClips } from './check-motion';
+import { checkGame } from './check-game';
 import type { Animator } from './motion';
 import type { Take } from './lip-sync';
 import { unpackSource } from '../gnm-anatomy/source';
@@ -177,11 +178,15 @@ export async function checkCharacters(
       const body = bodyFor(rig, shaped, c.registration);
       const f = fitted(faces[index], body, c.registration, meshes[0]);
       const recipe = resolveTissue(looks.Open, all, shaped);
-      await roundTrip(meshes, f, body, evaluate(model, f, recipe).points, recipe, asset);
-      if (index % 6 === 0)
-        await roundTrip(meshes, f, body, evaluate(model, f, recipe).points, recipe, asset, animate, takes[index / 6]);
+      const { points } = evaluate(model, f, recipe);
+      await checkGame(c.rigs, meshes, f.name, body, recipe, points, animate);
+      await roundTrip(meshes, f, body, points, recipe, asset);
+      if (index % 6 === 0) await roundTrip(meshes, f, body, points, recipe, asset, animate, takes[index / 6]);
+    } else {
+      const f = fitted(faces[index], body, c.registration, meshes[0]);
+      await checkGame(c.rigs, meshes, f.name, body, r, evaluate(model, f, r).points, animate);
     }
     console.log(id, 'character fits passed');
   }
-  console.log(pairs, 'character fits, six static and three animated character GLBs checked');
+  console.log(pairs, 'character fits, six static, three animated and 36 game GLBs checked');
 }

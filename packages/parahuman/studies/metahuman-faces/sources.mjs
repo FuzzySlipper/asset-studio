@@ -289,6 +289,7 @@ export function sources() {
       };
     }),
     upperLip: point('pt_lip_upper_outer_m'),
+    brows: ['l', 'r'].map((side) => landmarks['brow_middle_line_' + side].vIDs),
     lowerLip: point('pt_lip_lower_outer_m'),
     seal: [...landmarks.inner_lips.upperlip_zipper, ...landmarks.inner_lips.lowerlip_zipper].map(
       (id) => id + meshes[0].offset,

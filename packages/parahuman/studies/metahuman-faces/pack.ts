@@ -3,8 +3,10 @@ import type { Frame, Fields, Mesh } from './model';
 import { attachments } from './features';
 import { smooth, smoothDelta } from '../gnm-anatomy/geometry';
 import type { Registration } from './character';
+import type { GameTemplate } from './game-rig';
 
 export interface Catalog {
+  rigs: GameTemplate;
   registration: Registration;
   names: string[];
   fields: (keyof Fields)[];

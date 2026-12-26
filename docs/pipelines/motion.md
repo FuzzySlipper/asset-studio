@@ -5,6 +5,16 @@
 - **Full First-Person (FPS) & Weapon Rig Authoring Guide (agent handoff):** [`docs/motion/fps-authoring.md`](../motion/fps-authoring.md)
 - **Base range-limited control spec (`motion-spec/1`):** [`docs/motion/authoring-v1.md`](../motion/authoring-v1.md)
 
+### Fitted MetaHuman characters
+
+In the [character study](../../packages/parahuman/studies/metahuman-faces/README.md#game-glb-and-motion-builder) choose **Parahuman · full body → Game GLB** and use the result as the reference. The full profile is still named `mpfb-123` and contains 125 joints including the eyes. Bake once per distinct bind pose. The separate **Animated character GLB** uses the original 342 joints.
+
+```bash
+studio motion bake docs/motion/specs/walk.motion.json --reference-rig actor.glb --rig mpfb-123 --skeleton-only --out walk.glb
+```
+
+For an existing camera-relative pack, export **FPS · limbs only**, then use that GLB as the reference for `studio motion retarget --all-clips --first-person --rig mpfb-57-fps`. Set the source forward axis, source eye anchor and target eye anchor in metres. The latter is stored in `asset.extras.eyeMidpoint`. Verify grip and trigger contact separately.
+
 ### Before placing a first-person weapon
 
 Read ["What makes a first-person view work"](../motion/fps-authoring.md#what-makes-a-first-person-view-work). In short: the weapon is the subject and larger than life; it sits lower right, turned in and cropped by the frame edge; a held gun points vaguely ahead with its muzzle 10-15 degrees low, never at the crosshair; long guns hide the trigger hand and show only fingers of the other; strikes sweep through the view and never aim at the crosshair, because the hit is a raycast. After any change run `studio motion critique` and give its prompt to a fresh subagent without saying what changed. Reference boxes: https://wiki.dragonden.stream/wiki/first-person-weapon-framing
@@ -49,6 +59,7 @@ studio motion bake     <spec.motion.json> --rig mpfb-123 --skeleton-only --refer
 
 ## Dev Log
 
+- 2026-12-26: Preserve reference rest transforms on matching MPFB rigs and carry unkeyed palm joints with the wrist. Reopened 76 first-person clips on each of three builds. Worst middle knuckle displacement was 0.47 mm and finger axis error was 0.13 degrees over 39,930 hand samples at 60 Hz. This measures joints only. Weapon contact needs a separate grip test.
 - 2026-12-24: Documented the 125-bone Parahuman character clip route (`extract` → `motion-spec/1` → `validate --strict` → `bake --reference-rig` → unprimed critique), the raw `studio motion retarget` Mixamo `Armature.001` / Z-up `Armature` limitation, and the `>= 4 s` loop blink-rate rule (applied to fighters 457/459/460/466/469/470).
 
 - 2026-12-23: Added wrap and trigger corrections plus a timed support-hand release. On high-detail Drover arms, GNM Bowie pinky wrap improved from 126 to 132 degrees. Flintlock pad target error fell from 9.0 to 1.8 mm on GNM and from 8.4 to 1.8 mm on MPFB2. The 2.1 s rifle clip uses a 0.35 to 1.75 s release window. Inspect the near thumb and the far fingertips separately.

@@ -16,6 +16,7 @@ import {
   type Build,
 } from './character';
 import { exportCharacter } from './character-export';
+import type { GameRig } from './game-rig';
 import { animation, type Animator } from './motion';
 import { performancePanel } from './performance';
 import { playback } from './lip-sync';
@@ -133,6 +134,7 @@ async function start() {
       button('load'),
       button('export'),
       button('character'),
+      button('game'),
       button('clips'),
     ])
       el.disabled = true;
@@ -154,7 +156,7 @@ async function start() {
       loading = false;
       for (const el of [...bodyPickers, button('swap'), button('save'), button('load'), button('export')])
         el.disabled = false;
-      button('character').disabled = button('clips').disabled = !outfits[0];
+      button('character').disabled = button('game').disabled = button('clips').disabled = !outfits[0];
       apply();
       layout(mode);
     }
@@ -425,7 +427,7 @@ async function start() {
     [bodyPickers[0].value, bodyPickers[1].value] = [bodyPickers[1].value, bodyPickers[0].value];
     outfits.reverse();
     fittedFaces.clear();
-    button('character').disabled = button('clips').disabled = !outfits[0];
+    button('character').disabled = button('game').disabled = button('clips').disabled = !outfits[0];
     setNames(second.value, first.value);
     apply();
   };
@@ -756,7 +758,8 @@ async function start() {
   };
   button('character').onclick = () => saveBody(false);
   button('clips').onclick = () => saveBody(true);
-  async function saveBody(animated: boolean) {
+  button('game').onclick = () => saveBody(false, (get('game-profile') as HTMLSelectElement).value as GameRig);
+  async function saveBody(animated: boolean, profile?: GameRig) {
     const body = outfits[0];
     if (!body) return;
     const frame = state(first.value, 0),
@@ -773,12 +776,17 @@ async function start() {
         r,
         body,
         maps,
-        animated ? rig() : undefined,
+        animated || profile ? rig() : undefined,
         take,
+        profile ? { profile, template: catalog.rigs } : undefined,
       );
       download(
         file,
-        frame.name + '-' + body.build.key + (take ? '-synced' : animated ? '-animated' : '') + '.glb',
+        frame.name +
+          '-' +
+          body.build.key +
+          (profile ? '-' + profile : take ? '-synced' : animated ? '-animated' : '') +
+          '.glb',
         'model/gltf-binary',
       );
       notice('');

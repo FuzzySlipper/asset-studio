@@ -34,6 +34,11 @@ const FIT_PROBE_BONES = ['pelvis', 'spine_03', 'upperarm_l', 'lowerarm_l', 'hand
  */
 export function fitParahumanRestToSkeleton(human: HumanModel, target: Skeleton): BoneRestTransform[] | null {
   const targetByName = new Map(target.bones.map((b) => [b.name, b]));
+  // GLTFLoader sanitizes dots in node names for track binding. The
+  // original eye.L / eye.R are still needed to fit the actual pivots.
+  for (const b of target.bones) {
+    if (b.userData.name === 'eye.L' || b.userData.name === 'eye.R') targetByName.set(b.userData.name, b);
+  }
   target.bones[0]?.updateWorldMatrix(true, true);
   human.root.updateMatrixWorld(true);
   const bones = human.skeleton.skeleton.bones;
@@ -88,7 +93,9 @@ export function createParahumanControlRig(
   const offsets = fitted
     ? human.skeleton.skeleton.bones.flatMap((bone, i) => {
         const kind = solvedKinds.get(bone.name);
-        if (kind !== 'twist' && kind !== 'helper') return [];
+        // The post-solve also resets the two breast sockets to their
+        // source positions. Preserve their reference offsets as well.
+        if (kind !== 'twist' && kind !== 'helper' && kind !== 'breast') return [];
         return [{ bone, offset: fitted[i].position.clone().sub(ownRest[i].position) }];
       })
     : [];

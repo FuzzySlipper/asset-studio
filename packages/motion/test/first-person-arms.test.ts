@@ -147,6 +147,13 @@ describe('retargetFirstPersonArms', () => {
   it('keeps knuckles, hand frames, finger and forearm directions in the view whatever the proportions and joint axes', async () => {
     const source = arms(-1, 1, 1.2, new Quaternion().setFromAxisAngle(new Vector3(1, 2, 3).normalize(), 1.1));
     const target = arms(1, 1.25, 0.8, new Quaternion());
+    const palm = new Bone();
+    palm.name = 'index_metacarpal_r';
+    palm.quaternion.setFromAxisAngle(new Vector3(0, 1, 0), 0.25);
+    target.skeleton.getBoneByName('hand_r')!.add(palm);
+    palm.attach(target.skeleton.getBoneByName('index_01_r')!);
+    target.root.updateMatrixWorld(true);
+    target.skeleton = new Skeleton([...target.skeleton.bones, palm]);
     const turn = (name: string, axis: Vector3, angles: number[]) => {
       const bone = source.skeleton.bones.find((b) => b.name === name)!;
       return new QuaternionKeyframeTrack(
@@ -186,7 +193,7 @@ describe('retargetFirstPersonArms', () => {
         const line = (s: Skeleton, a: string, b: string) => world(s, `${b}_${side}`).sub(world(s, `${a}_${side}`)).normalize();
         expect(world(target.skeleton, `middle_01_${side}`).distanceTo(across(world(source.skeleton, `middle_01_${side}`)))).toBeLessThan(1e-4);
         expect(frameOf(target.skeleton, side).angleTo(about.clone().multiply(frameOf(source.skeleton, side)))).toBeLessThan(2e-3);
-        for (const [a, b] of [['lowerarm', 'hand'], ['upperarm', 'lowerarm'], ['index_02', 'index_03'], ['thumb_01', 'thumb_02']] as const) {
+        for (const [a, b] of [['lowerarm', 'hand'], ['upperarm', 'lowerarm'], ['index_01', 'index_02'], ['index_02', 'index_03'], ['thumb_01', 'thumb_02']] as const) {
           expect(line(target.skeleton, a, b).angleTo(line(source.skeleton, a, b).applyQuaternion(about))).toBeLessThan(2e-3);
         }
       }

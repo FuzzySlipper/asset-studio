@@ -34,6 +34,19 @@ function writeFrame({ name, base, fields }, previous) {
 
 async function prepare() {
   const src = sources();
+  const templateFile = join(inputs, 'game-template.mjs');
+  await build({
+    entryPoints: [join(here, 'game-template.ts')],
+    platform: 'node',
+    format: 'esm',
+    bundle: true,
+    outfile: templateFile,
+  });
+  const { gameTemplate } = await import(pathToFileURL(templateFile));
+  writeFileSync(
+    join(inputs, 'game-rigs.json'),
+    JSON.stringify(await gameTemplate(join(root, 'packages/parahuman-data/packs'))),
+  );
   const model = speechModel();
   if (model) writeFileSync(join(inputs, 'speech-v4.onnx'), model);
   else console.warn('No local StreamingADA v4 model. The authored performance remains available.');
@@ -142,12 +155,14 @@ async function page() {
     !data.fields.includes('neckPadFall') ||
     !existsSync(join(skinDir, 'attachments.json')) ||
     !existsSync(join(skinDir, 'dental.jpg')) ||
-    !existsSync(pack('motion'))
+    !existsSync(pack('motion')) ||
+    !existsSync(join(inputs, 'game-rigs.json'))
   )
     throw Error(
-      'Run the face study build with --reuse to prepare character attachments and facial motion before repacking.',
+      'Run the face study build with --reuse to prepare attachments, motion and game rigs before repacking.',
     );
   data.registration = JSON.parse(readFileSync(join(skinDir, 'attachments.json')));
+  data.rigs = JSON.parse(readFileSync(join(inputs, 'game-rigs.json')));
   const text = (name) => readFileSync(join(here, name), 'utf8');
   const script = await build({ entryPoints: [join(here, 'viewer.ts')], minify: true, bundle: true, write: false });
   const solverFiles = [];

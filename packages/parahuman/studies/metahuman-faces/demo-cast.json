@@ -1,0 +1,62 @@
+[
+  {
+    "id": "bruce",
+    "face": "Bruce",
+    "edit": "Deep set",
+    "body": "m_med_ovw-heavy",
+    "style": {
+      "jersey": "#275362",
+      "trim": "#e3c18a",
+      "pants": "#363c47",
+      "hair": "buzz-short",
+      "tint": "#877a6d",
+      "size": [165, 129, 211],
+      "center": [0, 41, -79]
+    }
+  },
+  {
+    "id": "zuri",
+    "face": "Zuri",
+    "edit": "Broad",
+    "body": "f_med_unw-original",
+    "style": {
+      "jersey": "#943f42",
+      "trim": "#f0c68a",
+      "pants": "#2e3347",
+      "hair": "curly-short",
+      "tint": "#301f25",
+      "size": [201, 174, 226],
+      "center": [0, 53, -80]
+    }
+  },
+  {
+    "id": "isaiah",
+    "face": "Isaiah",
+    "edit": "Sculpted",
+    "body": "m_med_nrw-titan",
+    "style": {
+      "jersey": "#34507b",
+      "trim": "#b3d5c6",
+      "pants": "#262e41",
+      "hair": "swept-parted",
+      "tint": "#282229",
+      "size": [173, 164, 224],
+      "center": [0, 36, -79]
+    }
+  },
+  {
+    "id": "jelena",
+    "face": "Jelena",
+    "edit": "Deep set",
+    "body": "f_tal_nrw-sprinter",
+    "style": {
+      "jersey": "#456347",
+      "trim": "#d5de96",
+      "pants": "#36333c",
+      "hair": "braid-crown",
+      "tint": "#854629",
+      "size": [193, 177, 238],
+      "center": [0, 46, -80]
+    }
+  }
+]

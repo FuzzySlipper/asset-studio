@@ -102,6 +102,29 @@ function parseGlbJson(buf: ArrayBuffer): Record<string, any> {
 }
 
 describe('First-person motion authoring & export (Tier 1-3)', () => {
+  it('preserves exact reference rest after fitting, without substituting a different rig', async () => {
+    const makeRig = (height: number, eyeName: string) => {
+      const pelvis = new THREE.Bone(), eye = new THREE.Bone();
+      pelvis.name = 'pelvis';
+      pelvis.position.y = height;
+      eye.name = eyeName;
+      eye.userData.name = 'eye.L';
+      pelvis.add(eye);
+      pelvis.updateMatrixWorld(true);
+      return new THREE.Skeleton([pelvis, eye]);
+    };
+    const source = makeRig(1, 'eye.L');
+    const track = new THREE.VectorKeyframeTrack('pelvis.position', [0, 1], [0, 1, 0, 0, 1, 0.5]);
+    const clip = new THREE.AnimationClip('step', 1, [track]);
+    const bakedHeight = async (height: number) => {
+      const referenceSkeleton = makeRig(height, 'eyeL');
+      const glb = await exportSkeletonOnlyClipsGlb(source, [{ clip }], { rig: 'mpfb-123', referenceSkeleton });
+      return parseGlbJson(glb).nodes.find((n: { name: string }) => n.name === 'pelvis').translation[1];
+    };
+    expect(await bakedHeight(1.0000001)).toBe(1.0000001);
+    expect(await bakedHeight(1.1)).toBe(1);
+  });
+
   it('defines exact 57-bone mpfb-57-fps skeleton profile matching rusty-parahuman and fps+side preview views', () => {
     expect(MPFB_57_FPS_BONE_SPECS.length).toBe(57);
     const ordered = MPFB_57_FPS_BONE_SPECS.map((s) => s.name);

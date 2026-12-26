@@ -608,14 +608,29 @@ export function retargetFirstPersonArms(
       roll = Math.max(roll, mapped.roll);
       const world = new Map(rest);
       for (const [name, joint] of mapped.pose) world.set(name, joint);
+      // An unkeyed intermediate joint (e.g. a metacarpal between wrist
+      // and finger) keeps its local rest rotation, not its world rotation.
+      // Carry it with the nearest driven ancestor before writing local keys.
+      const inherited = new Map<string, Quaternion>();
+      function orientation(name: string): Quaternion {
+        const keyed = mapped.pose.get(name);
+        if (keyed) return keyed.q;
+        const cached = inherited.get(name);
+        if (cached) return cached;
+        const parent = parents.get(name);
+        const q = rest.get(name)!.q;
+        if (!parent) return q;
+        const result = orientation(parent).clone().multiply(rest.get(parent)!.q.clone().invert()).multiply(q);
+        inherited.set(name, result);
+        return result;
+      }
       for (const side of SIDES) {
         const name = `middle_01_${side}`;
         knuckleErrorMm = Math.max(knuckleErrorMm, world.get(name)!.p.distanceTo(posed.get(name)!.p) * 1000);
       }
       for (const name of mapped.pose.keys()) {
         const parentName = parents.get(name) ?? null;
-        const parent = parentName ? world.get(parentName)! : { p: new Vector3(), q: new Quaternion() };
-        const inverse = parent.q.clone().invert();
+        const inverse = parentName ? orientation(parentName).clone().invert() : new Quaternion();
         const joint = world.get(name)!;
         if (!turns.has(name)) turns.set(name, []);
         turns.get(name)!.push(inverse.clone().multiply(joint.q).normalize());
