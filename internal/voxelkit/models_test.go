@@ -16,6 +16,14 @@ const soundModel = `{
   "clips": {"idle": {"motions": [{"motion": "bob", "part": "lid"}, {"motion": "pulse", "part": "lid", "amount": 0.5}]}, "death": {"seconds": 1, "motions": [{"motion": "shatter"}]}}
 }`
 
+const soundLamp = `{
+  "type": "voxel_model", "id": "drum", "surfaces": "set", "cube": 0.03125, "size": [3, 2, 3], "stands": "wall", "min": [-1, 0, -1],
+  "legend": {"s": {"surface": "stone", "held": true, "turn": 1, "variant": 2}, "l": {"surface": "iron", "part": "arm"}, "d": {"surface": "stone", "part": "arm"}},
+  "layers": [{"times": 3, "rows": ["sss", ".l."]}],
+  "parts": {"arm": {"pivot": [0, 1, 0], "joint": {"hinge": "up", "from": -90, "to": 90, "drag": 0.1}}},
+  "lamps": {"light": {"marks": ["l"], "color": "#ffd9a0", "candela": 20, "reach": 6, "aim": [0, 1, 0], "angle": 60, "spent": {"l": "d"}}}
+}`
+
 const soundArea = `{
   "type": "generator", "id": "deck", "emit": {"area": {"voxels": {"surfaces": "art:set", "resolution": 8, "detail": 2, "walls": {}, "prop_shapes": {
     "crate": [
@@ -67,6 +75,54 @@ func TestProblemsOfModels(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s -> %s: %+v", test.from, test.to, report.Problems)
+		}
+	}
+}
+
+func TestThingsOfTheGame(t *testing.T) {
+	if report := read(t, soundLamp, soundSet).Validate(); len(report.Problems)+len(report.Warnings) != 0 {
+		t.Fatalf("%+v", report)
+	}
+	for _, test := range []struct {
+		from, to, path, says string
+		warning              bool
+	}{
+		{`"stands": "wall"`, `"stands": "roof"`, ".stands", "nothing to stand on", false},
+		{`"min": [-1, 0, -1]`, `"min": [-1, -1, -1]`, ".min", "to the north", true},
+		{`"stands": "wall"`, `"stands": "ceiling"`, ".min", "do not end there", true},
+		{`"held": true`, `"held": false`, ".legend", "nothing holds it", true},
+		{`"held": true`, `"held": 1`, ".legend['s'].held", "true or false", false},
+		{`"turn": 1`, `"turn": 4`, ".legend['s'].turn", "0 to 3", false},
+		{`"variant": 2`, `"variant": 8192`, ".legend['s'].variant", "0 to 8191", false},
+		{`{"hinge": "up", "from": -90, "to": 90, "drag": 0.1}`, `"nailed"`, ".parts.arm.joint", "not a joint", false},
+		{`{"hinge": "up", "from": -90, "to": 90, "drag": 0.1}`, `{"glue": 2}`, ".parts.arm.joint.glue", "0 to 1", false},
+		{`"hinge": "up"`, `"hinge": "north"`, ".parts.arm.joint.hinge", "no way for an axis", false},
+		{`"from": -90`, `"from": 10`, ".parts.arm.joint", "between them", false},
+		{`"to": 90, `, ``, ".parts.arm.joint.to", "missing", false},
+		{`"pivot": [0, 1, 0], `, ``, ".parts.arm.pivot", "turns about", false},
+		{`"arm": {"pivot"`, `"body": {"joint": "loose"}, "arm": {"pivot"`, ".parts.body.joint", "no joint of its own", false},
+		{`"marks": ["l"]`, `"marks": ["d"]`, ".lamps.light.marks", "No cube", false},
+		{`"marks": ["l"]`, `"marks": ["l", "x"]`, ".lamps.light.marks[1]", "not a mark", false},
+		{`"spent": {"l": "d"}`, `"spent": {"l": "x"}`, ".lamps.light.spent['l']", "not a mark", false},
+		{`"#ffd9a0"`, `"warm"`, ".lamps.light.color", "#rrggbb", false},
+		{`"candela": 20`, `"candela": 0`, ".lamps.light.candela", "more than 0", false},
+		{`"aim": [0, 1, 0]`, `"aim": [0, 0, 0]`, ".lamps.light.aim", "none", false},
+		{`"angle": 60`, `"angle": 180`, ".lamps.light.angle", "less than 180", false},
+	} {
+		if !strings.Contains(soundLamp, test.from) {
+			t.Fatalf("the lamp has no %s", test.from)
+		}
+		report := read(t, strings.Replace(soundLamp, test.from, test.to, 1), soundSet).Validate()
+		list := report.Problems
+		if test.warning {
+			list = report.Warnings
+		}
+		found := false
+		for _, one := range list {
+			found = found || strings.HasSuffix(one.Path, test.path) && strings.Contains(one.Message, test.says)
+		}
+		if !found {
+			t.Errorf("%s -> %s: %+v", test.from, test.to, report)
 		}
 	}
 }

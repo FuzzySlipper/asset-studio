@@ -1,7 +1,7 @@
 /** Changes to models and props, each giving new texts that differ from the old ones only where the change is. */
 import { printJson, removeJson, setJson, setJsonList } from './json-text.js';
 import type { KitDocument, KitFile, Placed } from './model.js';
-import { legendEntry, writeLayers, type BoxSpec, type ClipSpec, type ModelBody, type PartSpec, type PlacedShape, type VoxelModelSpec } from './voxel-model.js';
+import { BODY, DEFAULT_CUBE, entryOf, legendEntry, writeLayers, type BoxSpec, type ClipSpec, type LampSpec, type LegendEntry, type ModelBody, type PartSpec, type PlacedShape, type VoxelModelSpec } from './voxel-model.js';
 
 function edited(document: KitDocument, file: number, edit: (text: string) => string): KitFile[] {
   return document.files.map((one, index) => (index === file ? withText(one, edit(one.text)) : one));
@@ -22,24 +22,61 @@ export function putCubes(document: KitDocument, model: Placed<VoxelModelSpec>, b
   });
 }
 
+/** What new fields of a model stand before. */
+const BEFORE: Partial<Record<keyof VoxelModelSpec, string>> = { cube: 'size', name: 'surfaces', stands: 'legend' };
+
+/** A model drawn anew with what is placed among its cubes, after a change that moves all of it. */
+export function putBody(document: KitDocument, model: Placed<VoxelModelSpec>, body: ModelBody): KitFile[] {
+  const { spec } = model;
+  let files = putCubes(document, model, body);
+  const put = <K extends keyof VoxelModelSpec>(field: K, value: VoxelModelSpec[K] | undefined): void => {
+    if (JSON.stringify(value) !== JSON.stringify(spec[field])) files = putField({ ...document, files }, model, field, value);
+  };
+  if (body.cube !== (spec.cube ?? DEFAULT_CUBE)) put('cube', body.cube);
+  if ((body.stands ?? 'floor') !== (spec.stands ?? 'floor')) put('stands', body.stands === 'floor' ? undefined : body.stands);
+  if (spec.parts) put('parts', body.parts);
+  if (spec.lamps) put('lamps', body.lamps);
+  return files;
+}
+
 /** One field of a model, taken away where the value is undefined. */
 export function putField<K extends keyof VoxelModelSpec>(document: KitDocument, model: Placed<VoxelModelSpec>, field: K, value: VoxelModelSpec[K] | undefined): KitFile[] {
   return edited(document, model.file, (text) =>
-    value === undefined ? removeJson(text, [...model.path, field]) : setJson(text, [...model.path, field], value, { before: field === 'cube' ? 'size' : field === 'name' ? 'surfaces' : undefined }),
+    value === undefined ? removeJson(text, [...model.path, field]) : setJson(text, [...model.path, field], value, { before: BEFORE[field] }),
   );
 }
 
 /** What a mark stands for, or null to take it out of the legend. */
-export function putMark(document: KitDocument, model: Placed<VoxelModelSpec>, mark: string, entry: { surface: string; part?: string } | null): KitFile[] {
+export function putMark(document: KitDocument, model: Placed<VoxelModelSpec>, mark: string, entry: LegendEntry | null): KitFile[] {
   const at = [...model.path, 'legend', mark];
-  return edited(document, model.file, (text) => (entry ? setJson(text, at, entry.part ? { surface: entry.surface, part: entry.part } : entry.surface, { flat: true }) : removeJson(text, at)));
+  return edited(document, model.file, (text) => (entry ? setJson(text, at, entryOf(entry), { flat: true }) : removeJson(text, at)));
 }
 
-/** An entry of the model's `parts` or `clips`, or undefined to take it away, with the field once it is empty. */
-export function putNamed(document: KitDocument, model: Placed<VoxelModelSpec>, field: 'parts' | 'clips', name: string, value: PartSpec | ClipSpec | undefined): KitFile[] {
+/** A mark of another part. Where the old one has no cubes then, what the model says of it is said of the new one. */
+export function putPart(document: KitDocument, model: Placed<VoxelModelSpec>, mark: string, part: string): KitFile[] {
+  const { legend, parts, clips } = model.spec;
+  const entry = legendEntry(legend[mark]);
+  const was = entry.part ?? BODY;
+  let files = putMark(document, model, mark, { ...entry, part });
+  const others = Object.entries(legend).some(([other, one]) => other !== mark && (legendEntry(one).part ?? BODY) === was);
+  if (was === part || was === BODY || part === BODY || others || parts?.[part]) return files;
+  const named = (name: string) => (name === was ? part : name);
+  const put = <K extends 'parts' | 'clips'>(field: K, value: VoxelModelSpec[K]): void => {
+    if (JSON.stringify(value) !== JSON.stringify(model.spec[field])) files = putField({ ...document, files }, model, field, value);
+  };
+  if (parts) put('parts', Object.fromEntries(Object.entries(parts).map(([name, one]) => [named(name), one.parent ? { ...one, parent: named(one.parent) } : one])));
+  if (clips) {
+    const moved = (clip: ClipSpec): ClipSpec => ({ ...clip, motions: clip.motions.map((motion) => (motion.part ? { ...motion, part: named(motion.part) } : motion)) });
+    put('clips', Object.fromEntries(Object.entries(clips).map(([name, clip]) => [name, moved(clip)])));
+  }
+  return files;
+}
+
+/** An entry of the model's `parts`, `clips` or `lamps`, or undefined to take it away, with the field once it is empty. */
+export function putNamed(document: KitDocument, model: Placed<VoxelModelSpec>, field: 'parts' | 'clips' | 'lamps', name: string, value: PartSpec | ClipSpec | LampSpec | undefined): KitFile[] {
   const there = model.spec[field] ?? {};
   return edited(document, model.file, (text) => {
-    if (value !== undefined) return model.spec[field] ? setJson(text, [...model.path, field, name], value, { flat: field === 'parts' }) : setJson(text, [...model.path, field], { [name]: value });
+    if (value !== undefined) return model.spec[field] ? setJson(text, [...model.path, field, name], value, { flat: field !== 'clips' }) : setJson(text, [...model.path, field], { [name]: value });
     return removeJson(text, [...model.path, field, ...(Object.keys(there).every((one) => one === name) ? [] : [name])]);
   });
 }
@@ -79,7 +116,7 @@ export function removeShape(document: KitDocument, shape: PlacedShape): KitFile[
 }
 
 /** What the legend has at a mark; null where it is free. */
-export function markOf(model: VoxelModelSpec, mark: string): { surface: string; part?: string } | null {
+export function markOf(model: VoxelModelSpec, mark: string): LegendEntry | null {
   return model.legend[mark] === undefined ? null : legendEntry(model.legend[mark]);
 }
 

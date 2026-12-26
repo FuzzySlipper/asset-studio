@@ -3,11 +3,12 @@ import type { PixelPicture } from './bake.js';
 import { SurfaceColors, picturesOf, pixelReader } from './colors.js';
 import { button, check, coalesced, download, fill, h, options, rebuilt, segmented } from './dom.js';
 import { freeName, isId } from './edits.js';
+import { GamePanel } from './game-panel.js';
 import type { Size3, VoxelGrid } from './grid.js';
 import { printJson } from './json-text.js';
 import type { LabContext, LabTab } from './lab.js';
 import { DEFAULT_RESOLUTION, localId, type KitFile, type Placed, type SurfaceSetSpec } from './model.js';
-import { addModel, addShape, putBoxes, putCubes, putField, putMark, putNamed, relativePath, removeModel, removeShape } from './model-edits.js';
+import { addModel, addShape, putBody, putBoxes, putCubes, putField, putMark, putNamed, putPart, relativePath, removeModel, removeShape } from './model-edits.js';
 import { modelGlb, type ModelGlb } from './model-glb.js';
 import { BoxPanel, ExportPanel, MotionPanel, toldOf, type ExportEvents } from './model-panels.js';
 import { GridPainter } from './painter.js';
@@ -28,8 +29,10 @@ import {
   boxesForChange,
   cubesOfBox,
   freeMark,
+  groundOf,
   halved,
   indexOf,
+  lampMarks,
   mirroredCubes,
   modelOfBody,
   onCubes,
@@ -37,11 +40,16 @@ import {
   readBoxes,
   readModel,
   resizeBody,
+  resized,
   resolutionFor,
+  roomFor,
+  standing,
+  symmetryFor,
   unpadded,
   writeBoxes,
   type BoxSpec,
   type CubeHit,
+  type LegendEntry,
   type Mark,
   type ModelBody,
   type ModelSymmetry,
@@ -102,6 +110,7 @@ export class ModelTab implements LabTab {
   private readonly tools: ReturnType<typeof paintTools>;
   private readonly boxes: BoxPanel;
   private readonly motion: MotionPanel;
+  private readonly game: GamePanel;
   private readonly exporter: ExportPanel;
   private readonly preview = coalesced(() => this.showWork());
   private readonly export_ = coalesced(() => this.showGlb());
@@ -181,6 +190,13 @@ export class ModelTab implements LabTab {
         this.setLook(true);
       },
     );
+    this.game = new GamePanel({
+      onStands: (stands) => this.work?.model && this.editable() && lab.apply(putBody(lab.document, this.work.model, standing(readModel(this.work.model.spec), stands)), this.work.key),
+      onMark: (mark) => this.work?.model && this.editable() && lab.apply(putMark(lab.document, this.work.model, mark.mark, mark), this.work.key),
+      onPart: (part, spec) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'parts', part, spec), this.work.key),
+      onLamp: (name, lamp) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'lamps', name, lamp), this.work.key),
+      colorOf: (surface) => this.colorOf(surface),
+    });
     this.exporter = new ExportPanel(
       { glb: (how) => this.makeGlb(how), boxes: () => this.boxesOf(), tell: (message) => lab.refuse(message) },
       () => this.asGlb && this.export_.ask(),
@@ -208,6 +224,7 @@ export class ModelTab implements LabTab {
       this.painter.element,
       this.size,
       this.boxes.element,
+      this.game.element,
       this.motion.element,
       this.exporter.element,
     );
@@ -308,9 +325,11 @@ export class ModelTab implements LabTab {
     const model = document.models.find((one) => one.spec.id === key);
     if (model) {
       const plain = readModel(model.spec);
-      const room = Math.max(0, Math.min(ROOM, ...plain.grid.size.map((edge, axis) => (axis === 1 ? MAX_MODEL - edge : Math.floor((MAX_MODEL - edge) / 2)))));
-      const [width, height, depth] = plain.grid.size;
-      return { key, body: padded(plain, room), room, range: { from: [room, 0, room], to: [room + width, height, room + depth] }, set: setNamed(document, model.spec.surfaces), model, shape: null };
+      const room = roomFor(plain, ROOM);
+      const body = padded(plain, room);
+      const from = plain.corner.map((edge, axis) => edge - body.corner[axis]) as Size3;
+      const to = plain.grid.size.map((edge, axis) => from[axis] + edge) as Size3;
+      return { key, body, room, range: { from, to }, set: setNamed(document, model.spec.surfaces), model, shape: null };
     }
     const { shape } = findSubject(document, key);
     if (!shape) throw new Error(`no model "${key}"`);
@@ -375,10 +394,12 @@ export class ModelTab implements LabTab {
     this.listSurfaces();
     this.size.hidden = !model;
     this.motion.element.hidden = !model;
+    this.game.element.hidden = !model;
     this.boxes.element.hidden = !shape;
     if (model) {
       rebuilt(this.size, () => this.buildSize(model));
       this.motion.show(body);
+      this.game.show(body);
     } else this.boxes.show(shape);
     this.exporter.show(body.id);
     const select = this.actions.element.lastElementChild as HTMLElement;
@@ -414,6 +435,7 @@ export class ModelTab implements LabTab {
     const { body, model } = work;
     const counts = new Array<number>(body.marks.length + 1).fill(0);
     for (const slot of body.grid.cells) counts[slot] += 1;
+    const lit = lampMarks(body.lamps);
     fill(
       this.palette,
       body.marks.map((mark, at) => {
@@ -423,7 +445,7 @@ export class ModelTab implements LabTab {
           title: 'The surface it stands for',
           'aria-label': `Surface of ${mark.mark}`,
           'data-key': `${mark.mark}/surface`,
-          onchange: () => this.remark(mark, surface.value.trim(), mark.part),
+          onchange: () => this.remark(mark, surface.value.trim()),
         });
         surface.setAttribute('list', this.surfaceNames.id);
         const part = h('input', {
@@ -433,7 +455,7 @@ export class ModelTab implements LabTab {
           title: 'The part it moves with; blank is the body',
           'aria-label': `Part of ${mark.mark}`,
           'data-key': `${mark.mark}/part`,
-          onchange: () => this.remark(mark, mark.surface, part.value.trim() || BODY),
+          onchange: () => this.repart(mark, part.value.trim() || BODY),
         });
         return h(
           'div',
@@ -446,7 +468,8 @@ export class ModelTab implements LabTab {
           surface,
           model && part,
           h('span', { class: 'as-vk-quiet as-vk-count' }, `× ${counts[at + 1]}`),
-          model && !counts[at + 1] && button('Delete', 'Nothing is drawn with it', () => this.editable() && this.lab.apply(putMark(this.lab.document, model, mark.mark, null), work.key)),
+          model && button('Split', `Another mark of ${mark.surface}, for cubes that are of another part, turned, or held`, () => this.addMark(mark)),
+          model && !counts[at + 1] && !lit.has(mark.mark) && button('Delete', 'Nothing is drawn with it', () => this.editable() && this.lab.apply(putMark(this.lab.document, model, mark.mark, null), work.key)),
         );
       }),
     );
@@ -499,13 +522,7 @@ export class ModelTab implements LabTab {
     });
     const half = button('Halve cubes', 'The same model of eight times the cubes, for finer detail', () => {
       if (!this.editable()) return;
-      const body = halved(readModel(spec));
-      const { document } = this.lab;
-      let files = putCubes(document, model, body);
-      const next = () => ({ ...document, files });
-      files = putField(next(), model, 'cube', body.cube);
-      if (spec.parts) files = putField(next(), model, 'parts', body.parts);
-      this.lab.apply(files, spec.id);
+      this.lab.apply(putBody(this.lab.document, model, halved(readModel(spec))), spec.id);
     });
     half.disabled = spec.size.some((edge) => edge * 2 > MAX_MODEL);
     fill(this.size, h('span', { class: 'as-vk-field' }, 'Grid', ...fields), h('span', { class: 'as-vk-field' }, 'cubes of', metres, 'm'), half);
@@ -594,14 +611,18 @@ export class ModelTab implements LabTab {
         const cube = sliceCube(range, this.axis, this.level, column, row);
         const slot = slots.get(mark) ?? 0;
         if (slot === body.grid.get(...cube)) return;
-        for (const at of mirroredCubes(cube, body.grid.size, this.tool.symmetry)) out.set(...at, slot);
+        for (const at of mirroredCubes(cube, body.grid.size, this.symmetry)) out.set(...at, slot);
       }),
     );
     return out;
   }
 
+  private get symmetry(): ModelSymmetry {
+    return symmetryFor(this.tool.symmetry, this.work?.body.stands);
+  }
+
   private sliceSymmetry(): Symmetry {
-    const { symmetry } = this.tool;
+    const { symmetry } = this;
     const [across, up] = this.axis === 'up' ? ['x', 'z'] : this.axis === 'south' ? ['x', ''] : ['z', ''];
     const [sideways, upright] = [symmetry === across || symmetry === 'xz', symmetry === up || (symmetry === 'xz' && up !== '')];
     return sideways && upright ? 'both' : sideways ? 'horizontal' : upright ? 'vertical' : 'none';
@@ -647,14 +668,19 @@ export class ModelTab implements LabTab {
     const there = work.body.marks.findIndex((mark) => mark.surface === surface);
     if (there >= 0) return this.setSlot(there + 1);
     if (!this.editable()) return;
+    if (work.model) return this.addMark({ surface });
     this.slot = work.body.marks.length + 1;
-    if (work.model) {
-      this.lab.apply(putMark(this.lab.document, work.model, freeMark(surface, work.body.marks.map(({ mark }) => mark)), { surface }), work.key);
-      return;
-    }
     this.extra.push(surface);
     this.work = this.read(work.key);
     this.refresh();
+  }
+
+  /** Another mark of the model, to draw with from now on. */
+  private addMark(entry: LegendEntry): void {
+    const { work } = this;
+    if (!work?.model || !this.editable()) return;
+    this.slot = work.body.marks.length + 1;
+    this.lab.apply(putMark(this.lab.document, work.model, freeMark(entry.surface, work.body.marks.map(({ mark }) => mark)), entry), work.key);
   }
 
   private setLook(asGlb: boolean): void {
@@ -705,7 +731,7 @@ export class ModelTab implements LabTab {
 
   private meet(stage: VoxelStage, x: number, y: number, grid = this.seen()): CubeHit | null {
     const { body } = this.work!;
-    return pick(grid, -body.corner[1], ...this.sight(stage.rayAt(x, y)), this.tool.action === 'add');
+    return pick(grid, groundOf(body), ...this.sight(stage.rayAt(x, y)), this.tool.action === 'add');
   }
 
   private down(event: PointerEvent, stage: VoxelStage): void {
@@ -750,7 +776,7 @@ export class ModelTab implements LabTab {
     const { stroke, work } = this;
     if (!stroke || !work) return;
     const cubes = reached(stroke.was, this.tool, stroke.path);
-    stroke.draft = sculpted(work.body.grid, cubes, this.tool.action, this.slot, this.tool.symmetry);
+    stroke.draft = sculpted(work.body.grid, cubes, this.tool.action, this.slot, this.symmetry);
     this.outline();
     this.preview.ask();
   }
@@ -797,7 +823,7 @@ export class ModelTab implements LabTab {
           const high = [0, 1, 2].map((k) => Math.max(...cubes.map((at) => at[k])) + 1) as Size3;
           if (cubes.length > 80) add(low, high, color);
           else cubes.forEach(each);
-        } else for (const one of cubes) for (const at of this.tool.action === 'select' ? [one] : mirroredCubes(one, grid.size, this.tool.symmetry)) each(at);
+        } else for (const one of cubes) for (const at of this.tool.action === 'select' ? [one] : mirroredCubes(one, grid.size, this.symmetry)) each(at);
       }
     }
     stage.setOutlines(out);
@@ -852,20 +878,26 @@ export class ModelTab implements LabTab {
     this.lab.refuse(`${was} boxes are now ${boxes.length}.`);
   }
 
-  private remark(mark: Mark, surface: string, part: string): void {
+  private remark(mark: Mark, surface: string): void {
     const { work } = this;
     if (!work || !this.editable()) return;
     if (!surface || (work.set && !work.set.surfaces[surface])) {
       this.lab.refuse(`${surface || 'Nothing'} is not a surface of the set.`);
       return this.refresh();
     }
+    if (work.model) return this.lab.apply(putMark(this.lab.document, work.model, mark.mark, { ...mark, surface }), work.key);
+    this.extra = this.extra.map((one) => (one === mark.surface ? surface : one));
+    this.lab.apply(putBoxes(this.lab.document, work.shape, work.shape.boxes.map((box) => (box.surface === mark.surface ? { ...box, surface } : box))), work.key);
+  }
+
+  private repart(mark: Mark, part: string): void {
+    const { work } = this;
+    if (!work?.model || !this.editable()) return;
     if (part === 'root' || /[. ]/.test(part)) {
       this.lab.refuse(`"${part}" is not a name for a part: no dots or spaces, and "root" is what all of them hang on.`);
       return this.refresh();
     }
-    if (work.model) return this.lab.apply(putMark(this.lab.document, work.model, mark.mark, part === BODY ? { surface } : { surface, part }), work.key);
-    this.extra = this.extra.map((one) => (one === mark.surface ? surface : one));
-    this.lab.apply(putBoxes(this.lab.document, work.shape, work.shape.boxes.map((box) => (box.surface === mark.surface ? { ...box, surface } : box))), work.key);
+    this.lab.apply(putPart(this.lab.document, work.model, mark.mark, part), work.key);
   }
 
   private resize(size: number[]): void {
@@ -875,11 +907,7 @@ export class ModelTab implements LabTab {
       this.lab.refuse(`A model is 1 to ${MAX_MODEL} cubes a side.`);
       return this.refresh();
     }
-    const body = readModel(work.model.spec);
-    const [width, , depth] = body.grid.size;
-    const shift: Size3 = [Math.floor(size[0] / 2) - Math.floor(width / 2), 0, Math.floor(size[1] / 2) - Math.floor(depth / 2)];
-    const grid = resizeBody(body, [size[0], size[2], size[1]], shift);
-    this.lab.apply(putCubes(this.lab.document, work.model, { ...body, grid, corner: body.corner.map((edge, axis) => edge - shift[axis]) as Size3 }), work.key);
+    this.lab.apply(putCubes(this.lab.document, work.model, resized(readModel(work.model.spec), [size[0], size[2], size[1]])), work.key);
   }
 
   // ---- whole models ----

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -11,6 +12,11 @@ import (
 
 // MaxModel is the most cubes along a side of a model.
 const MaxModel = 128
+
+// mostVariant is the last of the looks a cube may have in the game.
+const mostVariant = 8191
+
+var wholeColor = regexp.MustCompile("^#[0-9a-fA-F]{6}$")
 
 // mostRepeats is how many boxes the game lets one stand for.
 const mostRepeats = 64
@@ -84,13 +90,15 @@ func (c checker) checkModel(d *Document, model Definition) {
 			hasSize = false
 		}
 	}
-	c.wholeTriple(spec, "min", false)
+	low, _ := c.wholeTriple(spec, "min", false)
+	stands := c.checkStands(spec, size, low, hasSize)
 
 	_, surfaces := c.surfacesOf(d, model)
 	set := text(spec["surfaces"])
 	parts := map[string]bool{body: true}
 	drawn := map[string]bool{} // parts with cubes
 	partOf := map[string]string{}
+	holds := false
 	legend, _ := c.object(spec, "legend", "", true)
 	for _, mark := range names(legend) {
 		at := fmt.Sprintf(".legend['%s']", mark)
@@ -107,6 +115,19 @@ func (c checker) checkModel(d *Document, model Definition) {
 			if given, there := c.text(entry, "part", at, false); there {
 				part = given
 			}
+			if held, there := entry["held"]; there {
+				is, sound := held.(bool)
+				if !sound {
+					c.problem(at+".held", "\"held\" is true or false.")
+				}
+				holds = holds || is
+			}
+			if turn, there := c.integer(entry, "turn", at, false); there && (turn < 0 || turn > 3) {
+				c.problem(at+".turn", "turn is how many quarter turns a picture is given, 0 to 3, not %d.", turn)
+			}
+			if variant, there := c.integer(entry, "variant", at, false); there && (variant < 0 || variant > mostVariant) {
+				c.problem(at+".variant", "variant is one of a surface's looks in the game, 0 to %d, not %d.", mostVariant, variant)
+			}
 		default:
 			c.problem(at, "A mark is the name of a surface, or an object with a \"surface\" and a \"part\".")
 			continue
@@ -119,12 +140,16 @@ func (c checker) checkModel(d *Document, model Definition) {
 		}
 		parts[part], partOf[mark] = true, part
 	}
+	if stands != "floor" && !holds {
+		c.warn(".legend", "No mark is \"held\", so in a game nothing holds it to its %s.", stands)
+	}
 	used := c.checkLayers(spec, size, hasSize, legend)
+	lit := c.checkLamps(spec, legend, used)
 	for mark := range used {
 		drawn[partOf[mark]] = true
 	}
 	for _, mark := range names(legend) {
-		if used != nil && !used[mark] {
+		if used != nil && !used[mark] && !lit[mark] {
 			c.warn(fmt.Sprintf(".legend['%s']", mark), "Nothing is drawn with it.")
 		}
 	}
@@ -148,6 +173,7 @@ func (c checker) checkModel(d *Document, model Definition) {
 		if used != nil && !drawn[name] {
 			c.warn(at, "No mark of the legend is of this part.")
 		}
+		c.checkJoint(part, name, at)
 		parts[name] = true
 	}
 	for _, name := range names(specs) {
@@ -163,6 +189,127 @@ func (c checker) checkModel(d *Document, model Definition) {
 		}
 	}
 	c.checkClips(spec, parts)
+}
+
+// checkStands gives what the model's origin lies on, and warns where its cubes do not reach that.
+func (c checker) checkStands(spec map[string]any, size, low [3]int, hasSize bool) string {
+	stands, there := c.text(spec, "stands", "", false)
+	if !there {
+		return "floor"
+	}
+	_, placed := spec["min"]
+	switch stands {
+	case "floor":
+	case "wall":
+		if hasSize && (!placed || low[1] != 0) {
+			c.warn(".min", "The wall is to the north, where \"south\" is 0, and its cubes do not begin there.")
+		}
+	case "ceiling":
+		if hasSize && (!placed || low[2]+size[2] != 0) {
+			c.warn(".min", "The ceiling is where \"up\" is 0, and its cubes do not end there.")
+		}
+	default:
+		c.problem(".stands", "'%s' is nothing to stand on; there are ceiling, floor and wall.", stands)
+		return "floor"
+	}
+	return stands
+}
+
+// checkJoint checks what joins a part to its parent in the game.
+func (c checker) checkJoint(part map[string]any, name, at string) {
+	joint, there := part["joint"]
+	if !there {
+		return
+	}
+	at += ".joint"
+	if name == body {
+		c.problem(at, "The other parts are joined to %s, so it has no joint of its own.", body)
+		return
+	}
+	switch joint := joint.(type) {
+	case string:
+		if joint != "glued" && joint != "loose" {
+			c.problem(at, "'%s' is not a joint; there are glued and loose, or an object with \"glue\" or \"hinge\".", joint)
+		}
+	case map[string]any:
+		if glue, there := c.number(joint, "glue", at); there {
+			if glue < 0 || glue > 1 {
+				c.problem(at+".glue", "glue is a share of what the cubes themselves hold, 0 to 1, not %g.", glue)
+			}
+			return
+		}
+		axis, there := c.text(joint, "hinge", at, true)
+		if there && axis != "east" && axis != "south" && axis != "up" {
+			c.problem(at+".hinge", "'%s' is no way for an axis; there are east, south and up.", axis)
+		}
+		from, _ := c.number(joint, "from", at)
+		to, hasTo := c.number(joint, "to", at)
+		if !hasTo {
+			c.problem(at+".to", "\"to\" is missing: how many degrees it opens.")
+		} else if from > 0 || to < 0 || from < -180 || to > 180 {
+			c.problem(at, "It opens from %g to %g degrees. 0 is how it is drawn and lies between them, and neither is past 180.", from, to)
+		}
+		if drag, there := c.number(joint, "drag", at); there && drag < 0 {
+			c.problem(at+".drag", "drag slows a hinge, 0 or more, not %g.", drag)
+		}
+		if _, there := part["pivot"]; !there {
+			c.problem(strings.TrimSuffix(at, ".joint")+".pivot", "\"pivot\" is missing: what the hinge turns about.")
+		}
+	default:
+		c.problem(at, "A joint is \"glued\", \"loose\", or an object with \"glue\" or \"hinge\".")
+	}
+}
+
+// checkLamps gives the marks that lamps name, some of which nothing is drawn with until a lamp is out.
+func (c checker) checkLamps(spec, legend map[string]any, used map[string]bool) map[string]bool {
+	named := map[string]bool{}
+	lamps, _ := c.object(spec, "lamps", "", false)
+	for _, name := range names(lamps) {
+		at := ".lamps." + name
+		lamp, ok := lamps[name].(map[string]any)
+		if !ok {
+			c.problem(at, "A lamp is an object with the \"marks\" of the cubes that shine.")
+			continue
+		}
+		known := func(value any, at string) string {
+			mark, _ := value.(string)
+			if _, there := legend[mark]; !there {
+				c.problem(at, "'%v' is not a mark of the model's legend.", value)
+				return ""
+			}
+			named[mark] = true
+			return mark
+		}
+		shines := false
+		marks, _ := c.list(lamp, "marks", at, true)
+		for i, mark := range marks {
+			shines = used[known(mark, fmt.Sprintf("%s.marks[%d]", at, i))] || shines
+		}
+		if used != nil && !shines {
+			c.problem(at+".marks", "No cube of the model shines.")
+		}
+		spent, _ := c.object(lamp, "spent", at, false)
+		for _, mark := range names(spent) {
+			known(mark, at+".spent")
+			known(spent[mark], fmt.Sprintf("%s.spent['%s']", at, mark))
+		}
+		c.triple(lamp, "at", at, false)
+		if aim, there := c.triple(lamp, "aim", at, false); there && aim == [3]float64{} {
+			c.problem(at+".aim", "aim is the way it shines, and 0, 0, 0 is none.")
+		}
+		if color, there := c.text(lamp, "color", at, false); there && !wholeColor.MatchString(color) {
+			c.problem(at+".color", "'%s' is not a colour as #rrggbb.", color)
+		}
+		for _, field := range []string{"candela", "reach"} {
+			if value, there := c.number(lamp, field, at); there && value <= 0 {
+				c.problem(at+"."+field, "%s is more than 0, not %g.", field, value)
+			}
+		}
+		if angle, there := c.number(lamp, "angle", at); there && !(angle > 0 && angle < 180) {
+			c.problem(at+".angle", "angle is how wide its cone is, more than 0 and less than 180 degrees, not %g.", angle)
+		}
+	}
+	return named
 }
 
 func listedSet(set map[string]bool) string {

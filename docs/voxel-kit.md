@@ -96,6 +96,20 @@ replaces all of them with few boxes that make the same cubes, which also drops t
 break into pieces. A motion moves the whole model or one part of it. To make a part, write its name beside a mark. Clips are
 only in GLBs that are exported with a skin.
 
+**In the game** says what a model is besides its cubes where the Rusty Engine puts it into a game as furniture that is
+pushed, breaks and burns:
+
+- *Stands*: on the floor, against a wall to its north, or under a ceiling. The ground of the view and the room to draw in
+  go with it, and what hangs on a wall is mirrored only from east to west.
+- *Cubes*: "Held" is for those that fix it to what it stands on, such as the plate of a wall lamp. A thing with none stands
+  free. A turn and a look are for games that give a surface pictures with a way, such as the grain of planks, or several of
+  them; the view shows neither, and mirroring keeps them as they are. "Split" beside a mark makes another one of the same surface.
+- *Parts*: of one piece with their parent, glued to it with a share of the strength that its cubes have, lying loose on it, as books
+  on a shelf, or on a hinge. A part needs cubes; name it beside a mark. A new name for a part takes its joint and its motions along.
+- *Lights*: which cubes shine, and how. A light goes out when those are gone, and what is left of them becomes what "out" says.
+
+A GLB and prop boxes leave all of this out. For a game, `rusty asset cube-objects` packs the file.
+
 **Export** makes a GLB or `prop_shapes` boxes. "As exported" shows the GLB itself in place of the cubes, and plays its clips.
 
 A GLB has the surfaces' textures baked into one small picture that stays crisp up close, and lamps glow. It has neither
@@ -120,6 +134,35 @@ A model is written layer by layer from the floor up, each layer's rows from nort
 `size` is east, south, up. `surfaces_file` is where the set is, from the model's folder, if the lab would not find it by
 itself. The game does not know `voxel_model`, so keep these files where it does not look for definitions, such as in a
 module's `source/` folder.
+
+What a game has of it, each left out where it is as usual:
+
+```json
+{
+  "stands": "wall",
+  "min": [-4, 0, -6],
+  "legend": {
+    "p": { "surface": "brass", "held": true },
+    "w": { "surface": "oak", "part": "door", "turn": 1, "variant": 2 },
+    "l": "lamp_glass",
+    "d": "dark_glass"
+  },
+  "parts": {
+    "door": { "pivot": [-4, 1, 0], "joint": { "hinge": "up", "from": 0, "to": 110, "drag": 0.05 } },
+    "knob": { "parent": "door", "joint": { "glue": 0.3 } },
+    "books": { "joint": "loose" }
+  },
+  "lamps": {
+    "light": { "marks": ["l"], "spent": { "l": "d" }, "color": "#ffd9a0", "candela": 20, "reach": 6, "aim": [0, 0, -1], "angle": 60, "at": [0, 3, 2] }
+  }
+}
+```
+
+`min`, `pivot` and `at` are east, south, up in cubes from the origin, which lies on the floor under the middle, on the wall (where south is 0) or at the
+ceiling (where up is 0). A joint is to the part's `parent`, the body where none is given: `"glued"` (as usual), `"loose"`, `{ "glue": 0 to 1 }` or
+a hinge, whose axis goes `east`, `south` or `up` through the `pivot`. Its angles are in degrees from how the model is drawn, by the right hand
+about the axis, with x to the east, y up and z to the south. A lamp shines every way without an `aim`, and from amid its cubes without an `at`; `angle` is the
+whole cone.
 
 ## CLI
 

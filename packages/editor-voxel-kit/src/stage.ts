@@ -482,8 +482,12 @@ export class VoxelStage implements ViewportHandle {
 
   private layGround(): void {
     const { scene } = this;
-    const reach = scene?.free ? Math.max(1, Math.ceil(Math.max(...scene.grid.size.map((edge, axis) => (axis === 1 ? 0 : edge * scene.cubeMetres))) - 0.001)) : 0;
-    const high = scene?.free ? Math.max(1, Math.ceil((scene.grid.size[1] - scene.focus[1]) * scene.cubeMetres - 0.001)) : 0;
+    const [upright, turn] = scene?.stands === 'wall' ? [2, Math.PI / 2] : [1, scene?.stands === 'ceiling' ? Math.PI : 0];
+    const reach = scene?.free ? Math.max(1, Math.ceil(Math.max(...scene.grid.size.map((edge, axis) => (axis === upright ? 0 : edge * scene.cubeMetres))) - 0.001)) : 0;
+    const out = scene?.stands === 'ceiling' ? scene.focus[1] : scene ? scene.grid.size[upright] - scene.focus[upright] : 0;
+    const high = scene?.free ? Math.max(1, Math.ceil(out * scene.cubeMetres - 0.001)) : 0;
+    // A wall to the north, or a ceiling, is the same ground turned.
+    this.ground.rotation.x = turn;
     const key = `${reach}/${high}`;
     if (key === this.groundOf) return;
     this.groundOf = key;

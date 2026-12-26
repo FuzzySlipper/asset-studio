@@ -13,6 +13,46 @@ export interface LegendEntry {
   surface: string;
   /** What moves together; `body` where it is not said. */
   part?: string;
+  /** These cubes hold the thing: where they lie against the floor, the wall or the ceiling it is fixed. */
+  held?: boolean;
+  /** Clockwise quarter turns of its picture, seen from above. */
+  turn?: number;
+  /** Which of the looks that a game gives the surface. */
+  variant?: number;
+}
+
+/** What a thing's origin lies on: the floor, a wall to its north, or the ceiling above it. */
+export type Stands = 'floor' | 'wall' | 'ceiling';
+
+export interface HingeSpec {
+  /** The way its axis goes. Angles are by the right hand about it, with x to the east, y up and z to the south. */
+  hinge: 'east' | 'south' | 'up';
+  /** How far it opens, in degrees from how it is drawn. */
+  from?: number;
+  to: number;
+  /** What slows it, in newton metre seconds. */
+  drag?: number;
+}
+
+/** What joins a part to its parent: glue as strong as what it is of, or of a share of that, a hinge, or nothing. */
+export type JointSpec = 'glued' | 'loose' | { glue: number } | HingeSpec;
+
+export interface LampSpec {
+  /** Where its light is, in cubes from the origin; amid its cubes where it is not said. */
+  at?: East;
+  /** `#rrggbb` */
+  color?: string;
+  candela?: number;
+  /** Metres. */
+  reach?: number;
+  /** The way it shines, if not every way. */
+  aim?: East;
+  /** Degrees across its cone. */
+  angle?: number;
+  /** The marks of the cubes that shine. With all of those gone it is out. */
+  marks: string[];
+  /** What cubes of a mark become when it goes out. */
+  spent?: Record<string, string>;
 }
 
 export interface ModelLayer {
@@ -41,6 +81,8 @@ export interface PartSpec {
   /** What it turns and grows about, in cubes from the middle of the model at its floor. */
   pivot?: East;
   parent?: string;
+  /** What joins it to its parent in the game; `glued` where it is not said. */
+  joint?: JointSpec;
 }
 
 export interface VoxelModelSpec {
@@ -54,13 +96,17 @@ export interface VoxelModelSpec {
   /** Metres across a cube. */
   cube?: number;
   size: East;
-  /** The low corner in cubes from the middle at the floor; half of the size to the north-west where it is not said. */
+  /** What its origin lies on; the floor where it is not said. */
+  stands?: Stands;
+  /** The low corner in cubes from the origin; half of the size to the north-west, at the floor, where it is not said. */
   min?: East;
   legend: Record<string, string | LegendEntry>;
   /** From the floor up. */
   layers: ModelLayer[];
   parts?: Record<string, PartSpec>;
   clips?: Record<string, ClipSpec>;
+  /** Lights that go with cubes, in the game. */
+  lamps?: Record<string, LampSpec>;
 }
 
 /** One box of a prop, in cells from the middle of its cell at the floor. Without a surface it cuts. */
@@ -93,9 +139,8 @@ export const BODY = 'body';
 export const MOTIONS: readonly MotionName[] = ['bob', 'pulse', 'spin', 'wobble', 'burst', 'shatter'];
 
 /** What a mark of a model stands for. Slots of its grid count from 1 into these. */
-export interface Mark {
+export interface Mark extends LegendEntry {
   mark: string;
-  surface: string;
   part: string;
 }
 
@@ -103,18 +148,27 @@ export interface Mark {
 export interface ModelBody {
   id: string;
   cube: number;
-  /** The grid's low corner, in cubes from the middle at the floor: [east, up, south], as the grid has its axes. */
+  /** The floor where it is not said. */
+  stands?: Stands;
+  /** The grid's low corner, in cubes from the origin: [east, up, south], as the grid has its axes. */
   corner: Size3;
   grid: VoxelGrid;
   marks: Mark[];
   parts: Record<string, PartSpec>;
   clips: Record<string, ClipSpec>;
+  lamps?: Record<string, LampSpec>;
 }
 
 const isEmpty = (mark: string | undefined): boolean => mark === undefined || mark === '.' || mark === ' ';
 
 export function legendEntry(entry: string | LegendEntry): LegendEntry {
   return typeof entry === 'string' ? { surface: entry } : entry;
+}
+
+/** What the legend says of a mark, in as few words as it takes. */
+export function entryOf({ surface, part, held, turn, variant }: LegendEntry): string | LegendEntry {
+  const more = { ...(part && part !== BODY ? { part } : {}), ...(held ? { held } : {}), ...(turn ? { turn } : {}), ...(variant ? { variant } : {}) };
+  return Object.keys(more).length ? { surface, ...more } : surface;
 }
 
 export function defaultMin([east, south]: readonly number[]): East {
@@ -125,8 +179,8 @@ export function defaultMin([east, south]: readonly number[]): East {
 export function readModel(spec: VoxelModelSpec, cube = spec.cube ?? DEFAULT_CUBE): ModelBody {
   const [east, south, up] = spec.size;
   const marks = Object.entries(spec.legend).map(([mark, entry]) => {
-    const { surface, part } = legendEntry(entry);
-    return { mark, surface, part: part ?? BODY };
+    const { surface, part, held, turn, variant } = legendEntry(entry);
+    return { mark, surface, part: part ?? BODY, ...(held ? { held } : {}), ...(turn ? { turn } : {}), ...(variant ? { variant } : {}) };
   });
   const slots = new Map(marks.map(({ mark }, at) => [mark, at + 1]));
   const grid = new VoxelGrid([east, up, south]);
@@ -137,7 +191,7 @@ export function readModel(spec: VoxelModelSpec, cube = spec.cube ?? DEFAULT_CUBE
     }
   }
   const [x, z, y] = spec.min ?? defaultMin(spec.size);
-  return { id: spec.id, cube, corner: [x, y, z], grid, marks, parts: spec.parts ?? {}, clips: spec.clips ?? {} };
+  return { id: spec.id, cube, stands: spec.stands, corner: [x, y, z], grid, marks, parts: spec.parts ?? {}, clips: spec.clips ?? {}, lamps: spec.lamps };
 }
 
 /** The layers that draw a grid, equal ones above each other as one. */
@@ -592,6 +646,47 @@ export function boundsOf(grid: VoxelGrid): CubeBox | null {
   return to[0] ? { from, to } : null;
 }
 
+/** The marks that lamps name, some of which nothing is drawn with before one is out. */
+export function lampMarks(lamps: Record<string, LampSpec> | undefined): Set<string> {
+  return new Set(Object.values(lamps ?? {}).flatMap(({ marks, spent }) => [...(marks ?? []), ...Object.entries(spent ?? {}).flat()]));
+}
+
+/** What is placed in a body, its pivots and lights, taken elsewhere. */
+function placed({ parts, lamps }: ModelBody, move: (at: East) => East): Pick<ModelBody, 'parts' | 'lamps'> {
+  const each = <T>(all: Record<string, T>, change: (one: T) => T) => Object.fromEntries(Object.entries(all).map(([name, one]) => [name, change(one)]));
+  return {
+    parts: each(parts, (part) => (part.pivot ? { ...part, pivot: move(part.pivot) } : part)),
+    lamps: lamps && each(lamps, (lamp) => (lamp.at ? { ...lamp, at: move(lamp.at) } : lamp)),
+  };
+}
+
+/** The same cubes with the origin on something else: at the middle of their foot, of their back, or of their top. */
+export function standing(body: ModelBody, stands: Stands): ModelBody {
+  const [width, height, depth] = body.grid.size;
+  const [x, z] = [-Math.floor(width / 2), -Math.floor(depth / 2)];
+  const corner: Size3 = stands === 'wall' ? [x, -Math.floor(height / 2), 0] : [x, stands === 'ceiling' ? -height : 0, z];
+  const by = corner.map((edge, axis) => edge - body.corner[axis]);
+  return { ...body, stands, corner, ...placed(body, ([east, south, up]) => [east + by[0], south + by[2], up + by[1]]) };
+}
+
+/** The plane a thing's origin lies in: its axis, the edge of the grid's cubes it is at, and the side of it that shows. */
+export interface Ground {
+  axis: 0 | 1 | 2;
+  at: number;
+  side: number;
+}
+
+export function groundOf({ stands, corner }: Pick<ModelBody, 'stands' | 'corner'>): Ground {
+  if (stands === 'wall') return { axis: 2, at: -corner[2], side: 4 };
+  return { axis: 1, at: -corner[1], side: stands === 'ceiling' ? 3 : 2 };
+}
+
+/** A symmetry as far as it makes sense: what hangs on a wall has no other half behind that. */
+export function symmetryFor(symmetry: ModelSymmetry, stands: Stands | undefined): ModelSymmetry {
+  if (stands !== 'wall') return symmetry;
+  return symmetry === 'x' || symmetry === 'xz' ? 'x' : 'none';
+}
+
 /** A model that says what a body is. */
 export function modelOfBody(body: ModelBody, surfaces: string, extra: Partial<VoxelModelSpec> = {}): VoxelModelSpec {
   const [width, height, depth] = body.grid.size;
@@ -599,7 +694,9 @@ export function modelOfBody(body: ModelBody, surfaces: string, extra: Partial<Vo
   const size: East = [width, depth, height];
   const min: East = [corner[0], corner[2], corner[1]];
   const plain = defaultMin(size).every((edge, axis) => edge === min[axis]);
-  const used = body.marks.filter((_, at) => body.grid.cells.includes(at + 1));
+  const spent = lampMarks(body.lamps);
+  const used = body.marks.filter(({ mark }, at) => body.grid.cells.includes(at + 1) || spent.has(mark));
+  const some = <T extends object>(field: string, value: T | undefined) => (value && Object.keys(value).length ? { [field]: value } : {});
   return {
     type: 'voxel_model',
     id: body.id,
@@ -607,9 +704,13 @@ export function modelOfBody(body: ModelBody, surfaces: string, extra: Partial<Vo
     surfaces,
     cube: body.cube,
     size,
+    ...(body.stands && body.stands !== 'floor' ? { stands: body.stands } : {}),
     ...(plain ? {} : { min }),
-    legend: Object.fromEntries((used.length ? used : body.marks).map(({ mark, surface, part }) => [mark, part === BODY ? surface : { surface, part }])),
+    legend: Object.fromEntries((used.length ? used : body.marks).map((mark) => [mark.mark, entryOf(mark)])),
     layers: writeLayers(body.grid, body.marks),
+    ...some('parts', body.parts),
+    ...some('clips', body.clips),
+    ...some('lamps', body.lamps),
   };
 }
 
@@ -629,23 +730,47 @@ export function halved(body: ModelBody): ModelBody {
   for (let z = 0; z < depth; z += 1) {
     for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) grid.set(x, y, z, body.grid.get(x >> 1, y >> 1, z >> 1));
   }
-  const parts = Object.fromEntries(Object.entries(body.parts).map(([name, part]) => [name, part.pivot ? { ...part, pivot: part.pivot.map((edge) => edge * 2) as East } : part]));
-  return { ...body, cube: body.cube / 2, corner: body.corner.map((edge) => edge * 2) as Size3, grid, parts };
+  return { ...body, cube: body.cube / 2, corner: body.corner.map((edge) => edge * 2) as Size3, grid, ...placed(body, (at) => at.map((edge) => edge * 2) as East) };
+}
+
+/** On which sides of a body there may be more of it, not through what it stands on: low and high along each axis. */
+function open(stands: Stands | undefined): [Size3, Size3] {
+  if (stands === 'wall') return [[1, 1, 0], [1, 1, 1]];
+  return stands === 'ceiling' ? [[1, 1, 1], [1, 0, 1]] : [[1, 0, 1], [1, 1, 1]];
+}
+
+/** How many free cubes a body may have about it, up to so many, and be no larger than a model may. */
+export function roomFor({ grid, stands }: ModelBody, wanted: number): number {
+  const [low, high] = open(stands);
+  return Math.max(0, Math.min(wanted, ...grid.size.map((edge, axis) => Math.floor((MAX_MODEL - edge) / (low[axis] + high[axis])))));
 }
 
 /** A body in a larger grid, as far on both sides, so that its middle stays the middle. */
 export function padded(body: ModelBody, room: number): ModelBody {
-  const [width, height, depth] = body.grid.size;
-  const size: Size3 = [width + 2 * room, height + room, depth + 2 * room];
-  return { ...body, corner: [body.corner[0] - room, body.corner[1], body.corner[2] - room], grid: resizeBody(body, size, [room, 0, room]) };
+  const [low, high] = open(body.stands);
+  const size = body.grid.size.map((edge, axis) => edge + room * (low[axis] + high[axis])) as Size3;
+  const shift = low.map((side) => side * room) as Size3;
+  return { ...body, corner: body.corner.map((edge, axis) => edge - shift[axis]) as Size3, grid: resizeBody(body, size, shift) };
 }
 
-/** The part of a padded body that was there before, larger on both sides where cubes were put about it. */
+/** The part of a padded body that was there before, larger where cubes were put about it, and on both sides where it has a middle. */
 export function unpadded(body: ModelBody, room: number): ModelBody {
-  const [width, height, depth] = body.grid.size;
+  const [low, high] = open(body.stands);
   const bounds = boundsOf(body.grid);
-  const over = (axis: number) => (bounds ? Math.max(0, room - bounds.from[axis], bounds.to[axis] - (body.grid.size[axis] - room)) : 0);
-  const [x, z] = [room - over(0), room - over(2)];
-  const top = Math.max(height - room, bounds?.to[1] ?? 0);
-  return { ...body, corner: [body.corner[0] + x, body.corner[1], body.corner[2] + z], grid: resizeBody(body, [width - 2 * x, top, depth - 2 * z], [-x, 0, -z]) };
+  const off = [0, 1, 2].map((axis) => {
+    const [from, to] = [low[axis] * room, high[axis] * room];
+    const [a, b] = bounds ? [Math.min(from, bounds.from[axis]), Math.min(to, body.grid.size[axis] - bounds.to[axis])] : [from, to];
+    const middle = axis === 0 || (axis === 2 && body.stands !== 'wall');
+    return middle ? [Math.min(a, b), Math.min(a, b)] : [a, b];
+  });
+  const size = body.grid.size.map((edge, axis) => edge - off[axis][0] - off[axis][1]) as Size3;
+  return { ...body, corner: body.corner.map((edge, axis) => edge + off[axis][0]) as Size3, grid: resizeBody(body, size, off.map(([from]) => -from) as Size3) };
+}
+
+/** A body in a box of another size, about its middle, and from what it stands on. */
+export function resized(body: ModelBody, size: Size3): ModelBody {
+  const was = body.grid.size;
+  const half = (axis: number) => Math.floor(size[axis] / 2) - Math.floor(was[axis] / 2);
+  const shift: Size3 = [half(0), body.stands === 'ceiling' ? size[1] - was[1] : 0, body.stands === 'wall' ? 0 : half(2)];
+  return { ...body, grid: resizeBody(body, size, shift), corner: body.corner.map((edge, axis) => edge - shift[axis]) as Size3 };
 }

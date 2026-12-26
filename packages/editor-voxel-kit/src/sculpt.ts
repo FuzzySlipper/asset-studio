@@ -1,6 +1,6 @@
 /** What a stroke on a model changes: which cubes a tool reaches from the side it is laid on, and what becomes of them. */
 import type { Size3, VoxelGrid } from './grid.js';
-import { castRay, connected, flatPatch, indexOf, mirroredCubes, type CubeHit, type ModelSymmetry } from './voxel-model.js';
+import { castRay, connected, flatPatch, indexOf, mirroredCubes, type CubeHit, type Ground, type ModelSymmetry } from './voxel-model.js';
 
 export type SculptAction = 'add' | 'remove' | 'paint' | 'select';
 export type SculptReach = 'cube' | 'box' | 'fill';
@@ -13,14 +13,18 @@ export interface SculptTool {
   symmetry: ModelSymmetry;
 }
 
-/** What a line of sight meets: a cube, or the floor of the grid where cubes are added. */
-export function pick(grid: VoxelGrid, floor: number, origin: Size3, direction: Size3, onFloor: boolean): CubeHit | null {
+/** What a line of sight meets: a cube, or the ground of the grid where cubes are added. */
+export function pick(grid: VoxelGrid, { axis, at, side }: Ground, origin: Size3, direction: Size3, onGround: boolean): CubeHit | null {
   const hit = castRay(grid, origin, direction);
-  if (hit || !onFloor || direction[1] >= -1e-9) return hit;
-  const far = (floor - origin[1]) / direction[1];
+  const out = side & 1 ? -1 : 1;
+  if (hit || !onGround || direction[axis] * out >= -1e-9) return hit;
+  const far = (at - origin[axis]) / direction[axis];
   if (far <= 0) return null;
-  const [x, z] = [0, 2].map((axis) => Math.floor(origin[axis] + direction[axis] * far));
-  return grid.contains(x, floor, z) ? { cube: [x, floor - 1, z], side: 2 } : null;
+  const cube = origin.map((edge, one) => Math.floor(edge + direction[one] * far)) as Size3;
+  cube[axis] = out > 0 ? at : at - 1; // the first cube that stands on it
+  if (!grid.contains(...cube)) return null;
+  cube[axis] -= out;
+  return { cube, side };
 }
 
 /** The cube of the plane a side lies in that a line of sight meets, no farther out than the grid. */

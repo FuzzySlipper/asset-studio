@@ -13,7 +13,7 @@ import {
 } from './model.js';
 import { VoxelPiece } from './piece.js';
 import { Reliefs, carveRelief, cubeRelief } from './relief.js';
-import { trimmed, type ModelBody } from './voxel-model.js';
+import { trimmed, type ModelBody, type Stands } from './voxel-model.js';
 
 export interface SceneLamp {
   /** In cubes from the grid's corner. */
@@ -34,6 +34,8 @@ export interface VoxelScene {
   focus: Size3;
   /** Stands by itself on the ground, with `focus` the middle of its cell at the floor, and is seen from the side. */
   free?: boolean;
+  /** What that ground is, if not the floor. */
+  stands?: Stands;
   /** The game never cuts relief into it, as in a GLB. */
   uncut?: boolean;
 }
@@ -45,7 +47,7 @@ export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options:
   const slots = marks.map(({ surface }) => palette.slot(surface));
   const shown = new VoxelGrid(grid.size, grid.cells.map((slot) => (slot ? slots[slot - 1] : 0)));
   if (options.worn && set) wearEdges(shown, palette, set, corner[1] <= 0);
-  return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], focus: corner.map((edge) => -edge) as Size3, free: true, uncut: options.uncut };
+  return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], focus: corner.map((edge) => -edge) as Size3, free: true, stands: body.stands, uncut: options.uncut };
 }
 
 export type ReliefWall = 'wide' | 'strip' | 'blast';

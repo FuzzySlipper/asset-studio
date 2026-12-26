@@ -1,32 +1,10 @@
 /** What stands under the drawing of a model or a prop: the boxes of a prop, how a model moves, and what it is exported as. */
 import { button, check, download, fill, h, options, rebuilt } from './dom.js';
+import { SIDES, triple } from './fields.js';
 import { assetEntry, type ModelGlb } from './model-glb.js';
 import { clipSeconds, fitsBeside, freeMotion, partNames, pivotOf } from './motions.js';
 import { printJson } from './json-text.js';
 import { BODY, MOTIONS, cubesOfBox, propsFile, type BoxSpec, type ClipSpec, type ModelBody, type MotionName, type MotionSpec, type PlacedShape } from './voxel-model.js';
-
-const SIDES = ['East', 'South', 'Up'];
-
-/** Fields for a list of three numbers. */
-function triple(key: string, titles: readonly string[], value: readonly number[], step: number, put: (value: number[]) => void): HTMLElement[] {
-  return value.map((part, axis) => {
-    const field = h('input', {
-      type: 'number',
-      class: 'as-vk-number',
-      step: String(step),
-      value: String(part),
-      title: titles[axis],
-      'aria-label': titles[axis],
-      'data-key': `${key}/${axis}`,
-      onchange: () => {
-        const given = Number(field.value);
-        if (field.value.trim() && Number.isFinite(given)) put(value.map((one, at) => (at === axis ? given : one)));
-        else field.value = String(part);
-      },
-    });
-    return field;
-  });
-}
 
 const tidyNumber = (value: number): number => Math.round(value * 1e6) / 1e6;
 

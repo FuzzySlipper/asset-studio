@@ -26,7 +26,17 @@ import {
   putCubes,
   putMark,
   addModel,
+  entryOf,
   fitsBeside,
+  groundOf,
+  halved,
+  putBody,
+  putNamed,
+  putPart,
+  resized,
+  roomFor,
+  standing,
+  symmetryFor,
   freeMotion,
   partNames,
   propsFile,
@@ -207,10 +217,23 @@ describe('strokes', () => {
   const count = (grid: VoxelGrid) => grid.cells.reduce((sum, slot) => sum + (slot ? 1 : 0), 0);
 
   it('start on what is in sight, or on the floor to add', () => {
-    expect(pick(block(), 0, [4.5, 20, 4.5], [0, -1, 0], true)).toEqual({ cube: [4, 3, 4], side: 2 });
-    expect(pick(block(), 0, [0.5, 20, 0.5], [0, -1, 0], true)).toEqual({ cube: [0, -1, 0], side: 2 });
-    expect(pick(block(), 0, [0.5, 20, 0.5], [0, -1, 0], false)).toBeNull();
-    expect(pick(block(), 0, [40, 20, 0.5], [0, -1, 0], true)).toBeNull();
+    const floor = groundOf({ corner: [-4, 0, -4] });
+    expect(pick(block(), floor, [4.5, 20, 4.5], [0, -1, 0], true)).toEqual({ cube: [4, 3, 4], side: 2 });
+    expect(pick(block(), floor, [0.5, 20, 0.5], [0, -1, 0], true)).toEqual({ cube: [0, -1, 0], side: 2 });
+    expect(pick(block(), floor, [0.5, 20, 0.5], [0, -1, 0], false)).toBeNull();
+    expect(pick(block(), floor, [40, 20, 0.5], [0, -1, 0], true)).toBeNull();
+  });
+
+  it('start on the wall or under the ceiling where a thing hangs there', () => {
+    const wall = groundOf({ stands: 'wall', corner: [-4, -4, 0] });
+    const onWall = pick(block(), wall, [0.5, 6.5, 20], [0, 0, -1], true)!;
+    expect(onWall).toEqual({ cube: [0, 6, -1], side: 4 });
+    expect(reached(block(), tool, [onWall])).toEqual([[0, 6, 0]]);
+    expect(pick(block(), wall, [0.5, 6.5, -20], [0, 0, 1], true)).toBeNull();
+    const ceiling = groundOf({ stands: 'ceiling', corner: [-4, -8, -4] });
+    const under = pick(block(), ceiling, [0.5, -20, 0.5], [0, 1, 0], true)!;
+    expect(under).toEqual({ cube: [0, 8, 0], side: 3 });
+    expect(reached(block(), tool, [under])).toEqual([[0, 7, 0]]);
   });
 
   it('push a whole side out, and in, by the depth', () => {
@@ -246,6 +269,95 @@ describe('strokes', () => {
   it('see into a model that is cut away', () => {
     expect(count(cutAway(block(), 'up', 1))).toBe(32);
     expect(count(cutAway(block(), 'east', 2))).toBe(16);
+  });
+});
+
+describe('things of the game', () => {
+  /** A lamp on a wall: a plate that is held, an arm glued to it, and a shade that shines. */
+  const LAMP: VoxelModelSpec = {
+    type: 'voxel_model',
+    id: 'sconce',
+    surfaces: 'set',
+    cube: 0.03125,
+    size: [4, 3, 4],
+    stands: 'wall',
+    min: [-2, 0, -2],
+    legend: { s: { surface: 'steel', held: true }, a: { surface: 'steel', part: 'arm', turn: 1, variant: 2 }, l: { surface: 'lamp', part: 'arm' }, d: { surface: 'paint', part: 'arm' } },
+    layers: [
+      { times: 2, rows: ['ssss', '....', '....'] },
+      { times: 2, rows: ['ssss', '.aa.', '.ll.'] },
+    ],
+    parts: { arm: { pivot: [0, 1, 1], joint: { glue: 0.25 } } },
+    lamps: { light: { at: [0, 2.5, 1], candela: 30, marks: ['l'], spent: { l: 'd' } } },
+  };
+  const FILE = `[\n  ${JSON.stringify(LAMP, null, 2)},\n  { "type": "note", "keep":   "as it is" }\n]\n`;
+  const opened = () => {
+    const document = readKitDocument([{ path: 'models.json', text: FILE }]);
+    return { document, model: document.models[0] };
+  };
+  const spec = (files: { path: string; text: string }[]) => readKitDocument(files).models[0].spec;
+
+  it('are read and written with all that the game has of them', () => {
+    const body = readModel(LAMP);
+    expect(body.marks[1]).toEqual({ mark: 'a', surface: 'steel', part: 'arm', turn: 1, variant: 2 });
+    // Nothing is drawn with the mark of the dark lamp yet, and it stays.
+    expect(modelOfBody(body, 'set')).toEqual(LAMP);
+    const { document, model } = opened();
+    expect(putBody(document, model, body)[0].text).toBe(FILE);
+    expect(entryOf({ surface: 'steel', part: 'body', held: false, turn: 0 })).toBe('steel');
+  });
+
+  it('grow from what they stand on, and about their middle', () => {
+    for (const stands of ['floor', 'wall', 'ceiling'] as const) {
+      const body = standing(readModel(DRUM), stands);
+      const room = roomFor(body, 8);
+      expect(room).toBe(8);
+      expect(surfacesIn(unpadded(padded(body, room), room))).toEqual(surfacesIn(body));
+      expect(unpadded(padded(body, room), room).corner).toEqual(body.corner);
+      const large = resized(body, [8, 12, 10]);
+      expect(large.corner).toEqual({ floor: [-4, 0, -5], wall: [-4, -4, 0], ceiling: [-4, -12, -5] }[stands]);
+      expect(surfacesIn(trimmed(large))).toEqual(surfacesIn(trimmed(body)));
+      expect(trimmed(large).corner).toEqual(trimmed(body).corner);
+    }
+    // Past the wall there is nothing, and what is put on one end does not lengthen the other.
+    const lamp = padded(readModel(LAMP), 4);
+    const grid = lamp.grid.clone();
+    grid.set(5, 4, 6, 1);
+    const longer = unpadded({ ...lamp, grid }, 4);
+    expect([longer.grid.size, longer.corner]).toEqual([[4, 4, 7], [-2, -2, 0]]);
+    expect(symmetryFor('radial', 'wall')).toBe('none');
+    expect(symmetryFor('xz', 'wall')).toBe('x');
+  });
+
+  it('keep pivots and lights where they are among the cubes', () => {
+    const { document, model } = opened();
+    const fine = spec(putBody(document, model, halved(readModel(LAMP))));
+    expect([fine.cube, fine.size, fine.min]).toEqual([0.015625, [8, 6, 8], [-4, 0, -4]]);
+    expect(fine.parts!.arm).toEqual({ pivot: [0, 2, 2], joint: { glue: 0.25 } });
+    expect(fine.lamps!.light.at).toEqual([0, 5, 2]);
+    const stood = spec(putBody(document, model, standing(readModel(LAMP), 'floor')));
+    expect([stood.stands, stood.min]).toEqual([undefined, undefined]);
+    expect(stood.lamps!.light.at).toEqual([0, 1.5, 3]);
+    expect(stood.parts!.arm.pivot).toEqual([0, 0, 3]);
+  });
+
+  it('take a part by another name with its joint', () => {
+    const { document, model } = opened();
+    // Its other marks are of the arm still.
+    expect(spec(putPart(document, model, 'a', 'rod')).parts).toEqual(LAMP.parts);
+    const one = { ...LAMP, legend: { s: LAMP.legend.s, a: LAMP.legend.a }, parts: { ...LAMP.parts, shade: { parent: 'arm' } }, clips: { idle: { motions: [{ motion: 'spin', part: 'arm' }] } } };
+    const alone = readKitDocument([{ path: 'models.json', text: JSON.stringify([one]) }]);
+    const named = spec(putPart(alone, alone.models[0], 'a', 'rod'));
+    expect(named.legend.a).toEqual({ surface: 'steel', part: 'rod', turn: 1, variant: 2 });
+    expect(named.parts).toEqual({ rod: LAMP.parts!.arm, shade: { parent: 'rod' } });
+    expect(named.clips!.idle.motions).toEqual([{ motion: 'spin', part: 'rod' }]);
+  });
+
+  it('have lights put on and taken away', () => {
+    const { document, model } = opened();
+    const two = spec(putNamed(document, model, 'lamps', 'lamp', { marks: ['a'] }));
+    expect(two.lamps).toEqual({ ...LAMP.lamps, lamp: { marks: ['a'] } });
+    expect(spec(putNamed(document, model, 'lamps', 'light', undefined)).lamps).toBeUndefined();
   });
 });
 
