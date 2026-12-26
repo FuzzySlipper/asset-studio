@@ -19,6 +19,8 @@ export interface Palette {
   skinShadow: Color;
   nails: Color;
   hair: Color;
+  /** Hair painted with strokes. The strokes only darken, so this is lighter than the hair looks. */
+  strands: Color;
   hairLight: Color;
   hairDark: Color;
   brows: Color;
@@ -37,6 +39,8 @@ export interface Palette {
   sole: Color;
   lace: Color;
   thread: Color;
+  hat: Color;
+  hatBand: Color;
   accent: Color;
   velvet: Color;
   button: Color;
@@ -69,6 +73,7 @@ export function makePalette(params: HumanParams): Palette {
     skinShadow: mix(skin, new Color('#4a2c22'), 0.46),
     nails: mix(skin, WHITE, 0.28),
     hair,
+    strands: new Color(...hair.clone().multiplyScalar(1.7).toArray().map((c) => Math.min(1, c)) as [number, number, number]),
     hairLight: mix(hair, WHITE, 0.24),
     hairDark: mix(hair, BLACK, 0.32),
     brows: mix(hair, BLACK, 0.18),
@@ -88,6 +93,8 @@ export function makePalette(params: HumanParams): Palette {
     lace: new Color(params['outfit.laceColor']),
     // Waxed thread shows against the leather, light on dark.
     thread: mix(new Color(params['outfit.shoeColor']), new Color('#c9ab78'), 0.6),
+    hat: new Color(params['outfit.hatColor']),
+    hatBand: new Color(params['outfit.hatBandColor']),
     accent: new Color(params['outfit.accentColor']),
     velvet: mix(new Color(params['outfit.cloakColor']), BLACK, 0.62),
     button: buttonColor(params['outfit.buttons'], params['outfit.cloakColor']),
@@ -174,9 +181,47 @@ export function makeNoiseTexture(
   return texture;
 }
 
+/** Strokes that run along the hair, as a painter lays them. Mostly light and dark, with a little warmth in the lights. */
+export function makeStrandTexture(seed: number, size = 256): DataTexture {
+  const tone = new Float32Array(size * size).fill(0.62), warmth = new Float32Array(size * size), wrap = (v: number): number => ((v % size) + size) % size;
+  let state = (seed * 48271) % 2147483647 || 1;
+  const rand = (): number => (state = (state * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 1100; i++) {
+    const x = rand() * size, y = rand() * size, length = size * (0.12 + 0.36 * rand()), half = size * (0.0015 + 0.007 * rand() ** 2), bend = (rand() - 0.5) * size * 0.03, value = 0.34 + 0.66 * rand(), warm = rand() - 0.5, alpha = 0.3 + 0.45 * rand();
+    for (let row = 0; row < length; row++) {
+      const f = row / length, thin = half * Math.sqrt(Math.sin(Math.PI * Math.min(0.999, f + 0.04))), middle = x + bend * 4 * f * (1 - f);
+      for (let c = Math.floor(middle - thin); c <= middle + thin + 1; c++) {
+        const cover = alpha * Math.min(1, Math.max(0, thin + 0.5 - Math.abs(c - middle))), k = wrap(Math.floor(y) + row) * size + wrap(c);
+        tone[k] += (value - tone[k]) * cover;
+        warmth[k] += (warm - warmth[k]) * cover;
+      }
+    }
+  }
+  const data = new Uint8Array(size * size * 4);
+  tone.forEach((t, k) => {
+    for (const [c, tint] of [0.07, 0, -0.09].entries()) data[k * 4 + c] = Math.round(255 * Math.min(1, t * (1 + tint * warmth[k])));
+    data[k * 4 + 3] = 255;
+  });
+  const texture = new DataTexture(data, size, size, RGBAFormat);
+  texture.wrapS = texture.wrapT = RepeatWrapping;
+  texture.magFilter = LinearFilter;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 4;
+  texture.colorSpace = SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 export interface HumanMaterials {
   skin: MeshStandardMaterial;
   hair: MeshStandardMaterial;
+  /** Hair grown from the scalp, and the thin layer under it that lets the skin show at the hairline. */
+  locks: MeshStandardMaterial;
+  scalp: MeshStandardMaterial;
+  hat: MeshStandardMaterial;
+  hatBand: MeshStandardMaterial;
+  hatLining: MeshStandardMaterial;
   lips: MeshStandardMaterial;
   lipsDark: MeshStandardMaterial;
   skinShadow: MeshStandardMaterial;
@@ -217,6 +262,7 @@ export function makeMaterials(
         cloth: makeNoiseTexture(seed + 2, 'cloth'),
         hair: makeNoiseTexture(seed + 3, 'hair'),
         shoe: makeNoiseTexture(seed + 4, 'shoe'),
+        strands: makeStrandTexture(seed + 5),
       }
     : null;
 
@@ -231,6 +277,13 @@ export function makeMaterials(
   if (textures) hair.map = textures.hair;
   hair.envMapIntensity = 0.3;
   hair.side = DoubleSide;
+
+  // Without the strokes the plain colour is the right one.
+  const locks = standard(textures ? palette.strands : palette.hair, 0.52), scalp = standard(textures ? palette.strands : palette.hair, 0.8);
+  if (textures) locks.map = scalp.map = textures.strands;
+  locks.envMapIntensity = scalp.envMapIntensity = 0.3;
+  Object.assign(scalp, { transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
+  const hat = standard(palette.hat, 0.85), hatBand = standard(palette.hatBand, 0.5), hatLining = standard(mix(palette.hat, BLACK, 0.6), 0.95);
 
   const lips = standard(palette.lips, 0.5);
   lips.envMapIntensity = 0.25;
@@ -290,15 +343,16 @@ export function makeMaterials(
   const facialHair = standard(palette.brows, 0.62);
   if (textures) facialHair.map = textures.hair;
 
-  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
+  const all = [skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
   return {
-    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
+    skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
     dispose: () => {
       all.forEach((material) => material.dispose());
       textures?.skin.dispose();
       textures?.cloth.dispose();
       textures?.hair.dispose();
       textures?.shoe.dispose();
+      textures?.strands.dispose();
     },
   };
 }

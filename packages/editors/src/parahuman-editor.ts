@@ -1,5 +1,6 @@
 import { CrunchPanel } from './parahuman-crunch';
 import { SHOE_LEATHER, shoeColorFor } from './parahuman-footwear';
+import { hatColorFor } from './parahuman-hats';
 import { createFigurePainter, layersUnderPaint, PaintPanel } from './parahuman-paint';
 import { readPaintSettings, type PaintSettings } from '@asset-studio/parahuman/paint';
 import type { CrunchSettings } from '@asset-studio/parahuman/relief';
@@ -618,6 +619,7 @@ export function mountParahumanEditor(
     'outfit.kneeGuards',
     'outfit.shinGuards',
     'outfit.shoes',
+    'outfit.hat',
   ] as const;
   type StashedOutfit = Pick<HumanParams, (typeof HIDDEN_OUTFIT_KEYS)[number]>;
   let clothesHidden = false;
@@ -650,6 +652,7 @@ export function mountParahumanEditor(
         'outfit.kneeGuards': (src['outfit.kneeGuards'] ?? 'none') as HumanParams['outfit.kneeGuards'],
         'outfit.shinGuards': (src['outfit.shinGuards'] ?? 'none') as HumanParams['outfit.shinGuards'],
         'outfit.shoes': (src['outfit.shoes'] ?? 'barefoot') as HumanParams['outfit.shoes'],
+        'outfit.hat': (src['outfit.hat'] ?? 'none') as HumanParams['outfit.hat'],
       };
       clothesHidden = true;
       syncToggleClothesBtn();
@@ -666,6 +669,7 @@ export function mountParahumanEditor(
           'outfit.kneeGuards': 'none',
           'outfit.shinGuards': 'none',
           'outfit.shoes': 'barefoot',
+          'outfit.hat': 'none',
         });
         remountWardrobe();
         reapplyVisualOverlays();
@@ -2990,6 +2994,14 @@ export function mountParahumanEditor(
               extra['outfit.shoeColor'] = color;
               shoesStartedBrown = color === SHOE_LEATHER;
               const input = controlsEl.querySelector<HTMLInputElement>('input[data-param="outfit.shoeColor"]');
+              if (input) input.value = color;
+            }
+          }
+          if (def.id === 'outfit.hat' && human) {
+            const color = hatColorFor(sel.value as HumanParams['outfit.hat'], human.params['outfit.hatColor']);
+            if (color) {
+              extra['outfit.hatColor'] = color;
+              const input = controlsEl.querySelector<HTMLInputElement>('input[data-param="outfit.hatColor"]');
               if (input) input.value = color;
             }
           }

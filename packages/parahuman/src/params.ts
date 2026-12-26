@@ -35,7 +35,10 @@ export type ParamGroupId = 'frame' | 'body' | 'head' | 'style' | 'outfit';
 export type HairStyle =
   | 'bald'
   | 'buzz'
-  | 'crop';
+  | 'crop'
+  | 'short'
+  | 'side-parted'
+  | 'low-bun';
 
 /** Legacy floating/hanging procedural hair styles removed in favor of sculpted wardrobe wigs. */
 const REMOVED_FLOATING_HAIR_STYLES: ReadonlySet<string> = new Set([
@@ -51,7 +54,8 @@ const REMOVED_FLOATING_HAIR_STYLES: ReadonlySet<string> = new Set([
   'mohawk',
 ]);
 
-export type HairPart = 'center' | 'left' | 'right' | 'swept';
+export type HatStyle = 'none' | 'top-hat' | 'wide-brim';
+export type HairPart = 'style' | 'center' | 'left' | 'right' | 'swept';
 export type HairBangs = 'none' | 'wispy' | 'curtain' | 'full';
 
 export type TopStyle = 'tee' | 'longsleeve' | 'tank' | 'tunic' | 'robe' | 'shirt' | 'jerkin' | 'none';
@@ -252,6 +256,8 @@ export interface HumanParams {
   'style.hairBangs': HairBangs;
   'style.hairLength': number;
   'style.hairVolume': number;
+  'style.hairWave': number;
+  'style.hairRecede': number;
   'style.facialHair': FacialHair;
 
   'outfit.top': TopStyle;
@@ -299,6 +305,11 @@ export interface HumanParams {
   'outfit.soleColor': string;
   'outfit.laceColor': string;
   'outfit.accentColor': string;
+  'outfit.hat': HatStyle;
+  'outfit.hatCrown': number;
+  'outfit.hatBrim': number;
+  'outfit.hatColor': string;
+  'outfit.hatBandColor': string;
   'outfit.fit': number;
   'outfit.fullness': number;
   'outfit.hemLength': number;
@@ -916,20 +927,24 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'enum', id: 'style.hairStyle', label: 'Hair style', group: 'style', section: 'Hair',
     default: 'crop',
-    description: 'Tight-to-skull procedural scalp style (bald, buzz, crop). For longer or styled hair, attach a sculpted wig in Wardrobe -> Hair instead.',
-    affects: 'Tight scalp cap and short skull-hugging locks.',
+    description: 'The first three grow from the scalp of the figure lock by lock and fit any head and any hat made here. For long loose hair, attach a sculpted wig in Wardrobe -> Hair instead.',
+    affects: 'All hair on the head.',
     options: [
+      { value: 'short', label: 'Short' },
+      { value: 'side-parted', label: 'Side parting' },
+      { value: 'low-bun', label: 'Centre parting and low bun' },
       { value: 'bald', label: 'Bald' },
-      { value: 'buzz', label: 'Buzz' },
-      { value: 'crop', label: 'Crop' },
+      { value: 'buzz', label: 'Buzz (simple)' },
+      { value: 'crop', label: 'Crop (simple)' },
     ],
   },
   {
     kind: 'enum', id: 'style.hairPart', label: 'Parting', group: 'style', section: 'Hair',
-    default: 'left',
-    description: 'Controls the crown sweep direction on cropped scalp hair.',
-    affects: 'Front framing sweep on crop and bangs.',
+    default: 'style',
+    description: 'Where the hair is parted. Each style has its own parting unless one is chosen.',
+    affects: 'Which way the hair is combed.',
     options: [
+      { value: 'style', label: 'As the style' },
       { value: 'left', label: 'Left part' },
       { value: 'center', label: 'Center' },
       { value: 'right', label: 'Right part' },
@@ -939,7 +954,7 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'enum', id: 'style.hairBangs', label: 'Bangs / fringe', group: 'style', section: 'Hair',
     default: 'none',
-    description: 'Adds skull-hugging forehead bangs over buzz or crop.',
+    description: 'Adds skull-hugging forehead bangs over the simple styles. Hair grown from the scalp ignores it.',
     affects: 'Forehead framing locks conforming to brow ridge and skull curvature.',
     options: [
       { value: 'none', label: 'None' },
@@ -949,12 +964,20 @@ export const PARAMS: readonly ParamDef[] = [
     ],
   },
   n('style.hairLength', 'Hair length', 'style', 'Hair', 1.0, 0.55, 1.40, 0.02,
-    'Legacy procedural hair length factor (retained for recipe compatibility; use sculpted wardrobe wigs for longer hair).',
-    'Unused on tight-to-skull styles.',
+    'Length of the hair, as a share of what the style usually has. It sets the size of a bun. The simple styles ignore it.',
+    'Locks grown from the scalp.',
     { display: 'percent' }),
   n('style.hairVolume', 'Hair volume', 'style', 'Hair', 0.5, 0, 1, 0.01,
-    'Lift of the tight scalp cap and beard fullness.',
-    'Buzz/crop scalp loft and facial hair drop.',
+    'How far the hair stands off the head, and the fullness of a beard.',
+    'Hair and facial hair.',
+    { display: 'percent' }),
+  n('style.hairWave', 'Hair wave', 'style', 'Hair', 0.25, 0, 1, 0.01,
+    'From straight to wavy. The simple styles ignore it.',
+    'Locks grown from the scalp.',
+    { display: 'percent' }),
+  n('style.hairRecede', 'Receding hairline', 'style', 'Hair', 0, 0, 1, 0.01,
+    'How far the hairline has gone back at the temples. The simple styles ignore it.',
+    'Hairline of hair grown from the scalp.',
     { display: 'percent' }),
   {
     kind: 'enum', id: 'style.facialHair', label: 'Facial hair', group: 'style', section: 'Hair',
@@ -1302,6 +1325,35 @@ export const PARAMS: readonly ParamDef[] = [
     affects: 'Shoe sole, laces and the trouser waistband stitch.',
     swatches: ['#c08a4a', '#e8e1d2', '#2c2b2e', '#5d8a84', '#a94a3c'],
   },
+  {
+    kind: 'enum', id: 'outfit.hat', label: 'Hat', group: 'outfit', section: 'Hat',
+    default: 'none',
+    description: 'A hat formed on the head of the figure. Hair lies flat inside it and falls free below the band.',
+    affects: 'Hat, and the hair under it.',
+    options: [
+      { value: 'none', label: 'None' },
+      { value: 'top-hat', label: 'Top hat' },
+      { value: 'wide-brim', label: 'Wide brim' },
+    ],
+  },
+  n('outfit.hatCrown', 'Crown height', 'outfit', 'Hat', 1, 0.5, 1.5, 0.05,
+    'Height of the hat, as a share of what the style usually has.', 'Hat above the band.', { display: 'percent' }),
+  n('outfit.hatBrim', 'Brim width', 'outfit', 'Hat', 1, 0.4, 1.6, 0.05,
+    'Width of the brim, as a share of what the style usually has.', 'Hat brim.', { display: 'percent' }),
+  {
+    kind: 'color', id: 'outfit.hatColor', label: 'Hat color', group: 'outfit', section: 'Hat',
+    default: '#241f22',
+    description: 'Color of crown and brim.',
+    affects: 'Hat.',
+    swatches: ['#241f22', '#6d5a45', '#4a3626', '#8b7a5e', '#5d5a55', '#b9a888'],
+  },
+  {
+    kind: 'color', id: 'outfit.hatBandColor', label: 'Hat band color', group: 'outfit', section: 'Hat',
+    default: '#17120f',
+    description: 'Color of the ribbon round the crown.',
+    affects: 'Hat band.',
+    swatches: ['#17120f', '#2b1d14', '#4c1f22', '#26303f', '#8b7a5e'],
+  },
   n('outfit.bootHeight', 'Boot shaft height', 'outfit', 'Footwear', 1, 0.55, 1.22, 0.01,
     'Sets the height of a riding boot above the ankle.', 'Boot shaft and folded cuff.', {
       display: 'percent',
@@ -1450,6 +1502,8 @@ export const MATERIAL_ONLY_PARAMS: ReadonlySet<ParamId> = new Set<ParamId>([
   'outfit.soleColor',
   'outfit.laceColor',
   'outfit.accentColor',
+  'outfit.hatColor',
+  'outfit.hatBandColor',
 ]);
 
 /** Report bad document fields together so an imported preset cannot silently

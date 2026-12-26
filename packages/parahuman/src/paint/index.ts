@@ -120,7 +120,7 @@ export async function paintFigure(figure: FigureRelief, settings: PaintSettings,
     const base = s.kind === 'skin' ? options.skinSize ?? 2048 : options.wearSize ?? 1024;
     const saved = s.slot ? settings.garments?.[s.slot] : undefined;
     const worn = saved && s.faced ? { trims: saved.trims } : saved;
-    let size = Math.max(64, Math.round(base * (s.shoe && s.id === 'garment.boots' ? 1 : SIZE[s.kind])));
+    let size = Math.max(64, Math.round(base * (s.formed && s.id === 'garment.boots' ? 1 : SIZE[s.kind])));
     if (worn && spread(s) / size > FINE) size *= 2;
     const at = (f: number): number => 0.1 + (0.9 * (before + weights[i] * f)) / whole;
     let map = figure.maps.get(s.id);

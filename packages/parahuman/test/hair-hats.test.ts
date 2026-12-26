@@ -1,0 +1,167 @@
+import './node-file-reader';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { Mesh, MeshStandardMaterial, SkinnedMesh } from 'three';
+import { createHuman, exportVdtmProfile, sanitizeParamPatch, type HumanModel, type HumanParams } from '../src/index';
+import { SurfaceGrid, weldSurface } from '../src/cloth/geometry';
+import { getBodyKernel } from '../src/kernel/body-kernel';
+import type { HairMeshData } from '../src/kernel/hair';
+import { buildHat, hatRoom, HATS } from '../src/kernel/hatter';
+import { buildScalpHair, SCALP_HAIR } from '../src/kernel/scalp-hair';
+import { bandHeight, readSkull, type Skull } from '../src/kernel/skull';
+import { figureScene, paintableMeshes, paintedGarments } from '../src/paint/figure';
+import { DEFAULT_PARAMS } from '../src/params';
+import { initGnmPackFromDir, initMetaHumanPackFromDir, initMpfbPacksFromDir } from '../src/node';
+
+const BODIES = ['gnm', 'metahuman', 'mpfb'] as const;
+const make = (params: Partial<HumanParams>): HumanModel => createHuman({
+  params: { 'frame.basis': 'gnm', 'outfit.top': 'none', 'outfit.bottom': 'none', 'outfit.shoes': 'barefoot', 'outfit.belt': 'none', ...params }, quality: 'low', textures: false,
+});
+const headOf = (basis: string, params: Partial<HumanParams> = {}): Skull => readSkull(getBodyKernel(basis).evaluateMorph({ ...DEFAULT_PARAMS, ...params, 'frame.basis': basis as HumanParams['frame.basis'] }));
+const tris = (parts: HairMeshData[]): number => parts.reduce((n, p) => n + p.indices.length / 3, 0);
+
+describe('hair grown from the scalp and hats formed on the head', () => {
+  beforeAll(async () => {
+    await initMpfbPacksFromDir();
+    initGnmPackFromDir();
+    initMetaHumanPackFromDir();
+  });
+  // Building figures keeps the process busy; let the test runner get a word in.
+  afterEach(() => new Promise<void>((done) => void setTimeout(done, 20)));
+
+  it.each(BODIES)('grows every style on the %s head, facing outwards and light enough for a game', (basis) => {
+    const skull = headOf(basis), most = { low: 7_000, medium: 16_000, high: 48_000 };
+    for (const style of SCALP_HAIR) for (const quality of ['low', 'medium', 'high'] as const) {
+      const start = performance.now(), parts = buildScalpHair(skull, { style, quality }), name = `${style} ${quality}`;
+      if (process.env.HAIR_REPORT) console.log(basis, name, tris(parts), `${Math.round(performance.now() - start)} ms`, skull.ear);
+      expect(tris(parts), name).toBeLessThan(most[quality]);
+      for (const p of parts) {
+        expect([...p.positions, ...p.normals].every(Number.isFinite), `${name} ${p.name}`).toBe(true);
+        expect(Math.max(...p.colors), name).toBeLessThanOrEqual(1);
+        let along = 0;
+        for (let i = 0; i < p.indices.length; i += 3) {
+          const [a, b, c] = [0, 1, 2].map((k) => p.indices[i + k] * 3), q = p.positions, e = [0, 1, 2].map((k) => q[b + k] - q[a + k]), f = [0, 1, 2].map((k) => q[c + k] - q[a + k]);
+          const n = [0, 1, 2].map((k) => p.normals[a + k] + p.normals[b + k] + p.normals[c + k]);
+          if ((e[1] * f[2] - e[2] * f[1]) * n[0] + (e[2] * f[0] - e[0] * f[2]) * n[1] + (e[0] * f[1] - e[1] * f[0]) * n[2] >= -1e-12) along++;
+        }
+        expect(along / (p.indices.length / 3), `${name} ${p.name} faces the way it is lit`).toBeGreaterThan(0.93);
+      }
+    }
+  });
+
+  it.each(BODIES)('covers the whole scalp of the %s head and leaves the face free', (basis) => {
+    const skull = headOf(basis), { centre, high, eyeY } = skull;
+    for (const style of SCALP_HAIR) for (const quality of ['low', 'high'] as const) {
+      const [locks, scalp] = buildScalpHair(skull, { style, quality }), grid = new SurfaceGrid(scalp.positions, scalp.indices, 0.03, 0.03), name = `${style} ${quality}`;
+      let bare = 0, seen = 0;
+      for (let a = 0; a < 72; a++) for (let e = 0.45; e < 1.5; e += 0.1) {
+        const turn = (a / 72) * 2 * Math.PI, p = skull.on([Math.sin(turn) * Math.cos(e), Math.sin(e), Math.cos(turn) * Math.cos(e)]);
+        // From the front, scalp starts above the forehead.
+        if (p[1] < eyeY + 0.85 * high) continue;
+        seen++;
+        const hit = grid.query(...p);
+        if (!hit || hit.height > 0.0005) { bare++; if (process.env.HAIR_REPORT) console.log('BARE', basis, name, a * 5, e.toFixed(2), hit?.height, hit?.distance, skull.radius(p.map((v, k) => v - centre[k]) as [number, number, number])); }
+      }
+      expect(seen).toBeGreaterThan(100);
+      expect(bare, name).toBe(0);
+      let face = 0;
+      for (let i = 0; i < locks.positions.length; i += 3) {
+        const [x, y, z] = [0, 1, 2].map((k) => locks.positions[i + k]);
+        if (z > centre[2] + 0.75 * skull.half[2] && y < eyeY + 0.1 * high && Math.abs(x) < 0.45 * skull.half[0]) face++;
+      }
+      expect(face, name).toBe(0);
+    }
+  });
+
+  it('takes parting, length, wave and hairline, and sizes itself to the head', () => {
+    const skull = headOf('gnm'), grow = (o: object) => buildScalpHair(skull, { style: 'side-parted', quality: 'low', ...o });
+    const lowest = (p: HairMeshData): number => p.positions.reduce((m, y, i) => (i % 3 === 1 ? Math.min(m, y) : m), Infinity);
+    const plain = grow({});
+    expect(grow({ part: 'left' })[0].positions).toEqual(plain[0].positions);
+    for (const change of [{ part: 'right' }, { part: 'swept' }, { wave: 1 }, { recede: 1 }, { volume: 1 }]) expect(grow(change)[0].positions, JSON.stringify(change)).not.toEqual(plain[0].positions);
+    expect(lowest(grow({ length: 1.4 })[0])).toBeLessThan(lowest(grow({ length: 0.55 })[0]) - 0.01);
+    const child = headOf('gnm', { 'frame.height': 1.2 });
+    expect(child.size).toBeLessThan(skull.size);
+    const width = (p: HairMeshData): number => p.positions.reduce((m, x, i) => (i % 3 === 0 ? Math.max(m, x) : m), 0);
+    expect(width(buildScalpHair(child, { style: 'short' })[0]) / child.half[0]).toBeCloseTo(width(buildScalpHair(skull, { style: 'short' })[0]) / skull.half[0], 0.7);
+  });
+
+  it.each(BODIES)('keeps the hair of the %s head inside both hats', (basis) => {
+    const skull = headOf(basis);
+    for (const shape of HATS) {
+      const opts = { style: shape, quality: 'medium' as const }, room = hatRoom(skull, opts), [felt, band, lining] = buildHat(skull, opts);
+      expect(tris([felt, band, lining]), shape).toBeLessThan(3_000);
+      const w = weldSurface(felt.positions, felt.indices), grid = new SurfaceGrid(w.points, w.tris, 0.03, 0.02);
+      // The felt is one sheet from the crease of the crown to the inner edge of the brim.
+      for (const style of SCALP_HAIR) for (const part of buildScalpHair(skull, { style, quality: 'medium', hat: room, volume: 1, wave: 1 })) {
+        let through = 0;
+        for (let i = 0; i < part.positions.length; i += 3) {
+          const p = [0, 1, 2].map((k) => part.positions[i + k]) as [number, number, number];
+          if (p[1] < bandHeight(skull, room, p[2]) + 0.008) continue;
+          const hit = grid.query(...p);
+          if (hit && hit.height > 0.0005) through++;
+        }
+        expect(through, `${style} under ${shape}: ${part.name}`).toBe(0);
+      }
+      for (const uv of felt.uvs) { expect(uv).toBeGreaterThanOrEqual(0); expect(uv).toBeLessThanOrEqual(1); }
+    }
+  });
+
+  it('wears hair and hat on the head bone, hides them for first person, and exports them by name', async () => {
+    const h = make({ 'style.hairStyle': 'side-parted', 'outfit.hat': 'top-hat' }), names = ['hair.main', 'hair.scalp', 'garment.hat', 'garment.hat.band', 'garment.hat.lining'];
+    const head = h.skeleton.skeleton.bones.findIndex((b) => b.name === 'head');
+    for (const n of names) {
+      const { skinIndex, skinWeight } = (h.meshes[n] as SkinnedMesh).geometry.attributes;
+      for (let v = 0; v < skinIndex.count; v += 7) { expect(skinIndex.getX(v)).toBe(head); expect(skinWeight.getX(v)).toBe(1); }
+    }
+    const parts = new Set((await exportVdtmProfile(h)).metadata.part_ranges.map((p) => p.garmentName));
+    expect(parts.has('hat')).toBe(true);
+    expect(parts.has('hair')).toBe(true);
+    h.setHeadless(true);
+    for (const n of names) expect(h.meshes[n].visible, n).toBe(false);
+    h.setHeadless(false);
+    for (const n of names) expect(h.meshes[n].visible, n).toBe(true);
+    h.dispose();
+  });
+
+  it('changes colours without making the figure again, and leaves simple hair and saved figures as they were', () => {
+    const h = make({ 'style.hairStyle': 'crop', 'outfit.hat': 'wide-brim' }), hat = h.meshes['garment.hat'];
+    h.update({ 'outfit.hatColor': '#6d5a45', 'outfit.hatBandColor': '#4c1f22' });
+    expect(h.meshes['garment.hat']).toBe(hat);
+    expect(((hat as Mesh).material as MeshStandardMaterial).color.getHexString()).toBe('6d5a45');
+    expect(h.meshes['hair.scalp']).toBeUndefined();
+    // Cropped hair was not grown for the hat, so it is pressed flat.
+    const skull = readSkull(h.kernel.evaluateMorph(h.params)), room = hatRoom(skull, { style: 'wide-brim' }), p = h.meshes['hair.main'].geometry.attributes.position;
+    for (let v = 0; v < p.count; v++) if (p.getY(v) > bandHeight(skull, room, p.getZ(v)) + 0.004) {
+      const d = [p.getX(v) - skull.centre[0], p.getY(v) - skull.centre[1], p.getZ(v) - skull.centre[2]], l = Math.hypot(...d);
+      expect(l - skull.radius([d[0] / l, d[1] / l, d[2] / l])).toBeLessThan(room.room);
+    }
+    h.dispose();
+    const old = make({ 'style.hairStyle': 'crop' });
+    expect(Object.keys(old.meshes).some((n) => n.startsWith('garment.hat'))).toBe(false);
+    old.dispose();
+    expect(sanitizeParamPatch({ 'style.hairStyle': 'low-bun', 'outfit.hat': 'top-hat' }).adjusted).toEqual([]);
+  });
+
+  it('gives the painter a hat without folds in its layout', () => {
+    const h = make({ 'style.hairStyle': 'low-bun', 'outfit.hat': 'wide-brim' }), painted = paintableMeshes(h).map((m) => m.mesh.name);
+    expect(painted).toContain('garment.hat');
+    expect(painted.some((n) => n.startsWith('hair') || n.endsWith('.lining'))).toBe(false);
+    expect(paintedGarments(h).filter((g) => g.slot === 'hat')).toHaveLength(1);
+    const s = figureScene(h).surfaces.find((q) => q.id === 'garment.hat')!, cell = 256, owner = new Int32Array(cell * cell).fill(-1);
+    let shared = 0, used = 0;
+    for (let t = 0; t < s.index.length; t += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => [s.uv[s.index[t + k] * 2] * cell, s.uv[s.index[t + k] * 2 + 1] * cell]), side = (p: number[], q: number[], x: number, y: number) => (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+      const area = side(a, b, c[0], c[1]);
+      if (Math.abs(area) < 1e-9) continue;
+      for (let y = Math.floor(Math.min(a[1], b[1], c[1])); y <= Math.max(a[1], b[1], c[1]); y++) for (let x = Math.floor(Math.min(a[0], b[0], c[0])); x <= Math.max(a[0], b[0], c[0]); x++) {
+        if ([side(a, b, x + 0.5, y + 0.5), side(b, c, x + 0.5, y + 0.5), side(c, a, x + 0.5, y + 0.5)].some((v) => v / area <= 1e-6)) continue;
+        used++;
+        if (owner[y * cell + x] >= 0) shared++;
+        owner[y * cell + x] = t;
+      }
+    }
+    expect(used).toBeGreaterThan(5_000);
+    expect(shared).toBe(0);
+    h.dispose();
+  });
+});

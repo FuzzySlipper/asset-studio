@@ -84,6 +84,7 @@ export const VDTM_GARMENT_IDS = {
   waistcoat: 15,
   apron: 16,
   poncho: 17,
+  hat: 18,
 } as const;
 
 export type VdtmGarmentName = keyof typeof VDTM_GARMENT_IDS;
@@ -423,13 +424,14 @@ export function classifyMeshGarment(part: string): VdtmGarmentName {
   if (/^garment\.coat(\.|$)/.test(name)) return 'coat';
   if (/^garment\.waistcoat(\.|$)/.test(name)) return 'waistcoat';
   if (name === 'garment.apron') return 'apron';
+  if (/^garment\.hat(\.|$)/.test(name)) return 'hat';
   if (/^armor\./.test(name)) return 'armor';
   return 'skin_body';
 }
 
 function fallbackBoneForMesh(mesh: Mesh): number {
   const n = mesh.name;
-  if (/^(eye|hair|brow|facial|wig|body\.head|face\.|mouth\.interior)/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.head;
+  if (/^(eye|hair|brow|facial|wig|body\.head|face\.|mouth\.interior|garment\.hat)/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.head;
   let cur = mesh.parent;
   while (cur) {
     if (cur instanceof Bone) return mapSourceBoneToVdtmRuntime(cur.name, cur.parent instanceof Bone ? cur.parent : null);

@@ -1411,7 +1411,7 @@ function buildHairSkinnedMesh(
   geom.setAttribute('position', new BufferAttribute(part.positions, 3));
   geom.setAttribute('normal', new BufferAttribute(part.normals, 3));
   geom.setAttribute('uv', new BufferAttribute(part.uvs, 2));
-  geom.setAttribute('color', new BufferAttribute(part.colors, 3));
+  geom.setAttribute('color', new BufferAttribute(part.colors, part.colors.length / nv));
   geom.setIndex(new BufferAttribute(part.indices, 1));
   geom.setAttribute('skinIndex', new BufferAttribute(idx0, 4));
   geom.setAttribute('skinWeight', new BufferAttribute(w0, 4));
@@ -1506,6 +1506,9 @@ export function buildMpfbSurfaces(
   }
   enable8WeightSkinning(materials.skin);
   enable8WeightSkinning(materials.hair);
+  for (const m of [materials.locks, materials.scalp, materials.hat, materials.hatBand, materials.hatLining]) enable8WeightSkinning(m);
+  // Silk plush shines, wool felt does not.
+  materials.hat.roughness = params['outfit.hat'] === 'top-hat' ? 0.42 : 0.92;
   enable8WeightSkinning(materials.brow);
   enable8WeightSkinning(materials.facialHair);
   enable8WeightSkinning(materials.top);
@@ -1649,23 +1652,14 @@ export function buildMpfbSurfaces(
       const browBundle = buildMpfbHair(morph, { ...params, 'style.hairStyle': 'bald' }, quality, drapedField);
       for (const part of browBundle.parts) {
         if (part.materialKind === 'hair') continue;
-        const mat = part.materialKind === 'brow' ? materials.brow : part.materialKind === 'facialHair' ? materials.facialHair : materials.accent;
-        const sk = buildHairSkinnedMesh(part, liveRig, mat, settings);
+        const sk = buildHairSkinnedMesh(part, liveRig, materials[part.materialKind], settings);
         body.add(sk);
         meshes[part.name] = sk;
       }
     } else {
       const hairBundle = buildMpfbHair(morph, params, quality, drapedField);
       for (const part of hairBundle.parts) {
-        const mat =
-          part.materialKind === 'brow'
-            ? materials.brow
-            : part.materialKind === 'facialHair'
-              ? materials.facialHair
-              : part.materialKind === 'accent'
-                ? materials.accent
-                : materials.hair;
-        const sk = buildHairSkinnedMesh(part, liveRig, mat, settings);
+        const sk = buildHairSkinnedMesh(part, liveRig, materials[part.materialKind], settings);
         body.add(sk);
         meshes[part.name] = sk;
         if (part.name === 'hair.main') meshes.hair = sk;

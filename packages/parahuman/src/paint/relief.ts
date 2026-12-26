@@ -144,7 +144,7 @@ export function readRelief(s: PaintSurface): Relief {
       hems.push(e.a, e.b, e.third);
       hemCorners.push(e.ua, e.ub, e.uc);
       hemFaces.push(e.face);
-    } else if (e.split && !s.shoe) {
+    } else if (e.split && !s.formed) {
       seams.push(e.a, e.b, e.third);
       seamCorners.push(e.ua, e.ub, e.uc);
       seamFaces.push(e.face);

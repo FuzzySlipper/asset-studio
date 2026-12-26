@@ -120,7 +120,7 @@ export function figureScene(human: HumanModel, options: FigureOptions = {}): Pai
       id: mesh.name,
       kind,
       ...(kind === 'skin' ? {} : { slot: classifyMeshGarment(mesh.name) }),
-      ...(lasted && mesh.name.startsWith('garment.boots') ? { shoe: true } : {}),
+      ...((lasted && mesh.name.startsWith('garment.boots')) || mesh.name.startsWith('garment.hat') ? { formed: true } : {}),
       ...(g.userData.closure ? { shut: buttoned(g) } : {}),
       ...(g.userData.rim ? { rim: g.userData.rim as Uint8Array, faced: mesh.name.endsWith('.facing') } : {}),
       positions: Float32Array.from(g.getAttribute('position').array),

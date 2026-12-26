@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { fitBeltContour } from './parahuman-belt';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { attachBeardExpressions, getSkinnedVertex8, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
+import { attachBeardExpressions, getSkinnedVertex8, hatRoom, isHat, isScalpHair, pressUnder, readSkull, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
 import { createShadowPreservingTintedTexture, type DyeTintMode } from './parahuman-tint';
 
 export const WARDROBE_SLOTS = [
@@ -224,6 +224,8 @@ export interface MountedSecondaryMotionController {
 export interface MountedWardrobeState {
   attachedNodes: Array<{ parent: THREE.Object3D; node: THREE.Object3D }>;
   hiddenProcedural: Array<{ mesh: THREE.Object3D; prevVisible: boolean }>;
+  /** Hair as it was before a hat pressed it flat. */
+  restoredShapes: Array<{ geometry: THREE.BufferGeometry; position: THREE.BufferAttribute; normal: THREE.BufferAttribute }>;
   restoredIndices: Array<{ geometry: THREE.BufferGeometry; prevIndex: THREE.BufferAttribute | null }>;
   disposables: Array<{ dispose(): void }>;
   debugSlots: FittedSlotDebugInfo[];
@@ -419,6 +421,10 @@ export function unmountWardrobe(mounted: MountedWardrobeState | null): void {
   }
   for (const { mesh, prevVisible } of mounted.hiddenProcedural) {
     mesh.visible = prevVisible;
+  }
+  for (const { geometry, position, normal } of mounted.restoredShapes) {
+    geometry.setAttribute('position', position);
+    geometry.setAttribute('normal', normal);
   }
   for (const { geometry, prevIndex } of mounted.restoredIndices) {
     geometry.setIndex(prevIndex);
@@ -1719,6 +1725,7 @@ export function mountWardrobeOnHuman(
     attachedNodes: [],
     hiddenProcedural: [],
     restoredIndices: [],
+    restoredShapes: [],
     disposables: [],
     debugSlots: [],
     secondaryMotion: [],
@@ -1759,11 +1766,45 @@ export function mountWardrobeOnHuman(
 
   const hideProc = (name: string) => {
     const m = human.meshes[name];
-    if (m) {
+    // One mesh can go by two names.
+    if (m && !state.hiddenProcedural.some((h) => h.mesh === m)) {
       state.hiddenProcedural.push({ mesh: m, prevVisible: m.visible });
       m.visible = false;
     }
   };
+
+  const hideHair = () => {
+    for (const name of ['hair', 'hair.main', 'hair.scalp', 'hair.bangs', 'wig']) hideProc(name);
+  };
+
+  // A hat made on the head gives way to one from the wardrobe. Hair goes flat under whichever is worn.
+  const madeHat = human.params['outfit.hat'], wornOver = Boolean(activePieces.hat || activePieces.helmet);
+  if (wornOver) for (const name of ['garment.hat', 'garment.hat.band', 'garment.hat.lining']) hideProc(name);
+  const skull = isHat(madeHat) || (isScalpHair(human.params['style.hairStyle']) && !activePieces.hair) ? readSkull(human.kernel.evaluateMorph(human.params)) : null;
+  // Pieces are fitted in the portrait pose, and the skull is measured as the body was built.
+  const headAt = human.skeleton.skeleton.bones.findIndex((b) => b.name === 'head');
+  const fromBuilt = headAt < 0 ? new THREE.Matrix4() : human.skeleton.skeleton.bones[headAt].matrixWorld.clone().multiply(human.skeleton.skeleton.boneInverses[headAt]);
+  const pressWig = (geoms: THREE.BufferGeometry[]): void => {
+    if (!skull || !isHat(madeHat) || wornOver) return;
+    for (const g of geoms) {
+      const position = g.getAttribute('position') as THREE.BufferAttribute;
+      position.applyMatrix4(fromBuilt.clone().invert());
+      pressUnder(skull, hatRoom(skull, { style: madeHat }), position.array as Float32Array);
+      position.applyMatrix4(fromBuilt);
+      g.computeVertexNormals();
+    }
+  };
+  if (skull && activeHairPolicy === 'tuck-crown' && !activePieces.hair) {
+    const g = human.meshes['hair.main']?.geometry, head = getBoneWorldPos(human, 'head');
+    if (g && head) {
+      const over = head.clone().applyMatrix4(fromBuilt.clone().invert()).y + activeTuckStartYM * heightScale - skull.eyeY, position = g.getAttribute('position') as THREE.BufferAttribute;
+      state.restoredShapes.push({ geometry: g, position, normal: g.getAttribute('normal') as THREE.BufferAttribute });
+      g.setAttribute('position', position.clone());
+      pressUnder(skull, { front: over, back: over, room: 0.012 * skull.size }, g.getAttribute('position').array as Float32Array);
+      g.setAttribute('normal', (g.getAttribute('normal') as THREE.BufferAttribute).clone());
+      g.computeVertexNormals();
+    }
+  }
 
   const isPieceTintable = (piece: LoadedWardrobePiece): boolean =>
     Boolean(piece.meta.tintable || piece.meta.fit?.tintable);
@@ -2005,9 +2046,7 @@ export function mountWardrobeOnHuman(
       attachGeomsToBone(left, piece, 'head', `wardrobe.helmet.${piece.id}`, resolveSlotTint(slot, piece));
       const helPol = resolveHeadwearHairPolicy(piece);
       if (cullOccluded && helPol === 'hide') {
-        hideProc('hair');
-        hideProc('hair.main');
-        hideProc('wig');
+        hideHair();
       }
       state.debugSlots.push({
         slot,
@@ -2028,13 +2067,12 @@ export function mountWardrobeOnHuman(
       if (activeHairPolicy === 'tuck-crown') {
         applyHatCrownTuck(left, sk.skullOrigin, sk.skullScale, activeTuckStartYM, activeTuckScale);
       }
+      pressWig(left);
       const fitBox = computeCombinedBounds(left);
       const wigFit = evaluateWigFit(left, sk, piece.meta);
       const hairTintHex = resolveSlotTint(slot, piece);
       attachGeomsToBone(left, piece, 'head', `wardrobe.hair.${piece.id}`, hairTintHex);
-      hideProc('hair');
-      hideProc('hair.main');
-      hideProc('wig');
+      hideHair();
       state.debugSlots.push({
         slot,
         pieceId: piece.id,
@@ -2141,9 +2179,7 @@ export function mountWardrobeOnHuman(
         hideProc(procName);
       }
       if (cullOccluded && resolveHeadwearHairPolicy(piece) === 'hide') {
-        hideProc('hair');
-        hideProc('hair.main');
-        hideProc('wig');
+        hideHair();
       }
       const fitBox = computeCombinedBounds(right ? [...left, ...right] : left);
       state.debugSlots.push({

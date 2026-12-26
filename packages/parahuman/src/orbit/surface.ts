@@ -143,7 +143,7 @@ export function featureId(mesh: Mesh): PartId {
     return PART_ID.bottom;
   }
   if (n === 'garment.belt' || n === 'outfit.belt') return PART_ID.belt;
-  if (/^garment\.(cloak|tabard)$/.test(n)) return PART_ID.outerwear;
+  if (/^garment\.(cloak|tabard)$|^garment\.hat(\.|$)/.test(n)) return PART_ID.outerwear;
   if (/^armor\./.test(n)) return PART_ID.armor;
   if (/^garment\.(boots|sneakers)(\.|$)/.test(n)) return PART_ID.shoeL;
   return PART_ID.body;

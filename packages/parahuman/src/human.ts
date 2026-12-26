@@ -537,6 +537,8 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
           m.guard.color.copy(palette.guard);
           m.bottom.color.copy(palette.bottom);
           m.shoe.color.copy(palette.shoe);
+          m.hat.color.copy(palette.hat);
+          m.hatBand.color.copy(palette.hatBand);
           m.accent.color.copy(palette.accent);
           m.velvet.color.copy(palette.velvet);
           m.button.color.copy(palette.button);

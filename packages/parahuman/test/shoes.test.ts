@@ -136,7 +136,7 @@ describe('shoes made on a last', () => {
     expect(kinds['garment.boots']).toBe('leather');
     expect(kinds['garment.boots.sole']).toBe('leather');
     expect(kinds['garment.boots.laces']).toBeUndefined();
-    expect(figureScene(h).surfaces.filter((s) => s.shoe).map((s) => s.id).sort()).toEqual(['garment.boots', 'garment.boots.sole']);
+    expect(figureScene(h).surfaces.filter((s) => s.formed).map((s) => s.id).sort()).toEqual(['garment.boots', 'garment.boots.sole']);
     expect((await exportVdtmProfile(h)).glb.byteLength).toBeGreaterThan(10_000);
     h.dispose();
   }, 120_000);

@@ -26,8 +26,8 @@ export interface PaintSurface {
   shut?: Float32Array;
   /** Cloth of its own that does not take the garment's print, such as a velvet collar. */
   faced?: boolean;
-  /** A shoe: small and round, cut from many pieces, and laid out in charts that meet where nothing is sewn. */
-  shoe?: boolean;
+  /** A shoe or a hat: formed round and open to the sky, and laid out in charts that meet where nothing is sewn. */
+  formed?: boolean;
   /** Rest-pose positions in metres, Y up, facing +Z. */
   positions: Float32Array;
   uv: Float32Array;

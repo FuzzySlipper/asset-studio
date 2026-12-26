@@ -802,11 +802,11 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(resolved['body.shoulderWidth']).toBe(1.18);
   });
 
-  it('restricts procedural hairStyle to tight-to-skull styles and sanitizes legacy floating styles to bald', () => {
+  it('offers simple and scalp-grown hair and sanitizes legacy floating styles to bald', () => {
     const def = PARAM_BY_ID.get('style.hairStyle');
     expect(def?.kind).toBe('enum');
     if (def?.kind === 'enum') {
-      expect(def.options.map((o) => o.value)).toEqual(['bald', 'buzz', 'crop']);
+      expect(def.options.map((o) => o.value)).toEqual(['short', 'side-parted', 'low-bun', 'bald', 'buzz', 'crop']);
     }
 
     for (const legacy of ['bob', 'long', 'ponytail', 'braid', 'twin-braids', 'half-up', 'bun', 'topknot', 'curly', 'mohawk']) {

@@ -1,10 +1,9 @@
 /**
- * Tight-to-Skull Procedural Scalp Hair (`bald`, `buzz`, `crop`), Eyebrows & Facial Hair
- * for the MPFB morph kernel (pure TypeScript, zero external runtime assets).
+ * Everything a figure has on its head, in pure TypeScript with no outside assets: the simple caps (`buzz`, `crop`),
+ * eyebrows and facial hair made here, hair grown from the scalp (`scalp-hair.ts`) and hats (`hatter.ts`).
  *
- * Floating/hanging procedural hairstyles (`bob`, `long`, `ponytail`, `braid`, `twin-braids`,
- * `half-up`, `bun`, `topknot`, `curly`, `mohawk`) were intentionally removed; use sculpted
- * wardrobe wigs (`Wardrobe -> Hair`) for longer or styled hair.
+ * The older floating styles (`bob`, `long`, `ponytail`, `braid`, `twin-braids`, `half-up`, `bun`, `topknot`,
+ * `curly`, `mohawk`) were removed. Long loose hair is still a sculpted wig (`Wardrobe -> Hair`).
  */
 
 import type { BodyField } from './drape';
@@ -12,13 +11,17 @@ import { measureFaceAnchors } from './expressions';
 import type { HumanParams } from '../params';
 import type { HumanQuality } from '../surfaces';
 import type { MorphEvaluation } from './types';
+import { buildHat, hatRoom, isHat } from './hatter';
+import { buildScalpHair, isScalpHair } from './scalp-hair';
+import { pressUnder, readSkull } from './skull';
 
 export interface HairMeshData {
   name: string;
-  materialKind: 'hair' | 'brow' | 'facialHair' | 'accent';
+  materialKind: 'hair' | 'locks' | 'scalp' | 'brow' | 'facialHair' | 'accent' | 'hat' | 'hatBand' | 'hatLining';
   positions: Float32Array;
   normals: Float32Array;
   uvs: Float32Array;
+  /** Three numbers a vertex, or four when some of it lets the skin show. */
   colors: Float32Array;
   indices: Uint32Array;
   /**
@@ -1001,7 +1004,7 @@ export function buildMpfbHair(
   const t0 = performance.now();
   const style = params['style.hairStyle'];
   const facialStyle = params['style.facialHair'];
-  const partMode = params['style.hairPart'] ?? 'left';
+  const partMode = params['style.hairPart'] ?? 'style';
   const bangsMode = params['style.hairBangs'] ?? 'none';
   const volume = clamp01(params['style.hairVolume'] ?? 0.5);
   const partAz = partMode === 'center' ? 0 : partMode === 'right' ? -0.22 : partMode === 'swept' ? 0 : 0.22;
@@ -1026,7 +1029,15 @@ export function buildMpfbHair(
   const volLift = 0.005 + volume * 0.015;
   const rng = makeRng(913);
 
-  if (style === 'buzz') {
+  const headwear = params['outfit.hat'] ?? 'none', hat = isHat(headwear) ? { style: headwear, crown: params['outfit.hatCrown'], brim: params['outfit.hatBrim'], haired: style !== 'bald', quality } : null;
+  const head = hat || isScalpHair(style) ? readSkull(morph) : null;
+  if (head && hat) parts.push(...buildHat(head, hat));
+
+  if (head && isScalpHair(style)) {
+    parts.push(...buildScalpHair(head, {
+      style, part: partMode, length: params['style.hairLength'], volume, wave: params['style.hairWave'], recede: params['style.hairRecede'], quality, hat: hat && hatRoom(head, hat),
+    }));
+  } else if (style === 'buzz') {
     const b = new HairGeomBuilder();
     b.addScalpCap(skull, {
       loft: 0.0028 + volume * 0.003,
@@ -1092,7 +1103,7 @@ export function buildMpfbHair(
   }
 
   // Optional mix-and-match sculpted forehead bangs layered over any non-bald hairstyle
-  if (style !== 'bald' && bangsMode !== 'none') {
+  if (style !== 'bald' && !isScalpHair(style) && bangsMode !== 'none') {
     const bangB = new HairGeomBuilder();
     addSculptedBangs(bangB, skull, {
       bangs: bangsMode,
@@ -1104,6 +1115,8 @@ export function buildMpfbHair(
     });
     parts.push(bangB.finish('hair.bangs', 'hair'));
   }
+
+  if (head && hat && !isScalpHair(style)) for (const p of parts) if (p.materialKind === 'hair') pressUnder(head, hatRoom(head, hat), p.positions);
 
   let totalVerts = 0;
   let totalTris = 0;

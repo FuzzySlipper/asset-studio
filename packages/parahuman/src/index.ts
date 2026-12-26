@@ -9,6 +9,9 @@ export {
 } from './human';
 export type { HumanQuality, SurfaceMode, FaceBuild, BodySeam, Surfaces } from './surfaces';
 export { isLasted } from './kernel/lasted-shoes';
+export { isScalpHair } from './kernel/scalp-hair';
+export { hatRoom, isHat } from './kernel/hatter';
+export { pressUnder, readSkull } from './kernel/skull';
 export {
   DEFAULT_PARAMS,
   MATERIAL_ONLY_PARAMS,
