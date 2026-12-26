@@ -2,6 +2,8 @@
 
 An editor for what Rusty Tales builds of voxels: the surfaces and kits it dresses walls with, and free-standing models and props.
 
+This page is the reference. For which of these to make, how the game and the Engine treat it, and how to set inserts into walls, read [voxel-authoring.md](voxel-authoring.md).
+
 - **`surface_set`**: the surfaces cubes are made of. Its `reliefs` are 1-bit pictures of half cubes, 3 cm each, that the
   Engine cuts into a surface near the camera. A picture is laid nine-slice over each flat patch: `border` half cubes
   (0 to 8) keep to the patch's edges and the middle repeats. `wear` (0 to 1) chips the outer edges.
