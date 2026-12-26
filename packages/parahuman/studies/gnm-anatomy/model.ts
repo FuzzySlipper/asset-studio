@@ -141,6 +141,8 @@ export function evaluate({ pack, fields, scale, chest, anchors }: Frame, r: Reci
       add(key + 'Wall', w * r.support);
     } else add(key, w);
   }
+  let slip: Float32Array | undefined;
+  let reference = pack.basePositions;
   let forward = 0,
     drop = 0;
   if (r.bust || r.bustLift) {
@@ -148,10 +150,13 @@ export function evaluate({ pack, fields, scale, chest, anchors }: Frame, r: Reci
     // fields would export a different body under the same approved key.
     if (!fields.bustBaseLiftFirm)
       throw Error('Missing bust responses. Run studio parahuman bodies prepare on the Studio host to rebuild them.');
-    const motion = chest(fields, r);
+    const result = chest(fields, r);
+    const motion = result.delta;
+    slip = result.slip;
+    reference = result.reference;
     for (let i = 0; i < delta.length; i += 3) {
       forward = Math.max(forward, motion[i + 2] * scale);
-      drop = Math.max(drop, -motion[i + 1] * scale);
+      drop = Math.max(drop, -motion[i + 1] * scale + (slip?.[i / 3] ?? 0));
       for (let k = 0; k < 3; k++) delta[i + k] += motion[i + k];
     }
   }
@@ -165,8 +170,12 @@ export function evaluate({ pack, fields, scale, chest, anchors }: Frame, r: Reci
   // The longest crease under a heavy, narrowly projected layer needs
   // more iterations to distribute the correction over neighboring faces.
   const passes = r.bust > 1 ? 32 : keys(shaping).some((key) => r[key] !== blank[key]) ? 18 : 6;
-  preserveFolds(pack, result, passes);
-  return { forward, drop, points: result, bones: bindBones(pack, anchors, r) };
+  preserveFolds({ ...pack, basePositions: reference }, result, passes);
+  // A legitimate return under the lower fold can face downward and
+  // back. Apply the tangential slide after repairing the inflated skin
+  // so it isn't flattened against the original forward-facing normals.
+  if (slip) for (let i = 0; i < slip.length; i++) result[i * 3 + 1] -= slip[i];
+  return { reference, slip, forward, drop, points: result, bones: bindBones(pack, anchors, r) };
 }
 export type Surface = { points: Float32Array; bones: ExternalBodyPack['bones'] };
 export const original = ({ pack }: Frame): Surface => ({ points: pack.basePositions, bones: pack.bones });

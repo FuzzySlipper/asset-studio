@@ -18,6 +18,7 @@ import { editable, joint, volume, vector } from './geometry';
 import { loadSource } from './library';
 import { bodyKey, keys, shaping, templates } from './recipes';
 import { dimensionsOf } from './proportions';
+import { belowCut, firstCrossing } from './check-contour';
 
 const out = process.argv[2];
 const ids: string[] = JSON.parse(readFileSync(join(out, 'frames.json'), 'utf8'));
@@ -123,6 +124,13 @@ for (const name of ids) {
     checks[bustPattern + '-highRest'] = { ...max, bustGravity: false };
   }
   const chest = new Map<string, { drop: number; side: number; up: number; reach: number }>();
+  // Hold all shape controls fixed and vary only the amount of tissue.
+  for (let litres = 1; litres <= 4; litres++)
+    checks['natural-hang' + litres] = { ...blank, bust: litres / 2, bustProjection: 0 };
+  const { rise, hip } = frame.anchors;
+  const cut = hip.y + 0.7 * rise;
+  const below = belowCut(x, f, cut);
+  let lowerShare = 0;
   const reference = dimensionsOf(frame.anchors, x);
   for (const pattern of ['front', 'lower', 'flanks', 'even'] as const) {
     for (const litres of [2, 4]) {
@@ -131,6 +139,7 @@ for (const name of ids) {
     }
   }
   const original = new Vector3();
+  const inflated = new Vector3();
   const presets = new Map<string, Float32Array>();
   for (const [label, r] of Object.entries(checks)) {
     const surface = evaluate(frame, r);
@@ -170,6 +179,23 @@ for (const name of ids) {
         side = Math.max(side, Math.abs(p[i]) - Math.abs(x[i]));
       }
       chest.set(label, { drop, side, up, reach: surface.forward });
+      if (label.startsWith('natural-hang')) {
+        const share = ((belowCut(p, f, cut) - below) * 1000) / (litres * frame.scale ** 3);
+        assert.ok(
+          share > lowerShare + 0.02,
+          name + ' ' + label + ' lower volume share ' + share + ' after ' + lowerShare,
+        );
+        lowerShare = share;
+        if (name.startsWith('f_') && r.bust === 2) {
+          // The upper attachment should stay well behind the lower
+          // fullness. An inflated upper chest also passes volume checks.
+          let upper = 0;
+          for (let i = 0; i < x.length; i += 3)
+            if (x[i + 1] > hip.y + 0.925 * rise) upper = Math.max(upper, p[i + 2] - x[i + 2]);
+          assert.ok(upper < surface.forward * 0.55, name + ' excess upper projection ' + upper);
+        }
+        assert.equal(firstCrossing(b, p, hip.y, rise), undefined, name + ' ' + label + ' skin crossing');
+      }
     }
     if (label === 'Titan') {
       // Compare matched material points in two upper-arm sections. Even
@@ -222,9 +248,23 @@ for (const name of ids) {
       peak = Math.max(peak, dist);
     }
     if (label !== 'Original') assert.ok(peak > 0.0001, name + ' ' + label + ' has no effect');
+    const { slip } = surface;
+    const bulk = slip ? p.slice() : p;
+    if (slip) for (let i = 0; i < slip.length; i++) bulk[3 * i + 1] += slip[i];
     for (let i = 0; i < f.length; i += 3) {
-      if (face(p, i, normal).dot(original.fromArray(rest, i)) <= 0)
+      if (surface.reference === x) original.fromArray(rest, i);
+      else face(surface.reference, i, original);
+      if (face(bulk, i, inflated).dot(original) <= 0)
         assert.fail(name + ' ' + label + ' reversed skin triangle ' + i / 3);
+      if (bulk === p) continue;
+      // Only Y changes in the final slide, so the triangle's area
+      // vector varies linearly. Test its minimum throughout the slide,
+      // including a lower surface that rotates past the old tangent.
+      const diff = face(p, i, normal).sub(inflated);
+      if (!diff.lengthSq()) continue;
+      const t = Math.max(0, Math.min(1, -inflated.dot(diff) / diff.lengthSq()));
+      if (diff.multiplyScalar(t).add(inflated).lengthSq() <= 1e-6 * inflated.lengthSq())
+        assert.fail(name + ' ' + label + ' collapsed in slide at triangle ' + i / 3);
     }
     if (![...channels, ...keys(shaping)].some((c) => r[c] !== blank[c])) {
       const litres = (1000 * (volume(p, f) - base)) / frame.scale ** 3;

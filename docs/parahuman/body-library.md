@@ -35,6 +35,12 @@ Select any source frame, then open **Shape**. **Titan**, **Hourglass** and **Cor
 
 The volume control runs from 0 to 2. The other controls run from 0 to 1. **Reset shape** clears the four structural controls. **Reset bust** restores the chest defaults. Use **Clear edits** in the expanded preset controls to restore the unedited frame. **Pin left** keeps a reference through edits and pose changes. If only one numeric bust setting differs, the comparison labels show both values.
 
+### Compare settling as volume increases
+
+On **Female → Medium → Regular**, choose **Torso → Side → Raise** to see the lower fold clear of the arms. Under **Bust**, pick **Natural**, keep gravity on and set Projection, Support and Lift to zero. Leave Drape at 75%. Set Volume to 1.66 L, **Pin left**, then raise Volume to 3.32 L.
+
+The upper slope should stay close to the ribs as the fullest point moves down and the underside rounds out. More tissue puts more load on the attachment at the same gravity. The editor estimates how far it slides along the ribs while holding the lower attachment in place. The pectoral muscle and overall fat settings stay independent. Zero projection selects the broadest pressure distribution. Added tissue still takes up space in front.
+
 ### Compare soft tissue at a fixed volume
 
 Pick **Torso → Side → Raise** and open **Bust**. Try the following comparisons on the same frame.
@@ -76,6 +82,8 @@ studio parahuman bodies save scout-soft --from scout --set bust=0.75 --set bustP
   --set bustSupport=0.1 --set bustLift=0 --set bustGravity=true
 studio parahuman bodies save firm --frame f_med_nrw --set bust=2 --set bustProjection=0.35 --set bustDrape=0
 studio parahuman bodies save heavy --from firm --set bustDrape=1
+studio parahuman bodies save natural-half --frame f_med_nrw --set bust=1 --set bustProjection=0
+studio parahuman bodies save natural-full --from natural-half --set bust=2
 ```
 
 ### Example with exactly 30 approvals
@@ -120,4 +128,4 @@ The regular `pnpm build` and Go build include the editor and batch worker. The c
 
 A fresh solve uses the [local MetaHuman extractor](body-kernels.md#metahuman-base-extraction-local-ue-install) and downloads the muscle atlas on first use. Set `METAHUMAN_FIXED_DIR` if automatic discovery misses the DNA directory. The portable HTML or GLB download alone does not contain the build folder. To check availability, run `studio parahuman bodies list --json | jq .ready`. After preparation the editor and exports use the saved responses, with no live NeDO solve or running Unreal Editor.
 
-For study builds predating the six-layer tissue model, run `node packages/parahuman/studies/gnm-anatomy/build.mjs --reuse` before `prepare --from` to add the missing responses. Older saved recipes use 35% projection and 75% drape where those settings are absent. Opening them preserves their existing volume values and approval keys. Re-export custom bodies that use bust volume or lift to use the new geometry.
+The sliding attachment works with existing six-layer NeDO fields. For study builds predating those fields, run `node packages/parahuman/studies/gnm-anatomy/build.mjs --reuse` before `prepare --from` to add the missing responses. Older saved recipes use 35% projection and 75% drape where those settings are absent. Opening them preserves their existing volume values and approval keys. Review and re-export custom bodies that use bust volume or lift to use the new geometry. Previously baked GLBs stay as they were.

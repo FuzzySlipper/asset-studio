@@ -29,6 +29,7 @@ export function landmarks(body: Body, scale: number, normals: Float32Array) {
   const shoulderTravel = 0.088 * scale,
     hipTravel = 0.021 * scale;
   return {
+    rest: body.basePositions,
     shoulder,
     hip,
     knee,
@@ -208,8 +209,7 @@ export function bindBones(body: Body, anchor: Landmarks, r: Recipe) {
 }
 
 // Orthographic extents of narrow rest-pose sections, in metres. Use
-// the same anatomical heights on both sides of the comparison. Chest
-// depth spans a taller band to follow the apex as support changes.
+// the same anatomical landmarks on both sides of the comparison.
 export function dimensionsOf(anchor: Landmarks, points: Float32Array) {
   const { rise, hip, mask } = anchor;
   let left = Infinity,
@@ -229,11 +229,14 @@ export function dimensionsOf(anchor: Landmarks, points: Float32Array) {
       right = Math.max(right, x);
     }
     if (mask[i] > 0.5) continue;
-    if (y > 0.65 && y < 0.9) {
+    // Track the anatomical section through the slide. An overhanging
+    // lower pole can otherwise read as a wider waist or vanish from depth.
+    const restHeight = (anchor.rest[i + 1] - hip.y) / rise;
+    if (restHeight > 0.65 && restHeight < 0.9) {
       front = Math.max(front, z);
       back = Math.min(back, z);
     }
-    if (Math.abs(y - 0.46) < 0.024) {
+    if (Math.abs(restHeight - 0.46) < 0.024) {
       waistL = Math.min(waistL, x);
       waistR = Math.max(waistR, x);
     }

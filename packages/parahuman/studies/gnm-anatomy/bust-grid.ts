@@ -46,6 +46,22 @@ export function attachment(body: Body, scale = 1, measure = false) {
         reach[grid(m, n)] += w * radius;
       }
   });
+  // Estimate the rib wall directly below the lower fold on each meridian.
+  // Use the same elliptical coordinates as the NeDO patch.
+  const root = new Float64Array(columns),
+    norm = new Float64Array(columns);
+  for (const { vertex, start, s } of ids) {
+    const p = 3 * vertex;
+    const h = (x[p + 1] - hip) / rise;
+    if (h > 0.61) continue;
+    const r = Math.hypot(x[p] / width, x[p + 2] / depth);
+    for (let i = 0; i < columns; i++) {
+      const weight = Math.exp(-0.39 * ((start % columns) + s - i) ** 2);
+      root[i] += r * weight;
+      norm[i] += weight;
+    }
+  }
+  for (let i = 0; i < columns; i++) root[i] = norm[i] ? root[i] / norm[i] : 1;
   function transfer(motion: Float32Array) {
     const d = new Float32Array(x.length);
     for (const { vertex, start, s, t, sign } of ids)
@@ -68,9 +84,12 @@ export function attachment(body: Body, scale = 1, measure = false) {
     if (Math.abs(x[v + 1] - hip - rise * 0.76) < 0.24 * scale && x[v + 2] > -0.08 * scale)
       faces.push(body.skinTri[i], body.skinTri[i + 1], body.skinTri[i + 2]);
   }
-  function section(delta?: Float32Array, fill?: Float32Array, amount = 0) {
+  function section(delta?: Float32Array, fill?: Float32Array, amount = 0, slip?: Float32Array) {
     let sum = 0;
-    const position = (index: number) => x[index] + scale * ((delta?.[index] ?? 0) + (fill?.[index] ?? 0) * amount);
+    const position = (index: number) =>
+      x[index] +
+      scale * ((delta?.[index] ?? 0) + (fill?.[index] ?? 0) * amount) -
+      (slip && index % 3 === 1 ? slip[(index - 1) / 3] : 0);
     for (let i = 0; i < faces.length; i += 3) {
       const a = 3 * faces[i],
         b = 3 * faces[i + 1],
@@ -89,39 +108,87 @@ export function attachment(body: Body, scale = 1, measure = false) {
     return (sum * 1000) / (6 * scale ** 3);
   }
   const base = section();
+  let relaxed: Float32Array | undefined;
   function shape(fields: Record<string, Float32Array>, recipe: Recipe) {
-    const { motion, fill } = bustMotion(fields, recipe, rise / scale);
-    const delta = transfer(motion);
+    const { motion, fill, travel } = bustMotion(fields, recipe, rise / scale, width / scale);
+    const tapered = (src: Float32Array) => {
+      const out = src.slice();
+      for (let i = 0; i < count; i++) {
+        const axilla = smooth(1.32, 0.72, theta(i % columns));
+        for (let k = 0; k < 3; k++) out[3 * i + k] *= axilla;
+      }
+      return transfer(out);
+    };
+    const delta = tapered(motion);
+    // Some stocky frames have a double fold in the source skin. Relax
+    // that crease before applying pressure, including its reference for
+    // area preservation. Never relax an unedited body.
+    if (!relaxed) {
+      relaxed = x.slice();
+      smoothDelta(relaxed, body.skinTri, 15);
+    }
+    const reference = x.slice();
+    for (const { vertex: i } of ids) {
+      const j = 3 * i;
+      const y0 = (x[j + 1] - hip) / rise,
+        z0 = x[j + 2];
+      const weight =
+        smooth(0.08 * scale, 0.135 * scale, z0) *
+        smooth(0.5, 0.58, y0) *
+        smooth(0.73, 0.63, y0) *
+        smooth(0, 0.45, recipe.bust);
+      for (let d = 0; d < 3; d++) {
+        reference[j + d] += weight * (relaxed[j + d] - x[j + d]);
+        delta[j + d] += (reference[j + d] - x[j + d]) / scale;
+      }
+    }
     // Mixing independently settled meshes is not volume preserving.
     // Find the small additional fill that restores the requested litres.
     const target = recipe.bust * 2;
-    let error = section(delta) - base - target;
+    const shift = travel ? wallMotion(travel, depth / scale, root) : undefined;
+    const slip = shift ? new Float32Array(x.length / 3) : undefined;
+    // The outer skin's travel depends on its distance from the wall.
+    // Include that change in each volume trial, in actual frame metres.
+    const updateSlip = (fill?: Float32Array, amount = 0) => {
+      if (!shift || !slip) return;
+      for (const { vertex, start, s } of ids) {
+        const k = 3 * vertex;
+        const h = (x[k + 1] - hip) / rise;
+        const sx = (x[k] + (delta[k] + amount * (fill?.[k] ?? 0)) * scale) / width;
+        const sz = (x[k + 2] + (delta[k + 2] + amount * (fill?.[k + 2] ?? 0)) * scale) / depth;
+        const axilla = smooth(1.25, 0.69, ((start % columns) + s) * theta(1));
+        slip[vertex] = scale * shift(sx, sz) * axilla * smooth(0.495, 0.6, h) * smooth(1.0, 0.86, h);
+      }
+    };
+    updateSlip();
+    let error = section(delta, undefined, 0, slip) - base - target;
     if (target > 0 && Math.abs(error) > 0.001) {
-      const adjustment = transfer(fill);
+      const adjustment = tapered(fill);
       let prev = 0,
         amount = 0.02;
       for (let i = 0; i < 5; i++) {
-        const next = section(delta, adjustment, amount) - base - target;
+        updateSlip(adjustment, amount);
+        const next = section(delta, adjustment, amount, slip) - base - target;
         if (Math.abs(next) < 0.001 || Math.abs(next - error) < 1e-8) break;
         const step = (next * (amount - prev)) / (next - error);
         prev = amount;
-        amount = Math.min(0.75, Math.max(-0.5, amount - step));
+        amount = Math.min(1.5, Math.max(-0.5, amount - step));
         error = next;
       }
       for (let i = 0; i < delta.length; i++) delta[i] += amount * adjustment[i];
+      updateSlip();
     }
-    return delta;
+    return { delta, slip, reference };
   }
   return { width, depth, hip, rise, mass, reach, transfer, shape };
 }
 
 // Blend on the material grid first. Skin transfer is linear, so the editor
 // only needs to map a single small result to the welded skin per edit.
-export function bustMotion(fields: Record<string, Float32Array>, recipe: Recipe, rise: number) {
+export function bustMotion(fields: Record<string, Float32Array>, recipe: Recipe, rise: number, width: number) {
   const motion = new Float32Array(3 * count),
     load = motion.slice(),
-    growth = motion.slice(),
-    shearTravel = motion.slice();
+    growth = motion.slice();
   const add = (key: string, weight: number, to = motion) => {
     if (!weight) return;
     const f = fields[key];
@@ -142,10 +209,6 @@ export function bustMotion(fields: Record<string, Float32Array>, recipe: Recipe,
       const w = share * (profile === 'Broad' ? 1 - recipe.bustProjection : recipe.bustProjection);
       const prefix = 'bust_' + recipe.bustPattern + amount + profile;
       add(prefix, w, growth);
-      if (recipe.bustGravity) {
-        add(prefix + 'FirmFree', w, shearTravel);
-        add(prefix + 'SoftFree', -w, shearTravel);
-      }
       for (const m of ['Firm', 'Soft']) {
         const weight = w * (m === 'Soft' ? recipe.bustDrape : 1 - recipe.bustDrape);
         if (recipe.bustGravity) {
@@ -156,23 +219,12 @@ export function bustMotion(fields: Record<string, Float32Array>, recipe: Recipe,
       }
     }
   }
-  // Approximate sliding of the superficial layer over the deeper one.
-  // Use the difference in settled heights of the two materials averaged
-  // along each loaded meridian. Support takes up the sliding allowance.
-  const slide = new Float32Array(columns);
-  const relaxation = recipe.bustDrape * (1 - recipe.bustSupport) * (recipe.bustGravity ? 1 : 0);
-  for (let col = 1; col < columns - 1; col++) {
-    let depth = 0,
-      travel = 0;
-    for (let row = 1; row < rows - 1; row++) {
-      const k = 3 * grid(row, col);
-      const weight = Math.max(0, growth[k + 2]);
-      depth += weight;
-      travel += weight * Math.max(0, shearTravel[k + 1]);
-    }
-    const allowance = 0.019 - 0.012 * smooth(2, 4, target);
-    slide[col] = allowance * relaxation * (1 - 0.75 * recipe.bustLift) * Math.tanh(travel / (0.019 * (depth + 0.02)));
-  }
+  const free = recipe.bustGravity ? 1 - recipe.bustSupport : 0;
+  const relaxation = recipe.bustDrape * free;
+  const spacing = (height(1) - height(0)) * rise;
+  const travel = wallSlide(growth, recipe, spacing, width);
+  const taper =
+    free * (1 - 0.8 * recipe.bustLift) * (1 - 0.8 * recipe.bustProjection) * (0.3 + 0.7 * recipe.bustDrape);
   // Carry the mobile layer on an arc from the rib wall. A tetrahedral
   // displacement alone can shear the layer straight down, leaving the
   // upper surface stretched out in front. Limit that extra reach as the
@@ -190,7 +242,9 @@ export function bustMotion(fields: Record<string, Float32Array>, recipe: Recipe,
     const adjacent = load[j + 1 + 3 * columns] ?? below;
     const above = load[j + 1 + 6 * columns] ?? adjacent;
     const fall = blend(below, 0.35 * adjacent + 0.65 * above, lower * 0.94 * smooth(0.495, 0.585, y));
-    const slip = slide[i % columns] * smooth(0.495, 0.673, y) * smooth(1.045, 0.801, y);
+    // A small part of the slide follows the bulk. The remaining
+    // travel turns the free surface down around the fold in wallMotion.
+    const slip = travel ? 0.13 * travel[i] : 0;
     const drop = Math.max(0, -fall + 0.4 * slip);
     const depth = Math.max(0, growth[j + 2]);
     const length = 0.025 + Math.hypot(growth[j], depth);
@@ -198,13 +252,21 @@ export function bustMotion(fields: Record<string, Float32Array>, recipe: Recipe,
     const loss = length * (1 - Math.sqrt(1 - swing * swing));
     const swingWeight = smooth(0.0, 0.037, depth) * smooth(0.54, 0.75, y);
     const retract = loss * swingWeight * (1 - 0.75 * recipe.bustLift);
-    motion[j] += growth[j] + load[j];
+    const draw = taper * (0.55 + 0.31 * smooth(0, 4, target)) * smooth(0.752, 1.005, y);
+    // Settling concentrates even a broad footprint near its peak. Keep
+    // the forward profile distinct by focusing its deepest pressure
+    // samples before we normalize the enclosed volume.
+    const focus = free * recipe.bustProjection * smooth(0.02, 0.085, depth);
+    motion[j] += (growth[j] + load[j]) * (1 - draw);
     motion[j + 1] += growth[j + 1] + fall - slip;
-    motion[j + 2] += growth[j + 2] + load[j + 2] - retract;
-    const shear = smooth(0.0, 0.04, drop);
-    fill[j] = growth[j] + depth * 0.8 * shear * smooth(0.35, 1, a);
-    fill[j + 1] = growth[j + 1] - depth * shear * lower;
-    fill[j + 2] = depth * (1 + shear * (1.1 * lower - 0.5));
+    motion[j + 2] += (growth[j + 2] + load[j + 2] - retract) * (1 - draw) * (1 + 0.18 * focus);
+    // Recover the displaced upper volume on the lower surface. Carry
+    // some of this fill inwards to avoid splaying the two lobes apart.
+    const pool = smooth(1.1, 0.775, y);
+    const medial = smooth(0.75, 0.23, a);
+    fill[j] = (growth[j] + depth * (0.35 * smooth(0.35, 1, a) - 0.62 * taper * medial)) * pool;
+    fill[j + 1] = growth[j + 1] * pool;
+    fill[j + 2] = depth * pool * (0.75 + taper * medial * 0.9);
   }
   // Tension in the outside layer smooths the lower turn. Preserve the
   // anchored perimeter and the prominence supplied by the pressure solve.
@@ -225,7 +287,6 @@ export function bustMotion(fields: Record<string, Float32Array>, recipe: Recipe,
   }
   // Keep the underside attached to the torso. As tissue settles the
   // rows can crowd at the crease, but must stay in material order.
-  const spacing = (height(1) - height(0)) * rise;
   for (let row = 1; row < rows; row++)
     for (let col = 1; col < columns - 1; col++) {
       const j = grid(row, col) * 3 + 1;
@@ -235,5 +296,64 @@ export function bustMotion(fields: Record<string, Float32Array>, recipe: Recipe,
         motion[j] = Math.max(floor, motion[j]) + Math.max(0, 0.003 - Math.abs(gap)) ** 2 / 0.012;
       }
     }
-  return { motion, fill };
+  return { motion, fill, travel };
+}
+// Reduced version of the mobile attachment in Lopes, Clain & Fernandes,
+// arXiv:1901.00518, section 2. The NeDO bulk fields are relative to a
+// fixed wall. Resolve the remaining tangential freedom on a curved grid
+// with one vertical degree of freedom per wall sample. No normal travel.
+function wallSlide(growth: Float32Array, r: Recipe, dy: number, width: number) {
+  if (!r.bustGravity || !r.bust || r.bustSupport === 1) return;
+  const dx = width * theta(1);
+  // Minimize spring energy, membrane stretch and gravitational potential.
+  // An increase in thickness adds load at fixed gravity. The material
+  // constants are authoring values, not fitted patient parameters.
+  const stiffness = 10200; // N/m³
+  const tension = 14; // N/m
+  const weightDensity = 930 * 9.81; // N/m³
+  const xForce = tension / (dx * dx),
+    yForce = tension / (dy * dy);
+  const diagonal = stiffness + 2 * (xForce + yForce);
+  const mobility =
+    (0.36 + 0.64 * r.bustDrape) * (1 - r.bustSupport) * (1 - 0.8 * r.bustLift) * (1 - 0.55 * r.bustProjection);
+  const load = new Float32Array(count);
+  const s = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const angle = theta(i % columns);
+    const thickness = Math.max(0, growth[3 * i] * Math.sin(angle) + growth[3 * i + 2] * Math.cos(angle));
+    load[i] = weightDensity * thickness * mobility;
+  }
+  // The lower fold (row zero), medial edge and axillary edge are
+  // restrained. The slip decays into unedited skin near the collar.
+  // Successive over-relaxation on the fixed 23 × 27 grid.
+  for (let pass = 0; pass < 48; pass++) {
+    for (let i = 1; i < rows - 1; i++)
+      for (let j = 1; j < columns - 1; j++) {
+        const k = grid(i, j);
+        const value =
+          (load[k] + xForce * (s[k - 1] + s[k + 1]) + yForce * (s[k - columns] + s[k + columns])) / diagonal;
+        s[k] += 1.53 * (value - s[k]);
+      }
+  }
+  return s;
+}
+
+// Use the peak slide along each meridian as a free-surface allowance.
+// At the rib wall the shear is zero. Farther out the skin can return
+// under the lower pole without driving the attachment into the torso.
+function wallMotion(slide: Float32Array, depth: number, root: Float64Array) {
+  const amplitude = new Float64Array(columns);
+  for (let j = 0; j < columns; j++) {
+    for (let i = 0; i < rows; i++) amplitude[j] = Math.max(amplitude[j], slide[grid(i, j)]);
+  }
+  return (x: number, z: number) => {
+    const u = (Math.atan2(Math.abs(x), z) * (columns - 1)) / angle;
+    if (u >= columns - 1) return 0;
+    const j = Math.floor(u);
+    const at = (q: Float64Array) => blend(q[j], q[j + 1], u - j);
+    const reach = Math.max(0, (Math.hypot(x, z) - at(root)) * depth);
+    return (
+      0.96 * at(amplitude) * (1 - 0.6 * smooth(0.4, 1.02, u * theta(1))) * (1 - Math.exp(-((reach / 0.043) ** 1.65)))
+    );
+  };
 }
