@@ -5,6 +5,7 @@ import {
   SkinnedMesh,
   Vector3,
   type AnimationClip,
+  type Material,
   type Skeleton,
 } from 'three';
 import type { Body } from './character';
@@ -15,10 +16,11 @@ import { gameRig, eyePositions, limbRoot, type GameRig, type GameTemplate } from
 import { smooth } from '../gnm-anatomy/geometry';
 
 export interface GameExport {
+  garmentMaps?: Map<Material, Uint8Array>;
   profile: GameRig;
   template: GameTemplate;
   triangles?: number;
-  demo?: (skin: SkinnedMesh) => AnimationClip[];
+  demo?: (skin: SkinnedMesh) => AnimationClip[] | Promise<AnimationClip[]>;
 }
 
 // The Engine applies morph weights on skinned primitives. Both dental

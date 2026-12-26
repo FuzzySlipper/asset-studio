@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { zlibSync } from 'fflate';
-import type { BufferAttribute, SkinnedMesh } from 'three';
+import type { BufferAttribute, SkinnedMesh, Mesh } from 'three';
 import { createHuman, DEFAULT_PARAMS, type HumanParams, type HumanQuality } from '../src/index.js';
 import { evaluateMpfbMorph } from '../src/kernel/morph.js';
 import { heldWeight } from '../src/kernel/solved-garments.js';
@@ -42,8 +42,6 @@ function findDataRoot(): string {
   }
   throw new Error('Could not locate packages/parahuman-data');
 }
-const dataRoot = findDataRoot();
-let outPath = path.join(dataRoot, 'packs', 'garments.aspack');
 
 const SKIN_BIND_K = 4;
 
@@ -813,7 +811,7 @@ function bindToSkinCage(
   return { srcV, srcW, offset };
 }
 
-function writeAspack(outFile: string, meta: unknown, binaryBuffers: Record<string, Uint8Array>): void {
+export function writeAspack(outFile: string, meta: unknown, binaryBuffers: Record<string, Uint8Array>): void {
   const chunks: Record<string, { offset: number; length: number }> = {};
   let totalRaw = 0;
   for (const [key, buf] of Object.entries(binaryBuffers)) {
@@ -847,6 +845,8 @@ function writeAspack(outFile: string, meta: unknown, binaryBuffers: Record<strin
 }
 
 async function main() {
+  const dataRoot = findDataRoot();
+  let outPath = path.join(dataRoot, 'packs', 'garments.aspack');
   await initMpfbPacksFromDir(path.join(dataRoot, 'packs'));
   const option = (key: string) => process.argv.find(x => x.startsWith(key + '='))?.slice(key.length + 1);
   const recipePath = option('--recipe');
@@ -868,8 +868,6 @@ async function main() {
     outPath = path.join(dir, id + '.garments.aspack');
   }
   const only = gnm ? option('--only')?.split(',') : undefined;
-  const boneMap = JSON.parse(fs.readFileSync(path.join(dataRoot, 'bone-map.json'), 'utf8')) as BoneMapFile;
-  const nMixamo = boneMap.joints.length;
 
   // Canonical neutral reference figure (matches CharacterRecipe::default())
   const baseParams: HumanParams = gnm?.base ?? {
@@ -878,6 +876,37 @@ async function main() {
     'body.archetype': 'neutral',
   };
   const refMorph = gnm?.body ?? evaluateMpfbMorph(baseParams);
+  // An authored settlement belongs to the whole outfit. Rebuild its cut
+  // once and bind every layer to the same identity, including the low body.
+  const authored = recipePath ? createHuman({ params: baseParams, quality: recipe.quality,
+    clothQuality: recipe.clothQuality, surfaceMode: 'styled', textures: false }) : undefined;
+  if (authored && recipe.nedoDrape && !applyNedoDrape(authored, recipe.nedoDrape)) {
+    console.warn('Saved NeDO cut differs from the recipe. Packing the new sewing pattern.');
+  }
+  const solvedSlots = packGarmentCut(dataRoot, outPath, baseParams, refMorph, authored && {
+    meshes: authored.meshes, bones: authored.skeleton.mpfbRig!.fitted.bones,
+  }, only);
+  authored?.dispose();
+  if (gnm) writeAspack(path.join(path.dirname(outPath), id + '.runtime.aspack'), gnm.meta, gnm.chunks);
+  // Settlement and expression data are now in the named packs. Keep the
+  // product recipe small and do not overwrite the editable Studio source.
+  const recipes = option('--recipes');
+  if (recipe && recipes) {
+    const { gnmFit, nedoDrape, ...runtime } = recipe;
+    runtime.solvedSlots ??= solvedSlots;
+    fs.mkdirSync(recipes, { recursive: true });
+    fs.writeFileSync(path.join(recipes, id + '.json'), JSON.stringify(runtime, null, 2) + '\n');
+  }
+}
+
+/** Bind Studio's authored cut to the logical skin of a fitted identity. */
+export function packGarmentCut(
+  dataRoot: string, outPath: string, baseParams: HumanParams, refMorph: ReturnType<typeof evaluateMpfbMorph>,
+  authored?: { meshes: Readonly<Record<string, Mesh>>; bones: Array<{ name: string; parent: number }> },
+  only?: string[],
+) {
+  const boneMap = JSON.parse(fs.readFileSync(path.join(dataRoot, 'bone-map.json'), 'utf8')) as BoneMapFile;
+  const nMixamo = boneMap.joints.length;
   const refSkin = refMorph.skinPositions;
   const waistY = refMorph.landmarks.waist ? refMorph.landmarks.waist[1] : refMorph.heightM * 0.58;
   const shoulderY = refMorph.landmarks.shoulderL
@@ -896,13 +925,6 @@ async function main() {
   const metaGarments: Record<string, unknown> = {};
   const buffers: Record<string, Uint8Array> = {};
 
-  // An authored settlement belongs to the whole outfit. Rebuild its cut
-  // once and bind every layer to the same identity, including the low body.
-  const authored = recipePath ? createHuman({ params: baseParams, quality: recipe.quality,
-    clothQuality: recipe.clothQuality, surfaceMode: 'styled', textures: false }) : undefined;
-  if (authored && recipe.nedoDrape && !applyNedoDrape(authored, recipe.nedoDrape)) {
-    console.warn('Saved NeDO cut differs from the recipe. Packing the new sewing pattern.');
-  }
   const packed = new Set<string>();
   const solvedSlots: string[] = [];
   for (const spec of GARMENT_SPECS) {
@@ -919,7 +941,7 @@ async function main() {
     let specHasUvV1 = false;
     for (const quality of ['medium', 'low'] as HumanQuality[]) {
       const params: HumanParams = { ...baseParams, ...spec.params };
-      const human = authored ?? createHuman({
+      const human = authored ? undefined : createHuman({
         params,
         quality,
         clothQuality: quality,
@@ -943,9 +965,9 @@ async function main() {
       let nIdx = 0;
       let allHaveUvV1 = true;
       for (const mName of meshNames) {
-        const sk = human.meshes[mName] as SkinnedMesh | undefined;
+        const sk = (authored?.meshes ?? human!.meshes)[mName] as SkinnedMesh | undefined;
         if (!sk) {
-          if (!authored) human.dispose();
+          human?.dispose();
           throw new Error(`Expected mesh "${mName}" for garment "${spec.id}" (${quality})`);
         }
         // Retain complete corners (both UV sets and all influences) when
@@ -960,7 +982,7 @@ async function main() {
         const skinIdxAttr = geom.getAttribute('skinIndex') as BufferAttribute;
         const skinWAttr = geom.getAttribute('skinWeight') as BufferAttribute;
         if (!posAttr || !uvAttr || !idxAttr || !skinIdxAttr || !skinWAttr) {
-          if (!authored) human.dispose();
+          human?.dispose();
           throw new Error(`Missing geometry attributes on "${mName}" (${spec.id}/${quality})`);
         }
         if (!uvV1Attr || uvV1Attr.count !== uvAttr.count) allHaveUvV1 = false;
@@ -974,7 +996,7 @@ async function main() {
       if (allHaveUvV1) specHasUvV1 = true;
 
       // Build MPFB->Mixamo rollup table from this human's fitted rig
-      const fittedBones = human.skeleton.mpfbRig!.fitted.bones;
+      const fittedBones = authored?.bones ?? human!.skeleton.mpfbRig!.fitted.bones;
       const mpfbToMixamo = buildMpfbToMixamoTable(fittedBones, boneMap);
 
       const posF32 = new Float32Array(nv * 3);
@@ -1155,7 +1177,7 @@ async function main() {
       console.log(
         `  [garment] ${spec.id.padEnd(20)} ${quality.padEnd(6)} verts=${String(nv).padStart(4)} tris=${String(nIdx / 3).padStart(4)} v2=[${uvVMin.toFixed(3)},${uvVMax.toFixed(3)}]${uvV1F32 ? ` v1=[${uvV1Min.toFixed(3)},${uvV1Max.toFixed(3)}]` : ''} soft=${spec.softCapable}`,
       );
-      if (!authored) human.dispose();
+      human?.dispose();
     }
 
     if (authored && spec.softCapable && (spec.slot !== 'top' || spec.garment === 'robe')) {
@@ -1177,8 +1199,6 @@ async function main() {
     };
   }
 
-  authored?.dispose();
-  if (gnm) writeAspack(path.join(path.dirname(outPath), id + '.runtime.aspack'), gnm.meta, gnm.chunks);
   writeAspack(
     outPath,
     {
@@ -1188,18 +1208,10 @@ async function main() {
     },
     buffers,
   );
-  // Settlement and expression data are now in the named packs. Keep the
-  // product recipe small and do not overwrite the editable Studio source.
-  const recipes = option('--recipes');
-  if (recipe && recipes) {
-    const { gnmFit, nedoDrape, ...runtime } = recipe;
-    runtime.solvedSlots ??= solvedSlots;
-    fs.mkdirSync(recipes, { recursive: true });
-    fs.writeFileSync(path.join(recipes, id + '.json'), JSON.stringify(runtime, null, 2) + '\n');
-  }
+  return solvedSlots;
 }
 
-main().catch((err) => {
+if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch((err) => {
   console.error(err);
   process.exit(1);
 });

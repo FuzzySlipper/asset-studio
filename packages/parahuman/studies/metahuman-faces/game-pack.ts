@@ -206,7 +206,9 @@ export async function packGame(input: ArrayBuffer, profile: Profile, encode: Enc
   // dental texture. A missing encoder leaves the original JPEG intact.
   for (const [i, img] of (doc.images ?? []).entries()) {
     const src = bytes(img.bufferView);
-    if (!settings) {
+    // Existing catalog clothing is already laid out and painted at its
+    // own resolution. Keep its PNG intact, including transparency.
+    if (!settings || img.mimeType !== 'image/jpeg') {
       img.bufferView = put(src);
       continue;
     }

@@ -14,10 +14,17 @@ import { reduceGame } from './game-lod';
 // in both Node and the browser and avoids re-encoding normal channels via
 // a colour-managed canvas. Preview kit and shading never enter the files.
 type SkinMaps = Pick<Maps, 'colorBytes' | 'normalBytes' | 'dentalBytes'>;
-function embed(exporter: GLTFExporter, skin: MeshStandardMaterial, mouth: MeshStandardMaterial, maps: SkinMaps) {
+function embed(
+  exporter: GLTFExporter,
+  skin: MeshStandardMaterial,
+  mouth: MeshStandardMaterial,
+  maps?: SkinMaps,
+  garmentMaps?: GameExport['garmentMaps'],
+) {
   exporter.register((writer) => ({
     async writeMaterialAsync(material, definition) {
-      if (material !== skin && material !== mouth) return;
+      const garment = garmentMaps?.get(material);
+      if (material !== skin && material !== mouth && !garment) return;
       // The image writer and document are available to exporter plugins
       // in the pinned Three version but absent from its type declarations.
       const api = writer as unknown as {
@@ -26,14 +33,17 @@ function embed(exporter: GLTFExporter, skin: MeshStandardMaterial, mouth: MeshSt
       };
       const images = (api.json.images ??= []),
         textures = (api.json.textures ??= []);
-      async function add(bytes: Uint8Array) {
-        const bufferView = await api.processBufferViewImage(
-          new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }),
-        );
-        const source = images.push({ bufferView, mimeType: 'image/jpeg' }) - 1;
+      async function add(bytes: Uint8Array, mimeType = 'image/jpeg') {
+        const bufferView = await api.processBufferViewImage(new Blob([new Uint8Array(bytes)], { type: mimeType }));
+        const source = images.push({ bufferView, mimeType }) - 1;
         return textures.push({ source }) - 1;
       }
       const pbr = definition.pbrMetallicRoughness as Record<string, unknown>;
+      if (garment) {
+        pbr.baseColorTexture = { index: await add(garment, 'image/png') };
+        return;
+      }
+      if (!maps) return;
       pbr.baseColorTexture = { index: await add(material === skin ? maps.colorBytes : maps.dentalBytes) };
       if (material === skin) definition.normalTexture = { index: await add(maps.normalBytes), scale: 0.62 };
     },
@@ -101,8 +111,8 @@ export async function exportCharacter(
     skin.color.set(0xffffff);
     skin.roughness = 0.63;
     parts[0].material.color.set(0xd8d8d8);
-    embed(exporter, skin, parts[0].material, maps);
   }
+  if (maps || game?.garmentMaps) embed(exporter, skin, parts[0].material, maps, game?.garmentMaps);
   mesh.geometry.setAttribute(
     'uv',
     new BufferAttribute(
@@ -117,7 +127,7 @@ export async function exportCharacter(
       // Otherwise an export labelled for Motion Builder would carry the native rig.
       if (!animate) throw Error('Game export needs the facial rig to build the control shapes.');
       disposeGame = prepareGame(game, body, meshes, points, mesh, parts, animate);
-      const animations = game.demo?.(mesh) ?? [];
+      const animations = (await game.demo?.(mesh)) ?? [];
       const triangles = game.triangles
         ? await reduceGame(mesh, game.triangles, body.frame.pack, meshes[0], game.profile === 'mpfb-57-fps')
         : undefined;

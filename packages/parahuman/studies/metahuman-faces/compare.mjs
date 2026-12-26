@@ -7,12 +7,12 @@ import { gzipSync } from 'node:zlib';
 
 export const budgets = [60, 30, 15, 8, 4];
 
-export async function comparison(dir, cast, profiles) {
+export async function comparison(dir, cast, profiles, outfits = false) {
   const here = import.meta.dirname;
   const viewer = await build({ entryPoints: [join(here, 'compare.ts')], bundle: true, write: false, minify: true });
   const assets = [];
   const detail = profiles ? [15, 30] : [0];
-  const variants = profiles ?? budgets.map((k) => k + 'k');
+  const variants = outfits ? ['training'] : (profiles ?? budgets.map((k) => k + 'k'));
   for (const { id } of cast)
     for (const k of detail)
       for (const variant of ['', ...variants]) {
@@ -34,7 +34,7 @@ export async function comparison(dir, cast, profiles) {
         '<!-- data -->',
         () =>
           '<script id="roster" type="application/json">' +
-          JSON.stringify({ roster, variants, detail }) +
+          JSON.stringify({ roster, variants, detail, outfits }) +
           '</script>' +
           blocks.join('\n'),
       )

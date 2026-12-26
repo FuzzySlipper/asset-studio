@@ -1,0 +1,102 @@
+{
+  "bruce": {
+    "params": {
+      "outfit.top": "shirt",
+      "outfit.neckline": "v-neck",
+      "outfit.sleeveLength": 1.12,
+      "outfit.fit": 0.55,
+      "outfit.fullness": 0.42,
+      "outfit.hemLength": -0.04,
+      "outfit.bottom": "trousers",
+      "outfit.belt": "cinched",
+      "outfit.shoes": "button-boots",
+      "outfit.shoeColor": "#452e23",
+      "outfit.topColor": "#632343",
+      "outfit.bottomColor": "#2d3143",
+      "outfit.accentColor": "#b68339",
+      "style.hairStyle": "side-parted",
+      "style.hairColor": "#78685b"
+    },
+    "garmentTextures": { "top": "amiga-merchant-coat", "bottom": "amiga-obsidian-draped" },
+    "wardrobe": {
+      "hair": "swept-short-tintable",
+      "boots": "merchant-oxford-amiga",
+      "belt": "merchant-black-gold-amiga"
+    }
+  },
+  "zuri": {
+    "params": {
+      "outfit.top": "tunic",
+      "outfit.neckline": "crew",
+      "outfit.sleeveLength": 1.24,
+      "outfit.fit": 0.55,
+      "outfit.fullness": 0.52,
+      "outfit.hemFlare": 0.19,
+      "outfit.bottom": "trousers",
+      "outfit.belt": "sash",
+      "outfit.shoes": "low-shoes",
+      "outfit.shoeColor": "#44302b",
+      "outfit.topColor": "#cd852e",
+      "outfit.bottomColor": "#75392e",
+      "outfit.accentColor": "#863121",
+      "style.hairStyle": "two-braids",
+      "style.hairColor": "#241917"
+    },
+    "garmentTextures": { "top": "amiga-acolyte-sun-tunic", "bottom": "amiga-acolyte-ochre-draped" },
+    "wardrobe": {
+      "hair": "curly-short-tintable",
+      "boots": "acolyte-ochre-amiga",
+      "bracers": "acolyte-copper-cuff-amiga",
+      "belt": "monk-rust-sash-amiga"
+    }
+  },
+  "isaiah": {
+    "params": {
+      "outfit.top": "jerkin",
+      "outfit.neckline": "v-neck",
+      "outfit.neckDepth": 0.04,
+      "outfit.fit": 0.7,
+      "outfit.fullness": 0.22,
+      "outfit.bottom": "trousers",
+      "outfit.belt": "cinched",
+      "outfit.shoes": "tall-boots",
+      "outfit.shoeColor": "#52362b",
+      "outfit.topColor": "#385540",
+      "outfit.bottomColor": "#303539",
+      "outfit.accentColor": "#8c5832",
+      "style.hairStyle": "short",
+      "style.hairColor": "#221e22"
+    },
+    "garmentTextures": { "top": "amiga-moss-ranger", "bottom": "amiga-forest-breeches" },
+    "wardrobe": {
+      "hair": "swept-parted-tintable",
+      "boots": "ranger-laced-amiga",
+      "pauldrons": "ranger-leather-amiga",
+      "bracers": "ranger-leather-amiga",
+      "belt": "leather-simple-amiga"
+    }
+  },
+  "jelena": {
+    "params": {
+      "outfit.top": "tunic",
+      "outfit.neckline": "scoop",
+      "outfit.neckDepth": 0.036,
+      "outfit.hemLength": -0.06,
+      "outfit.sleeveLength": 1.06,
+      "outfit.hemFlare": 0.16,
+      "outfit.fit": 0.56,
+      "outfit.fullness": 0.68,
+      "outfit.bottom": "skirt",
+      "outfit.belt": "cinched",
+      "outfit.shoes": "laced-boots",
+      "outfit.shoeColor": "#533828",
+      "outfit.topColor": "#812832",
+      "outfit.bottomColor": "#9d6822",
+      "outfit.accentColor": "#573124",
+      "style.hairStyle": "low-bun",
+      "style.hairColor": "#80432a"
+    },
+    "garmentTextures": { "top": "amiga-tavern-bodice", "bottom": "amiga-ochre-pleated" },
+    "wardrobe": { "hair": "braid-crown-tintable", "boots": "tavern-buckled-amiga", "belt": "leather-simple-amiga" }
+  }
+}

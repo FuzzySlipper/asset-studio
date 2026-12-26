@@ -17,8 +17,14 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 const get = (id: string) => document.getElementById(id)!;
-const { roster, variants, detail }: { roster: { id: string; face: string }[]; variants: string[]; detail: number[] } =
-  JSON.parse(get('roster').textContent!);
+const {
+  roster,
+  variants,
+  detail,
+  outfits,
+}: { roster: { id: string; face: string }[]; variants: string[]; detail: number[]; outfits: boolean } = JSON.parse(
+  get('roster').textContent!,
+);
 const packing = detail[0] !== 0;
 if (packing) {
   get('levels').hidden = false;
@@ -28,6 +34,13 @@ if (packing) {
   get('budgets').setAttribute('aria-label', 'Compression preset');
 }
 const canvas = document.querySelector('canvas')!;
+if (outfits) {
+  get('study-title').textContent = 'Wardrobe';
+  document.title = 'Wardrobe · Asset Studio';
+  get('budget-label').textContent = 'Same actor and motion · Two outfits';
+  get('budgets').remove();
+  canvas.setAttribute('aria-label', 'Linked cameras comparing the training kit and fitted wardrobe');
+}
 const stage = get('stage'),
   message = get('message');
 const renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true });
@@ -51,7 +64,7 @@ const motion = get('motion') as HTMLSelectElement,
   seek = get('seek') as HTMLInputElement;
 let actor = roster[0].id,
   level = detail[0],
-  target = packing ? 'balanced' : '15k',
+  target = outfits ? 'training' : packing ? 'balanced' : '15k',
   view = 'Portrait',
   wire = false,
   playing = false;
@@ -160,15 +173,15 @@ function choice(id: string, value: string, label: string, choose: () => void) {
 async function load() {
   const ticket = ++epoch;
   select('people', actor);
-  select('budgets', target);
+  if (!outfits) select('budgets', target);
   select('levels', String(level));
   message.hidden = false;
   message.textContent = 'Loading meshes…';
   try {
     const base = actor + (level ? '_' + level + 'k' : '');
-    const next = await Promise.all(
-      [base + '.glb', base + '_' + target + '.glb'].map((file) => pair.find((m) => m.file === file) ?? model(file)),
-    );
+    const files = [base + '.glb', base + '_' + target + '.glb'];
+    if (outfits) files.reverse();
+    const next = await Promise.all(files.map((file) => pair.find((m) => m.file === file) ?? model(file)));
     if (ticket !== epoch) {
       for (const m of next) if (!pair.includes(m)) m.dispose();
       return;
@@ -177,7 +190,13 @@ async function load() {
     pair = next;
     for (const [i, m] of pair.entries()) {
       const ratio = packing ? m.size / pair[0].size : m.triangles / pair[0].triangles;
-      const name = i ? Math.round(100 * (1 - ratio)) + (packing ? '% smaller' : '% fewer') : 'Original';
+      const name = outfits
+        ? i
+          ? 'Fitted wardrobe'
+          : 'Training kit'
+        : i
+          ? Math.round(100 * (1 - ratio)) + (packing ? '% smaller' : '% fewer')
+          : 'Original';
       const tris = count(m.triangles) + ' triangles',
         size = (m.size / 1e6).toFixed(2) + ' MB';
       get(i ? 'right' : 'left').textContent = (packing ? size : tris) + ' · ' + name;
@@ -225,13 +244,14 @@ if (packing)
         load();
       }
     });
-for (const k of variants)
-  choice('budgets', k, k[0].toUpperCase() + k.slice(1), () => {
-    if (target !== k) {
-      target = k;
-      load();
-    }
-  });
+if (!outfits)
+  for (const k of variants)
+    choice('budgets', k, k[0].toUpperCase() + k.slice(1), () => {
+      if (target !== k) {
+        target = k;
+        load();
+      }
+    });
 for (const [name, clip, t] of [
   ['Portrait', 'LookAndTalk', 0],
   ['Profile', 'LookAndTalk', 0],
@@ -322,6 +342,7 @@ function draw(now: number) {
   }
   dirty = false;
 }
-shot('Portrait', 'LookAndTalk', 0);
+if (outfits) shot('Body', 'Walk', 0.105);
+else shot('Portrait', 'LookAndTalk', 0);
 requestAnimationFrame(draw);
 load();

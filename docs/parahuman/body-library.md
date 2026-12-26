@@ -10,7 +10,9 @@ For [automatic lip sync](../../packages/parahuman/studies/metahuman-faces/README
 
 For Motion Builder use [**Game GLB**](../../packages/parahuman/studies/metahuman-faces/README.md#game-glb-and-motion-builder) in the character study. **Full body** includes eye pivots, two blinks and two talking shapes. **FPS limbs** trims the skin for first-person motion. **Original** keeps the mesh at full detail. The other options [reduce the export](../../packages/parahuman/studies/metahuman-faces/README.md#choosing-a-triangle-budget) to a target of 60k, 30k, 15k, 8k or 4k triangles. Bake against the exact exported GLB with `--reference-rig`. The [demo cast](../../packages/parahuman/studies/metahuman-faces/README.md#four-demo-characters) shows how to prepare four dressed characters and matching clips without changing any approvals.
 
-**Game GLB** also offers [compression presets](../../packages/parahuman/studies/metahuman-faces/README.md#compression). Start with **Balanced** for textured characters and use **Exact** for lossless packing. This selection affects the exported copy only. It leaves the approved body list, the editable recipes and the original study exports unchanged.
+**Game GLB** defaults to [Balanced compression](../../packages/parahuman/studies/metahuman-faces/README.md#compression). Use **Exact** for lossless packing. This selection affects the exported copy only. It leaves the approved body list, the editable recipes and the original study exports unchanged.
+
+Use **Save recipe** and the [fitted wardrobe export](../../packages/parahuman/studies/metahuman-faces/README.md#fitted-wardrobe-and-rusty-parahuman) to dress a character. The CLI can produce a complete Motion Builder GLB and a rusty-parahuman overlay from the same edits. Choose the identities and outfit cuts for a game at bake time. The native recipe can change catalog hair, equipment, compatible garment paint and dyes between assemblies.
 
 ## Choose the bodies for one game
 

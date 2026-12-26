@@ -114,7 +114,7 @@ The reduction keeps source vertices with their original UVs, normals and joint w
 
 ### Compression
 
-Use the compression selector beside **Game GLB**. **No compression** is the default. The browser exports the resting character. The demo bake also compresses the five embedded clips and can pack a matching external body clip file. Triangle count, rest positions, skeletal hierarchy, inverse binds, clip names, duration, facial shapes and blink and mouth keys stay intact.
+**Balanced** is the default for **Game GLB** and `game.mjs`. Choose **No compression** or pass `--compression none` for the original encoding. The browser exports the resting character. The demo bake also compresses the five embedded clips and can pack a matching external body clip file. Triangle count, rest positions, skeletal hierarchy, inverse binds, clip names, duration, facial shapes and blink and mouth keys stay intact.
 
 These are average sizes in decimal MB for the four dressed examples with all five clips inside each GLB. The last column gives the largest observed joint position difference across the tested characters, clips and both mesh levels, sampled every 1/60 second. It's a measurement of these clips, not an error bound for other motions.
 
@@ -157,7 +157,43 @@ node packages/parahuman/studies/metahuman-faces/game.mjs --demo --compare --out 
 
 Use `--triangles 15000` with `--demo` to bake a single budget. Use `--compare` for the originals and five reduced versions. Open the resulting `index.html` directly. The left side shows the source. Switch the budget on the right at the same animation time, drag either view to orbit both, or choose **Wireframe**. **Blink** and **Vowel** pause at useful frames. **Save GLB** saves the mesh for that side including all five clips. This portable comparison embeds all selected GLBs. A single-character bake with `--only` makes a smaller page.
 
-These are baked assets for comparing against the rusty-parahuman demo cast in Engine. Keep them separate from `parahuman/1` procedural recipes, generated runtime packs and approved golden sheets.
+### Fitted wardrobe and rusty-parahuman
+
+To try the same cast in Parahuman clothes and hair, start with a prepared study and the demo dependencies above. Use a fresh runtime directory per game or approved set. The export takes all the packs in its `source` directory, including earlier bakes. The cast file lists the actors in the current command.
+
+```bash
+study=packages/parahuman/studies/metahuman-faces
+node "$study/game.mjs" --demo --triangles 30000 --out build/wardrobe --runtime build/actors
+```
+
+Open `build/wardrobe/index.html` directly or serve `hosted.html` beside the actor directories. Both sides have the same camera, five clips and triangle budget. The left uses the training kit and the right uses fitted patterns. `--wardrobe` alone skips the native output. Add `--only zuri` to test one actor.
+
+| Output | How to use it |
+| --- | --- |
+| `wardrobe/ID/ID.glb` | Balanced Motion Builder character with 125 joints, patterned clothes, Studio hair and shoes. The budget includes all parts. The four 30k examples are 2.04–2.40 MB each, including motion. Catalog clothing PNGs keep their original detail. |
+| `wardrobe/ID/ID.character.json` and `ID.outfit.json` | Reopen the first in the Character Study. Edit the second or use an existing Parahuman recipe for the clothing. |
+| `actors/overlay`, `actors/recipes`, `actors/cast.json` | Native Rusty Parahuman input. Load the overlay alongside a base bundle with the referenced wardrobe and fabric catalogs. `actors/source` is an intermediate. Keep generated packs and characters outside Git. |
+
+To dress the character in A of a saved recipe, copy an outfit from [demo-outfits.json](demo-outfits.json) or reuse a single saved outfit. A single character exports at rest. Use a distinct ID for each identity and fitted cut kept together.
+
+```bash
+node "$study/game.mjs" --recipe actor.character.json --outfit build/wardrobe/zuri/zuri.outfit.json \
+  --triangles 15000 --out build/scout.glb --runtime build/scouts --id scout
+```
+
+The fitter samples the joined head and body before reduction. It uses the outfit's `params["outfit.*"]` and `params["style.*"]` settings, with shape and joint centres supplied by the character. Use `garmentTextures` and `garmentTints` for compatible paint. The direct GLB uses the procedural `style.hairStyle` and `outfit.shoes`. Rust resolves catalog IDs from `wardrobe` and dyes from `wardrobeTints`, including hair, boots and accessories. Specify both paths for a coordinated look. A saved drape from another body does not transfer. Inspect the neckline, hems and hair in motion on each new combination.
+
+For the native version, point `actors` at the absolute path to the runtime directory and run from rusty-parahuman with the current CLI. Use `--clip-pack` with the game's Mixamo-compatible clip to fit its rest pose.
+
+```bash
+cargo run --release -p parahuman-cli -- visual-cast data target/wardrobe --cast "$actors/cast.json"
+cargo run --release -p parahuman-cli -- export data "$actors/recipes/metahuman-zuri.json" \
+  target/zuri.glb --overlay "$actors/overlay" --lod low --expressions
+```
+
+Rust keeps its standard 22 body joints plus two eyes, or the 57-joint first-person profile. The 125-joint Studio clip pack belongs with its own GLB. Rust's Medium and Low select body meshes of about 24k and 10k triangles before coverage cuts and added wardrobe geometry. The native packs store a color atlas and expression deltas. The Balanced setting and `--triangles` control the direct Studio file.
+
+Swap `wardrobe.hair`, equipment or compatible `garmentTextures` in the native recipe and assemble again. A different pattern, neckline, physique or face needs another Studio fit. The examples use skinned outfits and require no runtime cloth or tissue solve. This export leaves project approvals, the original demo cast and visual baselines alone.
 
 ## Prepare from the local engine installation
 

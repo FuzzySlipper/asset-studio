@@ -2,6 +2,7 @@
 // skin export free of clothing and wardrobe assets.
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import type { ShoeOnFoot, DrapedGarmentResult } from '../../src/kernel/pattern-garments';
 import { buildLastedShoes } from '../../src/kernel/lasted-shoes';
 import { applyReduction, compact } from '../../src/kernel/reduction';
 import { vertexNormals } from '../../src/cloth/geometry';
@@ -211,6 +212,60 @@ function jersey(body: Body, style: Uniform, image: Uint8Array, brows: number[][]
   return { map, hem };
 }
 
+/** A continuous upper from the same shoe last survives simplification across panel seams. */
+export function shoeSurface(form: ShoeOnFoot, ids: Map<string, number>) {
+  const [left, right] = form.forms;
+  const count = left.points.length / 3;
+  const positions = new Float32Array([...left.points, ...right.points]);
+  const indices = new Uint32Array([...left.tris, ...right.tris.map((i) => i + count)]);
+  return shoeGeometry(
+    {
+      positions,
+      indices,
+      normals: vertexNormals(positions, indices),
+      shares: {
+        names: [left.names, right.names],
+        bones: Array.from({ length: positions.length / 3 }, (_, i) => (i < count ? 0 : 1)),
+        shares: new Float32Array([...left.shares, ...right.shares]),
+      },
+    },
+    ids,
+    true,
+  );
+}
+
+function shoeGeometry(
+  s: Pick<DrapedGarmentResult, 'positions' | 'indices' | 'normals' | 'shares'>,
+  ids: Map<string, number>,
+  compactCorners = false,
+) {
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(s.positions, 3));
+  // A few corners at the toe and heel collapse at low detail. Give
+  // them their neighbour's normal on the same face to avoid a hard glint.
+  const normals = new BufferAttribute(s.normals, 3);
+  for (let i = 0; i < s.indices.length; i++) {
+    const v = s.indices[i];
+    if (!normals.getX(v) && !normals.getY(v) && !normals.getZ(v))
+      normals.copyAt(v, normals, s.indices[i % 3 === 2 ? i - 2 : i + 1]);
+  }
+  geo.setAttribute('normal', normals);
+  geo.setIndex(new BufferAttribute(s.indices, 1));
+  const { names, bones, shares } = s.shares!;
+  const weights = new Float32Array(bones.length * 4),
+    indices = new Uint16Array(weights.length);
+  bones.forEach((b, i) =>
+    names[b].forEach((name, k) => {
+      indices[4 * i + k] = ids.get(name)!;
+      weights[4 * i + k] = shares[3 * i + k];
+    }),
+  );
+  geo.setAttribute('skinIndex', new BufferAttribute(indices, 4));
+  geo.setAttribute('skinWeight', new BufferAttribute(weights, 4));
+
+  return compactCorners ? applyReduction(geo, compact(s.indices)) : geo;
+}
+
 function boots(skin: SkinnedMesh, body: Body, triangles?: number) {
   const { pack } = body.frame;
   const at = (name: string) =>
@@ -238,43 +293,8 @@ function boots(skin: SkinnedMesh, body: Body, triangles?: number) {
   const simple = triangles !== undefined && triangles < 50000;
   for (const s of shoes) {
     if (simple && triangles < 12000 && (s.name.endsWith('laces') || s.name.endsWith('lining'))) continue;
-    const geo = new BufferGeometry();
-    if (simple && s.name === 'garment.boots') {
-      const [left, right] = form.forms;
-      const count = left.points.length / 3;
-      s.positions = new Float32Array([...left.points, ...right.points]);
-      s.indices = new Uint32Array([...left.tris, ...right.tris.map((i) => i + count)]);
-      s.normals = vertexNormals(s.positions, s.indices);
-      s.shares = {
-        names: [left.names, right.names],
-        bones: Array.from({ length: s.positions.length / 3 }, (_, i) => (i < count ? 0 : 1)),
-        shares: new Float32Array([...left.shares, ...right.shares]),
-      };
-    }
-    geo.setAttribute('position', new BufferAttribute(s.positions, 3));
-    // A few corners at the toe and heel collapse at low detail. Give
-    // them their neighbour's normal on the same face to avoid a hard glint.
-    const normals = new BufferAttribute(s.normals, 3);
-    for (let i = 0; i < s.indices.length; i++) {
-      const v = s.indices[i];
-      if (!normals.getX(v) && !normals.getY(v) && !normals.getZ(v))
-        normals.copyAt(v, normals, s.indices[i % 3 === 2 ? i - 2 : i + 1]);
-    }
-    geo.setAttribute('normal', normals);
-    geo.setIndex(new BufferAttribute(s.indices, 1));
-    const { names, bones, shares } = s.shares!;
-    const weights = new Float32Array(bones.length * 4),
-      indices = new Uint16Array(weights.length);
-    bones.forEach((b, i) =>
-      names[b].forEach((name, k) => {
-        indices[4 * i + k] = ids.get(name)!;
-        weights[4 * i + k] = shares[3 * i + k];
-      }),
-    );
-    geo.setAttribute('skinIndex', new BufferAttribute(indices, 4));
-    geo.setAttribute('skinWeight', new BufferAttribute(weights, 4));
+    const surface = simple && s.name === 'garment.boots' ? shoeSurface(form, ids) : shoeGeometry(s, ids);
     const color = s.name.endsWith('laces') ? '#c8b595' : s.name.endsWith('sole') ? '#18181c' : '#53392d';
-    const surface = simple && s.name === 'garment.boots' ? applyReduction(geo, compact(s.indices)) : geo;
     const shoe = new SkinnedMesh(surface, new MeshStandardMaterial({ color, roughness: 0.75 }));
     shoe.name = s.name;
     skin.add(shoe);

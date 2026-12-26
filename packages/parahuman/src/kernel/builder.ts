@@ -1880,11 +1880,11 @@ export function buildMpfbHuman(
   params: HumanParams,
   mode: SurfaceMode,
   settings: { textures: boolean; seed: number; castShadow: boolean; receiveShadow: boolean },
-  options: { maxStep?: number; wig?: WigSurface; outfit?: CapturedOutfit; quality?: HumanQuality; clothQuality?: HumanQuality } = {},
+  options: { maxStep?: number; wig?: WigSurface; outfit?: CapturedOutfit; quality?: HumanQuality; clothQuality?: HumanQuality; kernel?: BodyKernel } = {},
 ): MpfbBuildBundle {
   const quality: HumanQuality = options.quality ?? 'medium';
   const clothQuality: HumanQuality = options.clothQuality ?? quality;
-  const kernel = getBodyKernel(params['frame.basis']);
+  const kernel = options.kernel ?? getBodyKernel(params['frame.basis']);
   const morph = kernel.evaluateMorph(params, { maxStep: options.maxStep });
   const fitted = kernel.fitSkeleton(morph, params);
   const breastInf = diagnosticBreastInfluence(params, fitted);

@@ -220,6 +220,17 @@ function simplify(mesh: Mesh, target: number, face?: Face) {
       delta.setZ(i, delta.getZ(i) + clearance * smooth(18, 10, d));
     }
   }
+  return plan.source;
+}
+
+/** Rust derives both body levels from these same source corners. Keep
+ * their welded ids for garment refits and the selected UVs for shading. */
+export async function bodyLevel(skin: SkinnedMesh, target: number, pack: Skin, head: Shape) {
+  await MeshoptSimplifier.ready;
+  const copy = new SkinnedMesh(skin.geometry, skin.material);
+  copy.bind(skin.skeleton, skin.bindMatrix);
+  const source = simplify(copy, target, { pack, head }) ?? Uint32Array.from(pack.uvMap, (_, i) => i);
+  return { geometry: copy.geometry, map: Uint16Array.from(source, (i) => pack.uvMap[i]) };
 }
 
 export async function reduceGame(skin: SkinnedMesh, budget: number, pack: Skin, head: Shape, fps: boolean) {

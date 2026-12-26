@@ -34,13 +34,22 @@ node packages/parahuman/studies/metahuman-faces/game.mjs --demo --compare --out 
 
 Omit `--triangles` for original detail. The target covers the whole exported figure. `--compare` produces the original and five budgets per actor plus a portable `index.html` with synchronized cameras, playback and GLB downloads. Use `--only jelena` for a single demo. See [Choosing a triangle budget](../../packages/parahuman/studies/metahuman-faces/README.md#choosing-a-triangle-budget).
 
-For [texture and animation compression](../../packages/parahuman/studies/metahuman-faces/README.md#compression), add `--compression exact|fine|balanced|small|tiny` to a recipe or demo bake. Omit the flag for unchanged output. Exact keeps JPEGs and all animation keys. The other presets use `cwebp` and require a reader that supports `EXT_texture_webp` for converted textures. The browser's Game GLB selector uses its own encoder.
+For [texture and animation compression](../../packages/parahuman/studies/metahuman-faces/README.md#compression), use `--compression none|exact|fine|balanced|small|tiny` on a recipe or demo bake. The default is Balanced. Use `none` for the original encoding. Exact keeps JPEGs and all animation keys. Lossy presets use `cwebp` and require a reader that supports `EXT_texture_webp` for converted textures. The browser's Game GLB selector uses its own encoder.
 
 ```bash
 node packages/parahuman/studies/metahuman-faces/game.mjs --demo --compare-compression --out workspace/metahuman-faces/compression-study
 ```
 
 This command generates 15k and 30k examples for each character. It writes a portable `index.html` and a smaller `hosted.html` that loads the selected pair from adjacent character folders.
+
+For [fitted clothes and hair](../../packages/parahuman/studies/metahuman-faces/README.md#fitted-wardrobe-and-rusty-parahuman), use a fresh output directory per approved cast. The Studio command fits patterns on the full character, packs the native logical skin and garment bindings, then simplifies the direct GLB. `--wardrobe` without `--runtime` produces just the dressed Studio comparison. Replace `--demo` with `--recipe actor.character.json --outfit actor.outfit.json --id actor` and supply a GLB output path for one runtime character.
+
+```bash
+node packages/parahuman/studies/metahuman-faces/game.mjs --demo --triangles 30000 --out build/wardrobe --runtime build/actors
+PARAHUMAN_WARDROBE_CAST="$PWD/build/wardrobe" pnpm exec vitest run packages/parahuman/test/game-wardrobe.test.ts
+```
+
+Ship the native `overlay` and `recipes` with the game's base Parahuman bundle. Use `cast.json` with the Rust `visual-cast` command. The direct GLB includes the 125-joint Studio rig and demo clips. Native playback takes the product's usual Parahuman motion. Keep these files and the intermediate `source` outside Git.
 
 ## Rebuilding Parahuman Packs After MPFB2 Target/Slider Changes
 
@@ -144,6 +153,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-26: Balanced is the Game GLB and game.mjs default. The new --demo --runtime bake fits Parahuman clothing and hair to the edited MetaHuman cast. Measured 2.04–2.40 MB for 29,999–30,000 triangles and five clips per dressed Studio actor. Native cast.json and individual exports produced identical GLBs for the four 24-joint characters. Their overlay is 13.8 MB total plus shared catalogs. New garment cuts require a Studio fit.
 - 2026-12-26: Character Study and game.mjs gained opt-in compression profiles and a 15k/30k comparison. The four dressed characters averaged 1.15 MB at 15k and 1.66 MB at 30k with Balanced and all five clips. All 48 GLBs passed Engine import. Original and Exact matched pixel for pixel in 32 Engine views.
 - 2026-12-26: Added optional Game GLB triangle targets and a portable --demo --compare study. The four dressed sources have 119,534 to 120,878 triangles. All 20 reductions reached their target within one triangle and passed rusty asset check with matching joint binds and all five clip tracks retained. 15k held full-body silhouettes and 30k kept more facial and hand detail. Checks reloaded 72 game exports over 18 frames.
 - 2026-12-26: Character Study Game GLB maps the edited skin to the full Parahuman or trimmed FPS rig. Refresh templates with --reuse. All 36 profile/frame reloads and 522 face/body fits passed. Four dressed examples pass rusty asset check with matching bind poses.

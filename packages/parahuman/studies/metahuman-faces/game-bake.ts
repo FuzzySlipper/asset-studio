@@ -21,7 +21,9 @@ import { exportCharacter } from './character-export';
 import { eyePositions, type GameRig } from './game-rig';
 import { uniform, type Uniform } from './demo-style';
 import { demoMotion } from './demo-motion';
-import type { SkinnedMesh } from 'three';
+import { dressOutfit, finishOutfit, type Outfit } from './outfit';
+import { writeRuntime, type Runtime } from './runtime';
+import type { Material, SkinnedMesh } from 'three';
 
 export async function compress(source: Uint8Array, profile?: Profile) {
   if (!profile) return source;
@@ -98,6 +100,8 @@ export function baker(root: string, study: string) {
     profile: GameRig,
     cast?: { style: Uniform; clips: Uint8Array },
     triangles?: number,
+    outfit?: Outfit,
+    runtime?: Runtime,
   ) {
     const { first: name } = pair,
       build = pair.bodies[0]!;
@@ -115,7 +119,26 @@ export function baker(root: string, study: string) {
         }
       : undefined;
     let demo;
-    if (cast && maps) {
+    const garmentMaps = new Map<Material, Uint8Array>();
+    if (outfit) {
+      const motion = cast ? await demoMotion(cast.clips, meshes[1].name) : undefined;
+      demo = async (skin: SkinnedMesh) => {
+        const fit = dressOutfit(body, meshes[0], skin, outfit, points, catalog.markers.chin);
+        if (runtime)
+          await writeRuntime(
+            dataRoot,
+            runtime,
+            skin,
+            fit,
+            outfit,
+            body.frame.pack,
+            meshes[0],
+            maps?.colorBytes ?? read('skin/' + name + '.color.jpg'),
+          );
+        finishOutfit(dataRoot, skin, fit, outfit, garmentMaps, triangles);
+        return motion?.(skin) ?? [];
+      };
+    } else if (cast && maps) {
       const dress = await uniform(
         dataRoot,
         cast.style,
@@ -136,6 +159,7 @@ export function baker(root: string, study: string) {
         profile,
         triangles,
         template: catalog.rigs,
+        garmentMaps,
         demo,
       }),
     );
