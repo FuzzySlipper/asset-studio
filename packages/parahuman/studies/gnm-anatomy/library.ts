@@ -53,14 +53,14 @@ async function bake(source: string, bodies: Configured[], out?: string, cards?: 
     const frame = decode(loadSource(source, id), id);
     for (const { key, frame: frameID, name, recipe } of bodies) {
       if (frameID !== id) continue;
-      const points = evaluate(frame, recipe);
+      const surface = evaluate(frame, recipe);
       if (out) {
         const mesh = key + '.glb';
-        writeFileSync(join(out, mesh), new Uint8Array(await exportSkin(frame, recipe, points)));
+        writeFileSync(join(out, mesh), new Uint8Array(await exportSkin(frame, recipe, surface)));
         entries.set(key, { key, frame: id, label: describeFrame(id), build: name, statureM: frame.height, mesh });
       }
       if (cards || !out) {
-        const png = preview(frame, points);
+        const png = preview(frame, surface.points);
         if (cards) writeFileSync(join(cards, key + '.png'), png);
         else thumbnails[key] = Buffer.from(png).toString('base64');
       }

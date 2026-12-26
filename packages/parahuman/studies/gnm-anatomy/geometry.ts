@@ -64,7 +64,7 @@ export function editable(region: number) {
 // Several independent edits can squeeze a small triangle inside a crease
 // through its opposite edge. Project only the affected vertices onto a
 // positive signed area constraint along the original triangle normal.
-export function preserveFolds(body: Body, p: Float32Array) {
+export function preserveFolds(body: Body, p: Float32Array, passes = 6) {
   const { skinTri: faces, basePositions: ref, regions } = body;
   const u = new Vector3(),
     v = new Vector3(),
@@ -73,7 +73,7 @@ export function preserveFolds(body: Body, p: Float32Array) {
   const da = new Vector3(),
     db = new Vector3(),
     dc = new Vector3();
-  for (let pass = 0; pass < 6; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     let changed = false;
     for (let t = 0; t < faces.length; t += 3) {
       const a = faces[t],

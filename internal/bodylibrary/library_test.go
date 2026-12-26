@@ -126,3 +126,75 @@ func TestEmptyExportRetiresOwnedMeshes(t *testing.T) {
 		t.Fatal("expected a valid empty library")
 	}
 }
+
+func TestShapeTemplatesAreOptInAndSaveTheirValues(t *testing.T) {
+	game := t.TempDir()
+	l := openGame(t, game)
+	if len(l.List(true).Bodies) != 162 {
+		t.Fatal("shape templates must not add approved defaults")
+	}
+	if err := l.Change("select", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, choice := range []struct{ key, frame, template, control string }{
+		{"champion", "m_tal_nrw", "Titan", "shoulderSpan"},
+		{"rider", "f_med_unw", "Hourglass", "hipSpan"},
+		{"tailor", "f_med_unw", "Corset", "waistCinch"},
+	} {
+		b, err := l.Save(SaveRequest{Key: choice.key, Frame: choice.frame, Template: choice.template, Recipe: Recipe{"bustLift": .45}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := openGame(t, game).Lookup(b.Key)
+		if err != nil || saved.Recipe["bustLift"] != .45 || saved.Recipe[choice.control].(float64) < .8 {
+			t.Fatalf("lost template or individual override: %+v, %v", saved, err)
+		}
+		if saved.Recipe["hipFat"] != 0.0 || saved.Recipe["litres"] != 0.0 || saved.Recipe["chestFat"] != 0.0 {
+			t.Fatal("variation should not require added fat")
+		}
+	}
+	if got := openGame(t, game).List(false).Approved; !slices.Equal(got, []string{"champion", "rider", "tailor"}) {
+		t.Fatal(got)
+	}
+	if _, err := l.Save(SaveRequest{Key: "oops", Frame: "f_med_unw", Template: "typo"}); err == nil {
+		t.Fatal("unknown template silently produced an original")
+	}
+	if _, err := l.Save(SaveRequest{Key: "oops", Frame: "f_med_unw", Recipe: Recipe{"hipSpan": 1.1}}); err == nil {
+		t.Fatal("saved a shape outside the slider range")
+	}
+}
+
+func TestEarlierBodyRecipesKeepTheirShapeAndApproval(t *testing.T) {
+	dir := t.TempDir()
+	l := openGame(t, dir)
+	b, err := l.Lookup("m_med_nrw-power")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Key = "original-guard"
+	b.Custom = true
+	controls := []string{"shoulderSpan", "upperMass", "hipSpan", "bust", "bustLift", "waistCinch"}
+	for _, k := range controls {
+		delete(b.Recipe, k)
+	}
+	doc := project{Schema: schema, Approved: []string{b.Key}, Custom: []Body{b}}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(l.File, raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	bodies := openGame(t, dir).List(false).Bodies
+	if len(bodies) != 1 || bodies[0].Key != b.Key || bodies[0].Recipe["deltoid"] != b.Recipe["deltoid"] {
+		t.Fatal("earlier approval or muscle settings changed")
+	}
+	for _, k := range controls {
+		if bodies[0].Recipe[k] != 0.0 {
+			t.Fatalf("%s must default to zero", k)
+		}
+	}
+	if got, _ := os.ReadFile(l.File); string(got) != string(raw) {
+		t.Fatal("opening the file rewrote the project")
+	}
+}

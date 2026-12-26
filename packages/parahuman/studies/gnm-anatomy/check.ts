@@ -3,10 +3,21 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { SkinnedMesh, Vector3 } from 'three';
-import { blank, channels, decode, embeddedSource, evaluate, examples, figure, type Recipe } from './model';
+import {
+  blank,
+  channels,
+  decode,
+  embeddedSource,
+  evaluate,
+  examples,
+  exportSkin,
+  figure,
+  type Recipe,
+} from './model';
 import { editable, joint, volume, vector } from './geometry';
 import { loadSource } from './library';
-import { bodyKey } from './recipes';
+import { bodyKey, keys, proportions, templates } from './recipes';
+import { dimensionsOf } from './proportions';
 
 const out = process.argv[2];
 const ids: string[] = JSON.parse(readFileSync(join(out, 'frames.json'), 'utf8'));
@@ -55,7 +66,7 @@ for (const name of ids) {
     b = frame.pack;
   const x = b.basePositions,
     f = b.skinTri;
-  assert.deepEqual(evaluate(frame, blank), x);
+  assert.deepEqual(evaluate(frame, blank).points, x);
   const length = joint(b, 'upperarm_r').distanceTo(joint(b, 'lowerarm_r'));
   const base = volume(x, f);
   const pelvis = b.bones.findIndex((bone) => bone.name === 'pelvis');
@@ -78,6 +89,8 @@ for (const name of ids) {
   for (let i = 0; i < f.length; i += 3) face(x, i, normal).toArray(rest, i);
   const checks: Record<string, Recipe> = {
     ...examples,
+    ...templates,
+    Combined: { ...templates.Titan, shoulderSpan: 1, upperMass: 1, hipSpan: 1, bust: 1, bustLift: 1, waistCinch: 1 },
     Peak: {
       ...blank,
       relief: 1,
@@ -91,6 +104,8 @@ for (const name of ids) {
     Fat: { ...blank, deltoid: 1.35, biceps: 1.35, triceps: 1.35, brachialis: 1.35, forearm: 1.35, cover: 1 },
   };
   for (const c of channels) checks[c] = { ...blank, [c]: 1 };
+  for (const c of keys(proportions)) checks[c] = { ...blank, [c]: 1 };
+  const reference = dimensionsOf(frame.anchors, x);
   for (const pattern of ['front', 'lower', 'flanks', 'even'] as const) {
     for (const litres of [2, 4]) {
       for (const support of [0, 1]) checks[pattern + litres + support] = { ...blank, litres, support, pattern };
@@ -100,12 +115,37 @@ for (const name of ids) {
   const original = new Vector3();
   const presets = new Map<string, Float32Array>();
   for (const [label, r] of Object.entries(checks)) {
-    const p = evaluate(frame, r);
+    const surface = evaluate(frame, r);
+    const { points: p, bones } = surface;
+    const dimensions = dimensionsOf(frame.anchors, p);
+    if (label === 'shoulderSpan') assert.ok(dimensions.shoulders > reference.shoulders + 0.1);
+    if (label === 'bust' || label === 'hipSpan') {
+      assert.ok(Math.abs(dimensions.waist - reference.waist) < 0.001);
+      if (label === 'bust') {
+        assert.ok(dimensions.chest > reference.chest + 0.03);
+        assert.equal(dimensions.hips, reference.hips);
+      } else {
+        assert.ok(dimensions.hips > reference.hips + 0.06);
+        assert.equal(dimensions.chest, reference.chest);
+      }
+    }
+    if (label === 'waistCinch') assert.ok(dimensions.waist < reference.waist * 0.79);
     assert.ok(p.every(Number.isFinite));
     let peak = 0;
     for (let i = 0; i < p.length; i++) {
       const dist = Math.abs(x[i] - p[i]);
-      if (!editable(b.regions[Math.floor(i / 3)])) assert.equal(dist, 0);
+      const region = b.regions[Math.floor(i / 3)];
+      if (!editable(region)) {
+        // Hands and feet can translate as rigid units with the limb.
+        const travel =
+          region === 5 || region === 6
+            ? r.shoulderSpan * frame.anchors.shoulderTravel
+            : region === 9 || region === 10
+              ? r.hipSpan * frame.anchors.hipTravel
+              : 0;
+        const expected = i % 3 === 0 ? Math.fround(x[i] + Math.sign(x[i]) * travel) : x[i];
+        assert.equal(p[i], expected, name + ' ' + label + ' protected region ' + region);
+      }
       peak = Math.max(peak, dist);
     }
     if (label !== 'Original') assert.ok(peak > 0.0001, name + ' ' + label + ' has no effect');
@@ -113,24 +153,30 @@ for (const name of ids) {
       if (face(p, i, normal).dot(original.fromArray(rest, i)) <= 0)
         assert.fail(name + ' ' + label + ' reversed skin triangle ' + i / 3);
     }
-    if (!channels.some((c) => r[c] !== 0)) {
+    if (![...channels, ...keys(proportions)].some((c) => r[c] !== 0)) {
       const litres = (1000 * (volume(p, f) - base)) / frame.scale ** 3;
       assert.ok(Math.abs(litres - r.litres) < 0.06, name + ' ' + label + ' volume drift: ' + litres);
     }
     shapes++;
-    if (!Object.hasOwn(examples, label)) continue;
+    const template = Object.hasOwn(templates, label);
+    if (!Object.hasOwn(examples, label) && !template) continue;
     for (const [other, points] of presets)
       assert.ok(
         p.some((value, i) => Math.abs(value - points[i]) > 0.001),
         name + ' duplicate presets ' + label + ' and ' + other,
       );
     presets.set(label, p);
-    const item = files.get(bodyKey(name, label))!;
+    const item = template
+      ? { frame: name, build: label, key: bodyKey(name, label), mesh: label + '.glb', statureM: frame.height }
+      : files.get(bodyKey(name, label))!;
     assert.equal(item.frame, name);
     assert.equal(item.build, label);
-    assert.equal(read('card-' + item.key), readFileSync(join(out, 'cards', item.key + '.png'), 'base64'));
+    if (!template)
+      assert.equal(read('card-' + item.key), readFileSync(join(out, 'cards', item.key + '.png'), 'base64'));
     assert.equal(item.statureM, frame.height);
-    const glb = readFileSync(join(out, 'library', item.mesh));
+    const glb = template
+      ? Buffer.from(await exportSkin(frame, r, surface))
+      : readFileSync(join(out, 'library', item.mesh));
     // The blue preview bands must never be painted, textured or modelled into a GLB.
     const doc = JSON.parse(glb.toString('utf8', 20, 20 + glb.readUInt32LE(12)));
     assert.equal(doc.meshes.length, 1);
@@ -157,6 +203,13 @@ for (const name of ids) {
     assert.equal(skin.geometry.attributes.uv.count, b.renderVerts);
     assert.equal(skin.morphTargetInfluences?.length ?? 0, 0);
     const get = (n: string) => scene.getObjectByName(n)!.getWorldPosition(new Vector3());
+    // Loader sanitization can change names (notably GNM helper names).
+    // Skin indices must continue to address the same bind joints.
+    for (const [i, bone] of bones.entries())
+      assert.ok(
+        skin.skeleton.bones[i].getWorldPosition(u).distanceTo(a.fromArray(bone.world, 12)) < 1e-5,
+        item.mesh + ' ' + bone.name + ' bind mismatch',
+      );
     assert.ok(Math.abs(get('upperarm_r').distanceTo(get('lowerarm_r')) - length) < 1e-6);
     for (let i = 0; i < b.renderVerts; i++) {
       const error = skin.getVertexPosition(i, a).distanceTo(u.fromArray(p, 3 * b.uvMap[i]));
@@ -176,6 +229,22 @@ for (const name of ids) {
     tri = travel('triceps');
   assert.ok(bi.front > bi.back && tri.back > tri.front, name + ' muscle registration');
   const fig = figure(frame, evaluate(frame, examples.Power));
+  // Exercise the same live refit used when switching templates and
+  // returning to neutral. A correct rest mesh alone can hide a stale rig.
+  for (const r of [...Object.values(templates), examples.Power]) {
+    const next = evaluate(frame, r);
+    fig.update(next);
+    fig.pose('Rest');
+    for (const key of ['upperarm_r', 'hand_l', 'thigh_r', 'foot_l']) {
+      const pos = fig.mesh.getObjectByName(key)!.getWorldPosition(new Vector3());
+      assert.ok(
+        pos.distanceTo(a.fromArray(next.bones.find((bone) => bone.name === key)!.world, 12)) < 1e-5,
+        name + ' live refit ' + key,
+      );
+    }
+    fig.pose('Step');
+    for (let i = 0; i < b.renderVerts; i++) assert.ok(Number.isFinite(fig.mesh.getVertexPosition(i, a).lengthSq()));
+  }
   for (const pose of ['Rest', 'Curl', 'Raise', 'Twist', 'Step']) {
     if (b.dnaBehavior && pose !== 'Rest') {
       fig.pose(pose, false);

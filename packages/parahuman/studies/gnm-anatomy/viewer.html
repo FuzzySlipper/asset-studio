@@ -86,9 +86,20 @@
           <div id="examples" class="chips" role="group" aria-label="Examples"></div>
         </div>
         <nav id="group" aria-label="Edit region">
+          <button value="shape">Shape</button>
           <button value="trunk">Torso</button><button value="arms">Arms</button><button value="legs">Legs</button
           ><button value="fat">Fat</button><button value="belly">Belly</button>
         </nav>
+        <section class="panel" id="shape">
+          <div class="row">
+            <h2>Proportions</h2>
+            <button id="clear-shape">Reset shape</button>
+          </div>
+          <div id="proportions"></div>
+          <h2>Start from a template</h2>
+          <div id="shape-examples" class="chips" role="group" aria-label="Shape templates"></div>
+          <p>Templates replace the shape, muscle and fat settings on this frame.</p>
+        </section>
         <section class="panel" id="trunk"></section>
         <section class="panel" id="arms" hidden></section>
         <section class="panel" id="legs" hidden></section>
@@ -104,8 +115,10 @@
         <details>
           <summary>About the solve</summary>
           <p>
-            Each frame has its own height and bind skeleton. The tissue sliders mix precomputed NeDO responses. Values
-            scale the edit. They do not measure muscle growth.
+            Shape measurements show the width or front-to-back depth of the resting skin in centimetres. Shoulder and
+            hip span reposition the limb joints and the surrounding skin. Bust volume and lift act locally. Waist
+            cinch shapes the body underneath a fitted garment. The tissue sliders mix precomputed NeDO responses.
+            Values scale the edit. They do not measure muscle growth.
           </p>
           <p>Arm definition enhances the relief of individual muscles. Adding arm fat softens that relief.</p>
           <p>

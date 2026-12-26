@@ -17,6 +17,23 @@ Pick an approved body or open **Explore all presets** to experiment with the ful
 
 **Export skin GLB** downloads one approved body. The preview pose, bands and change overlay are display options. The resulting GLB has a single rest skin, UVs, a uniform material and a 342-joint bind skeleton. It carries no sliders, simulation, animation, DNA drivers or clothing. The [offline anatomy viewer](../../packages/parahuman/studies/gnm-anatomy/README.md) remains useful for standalone exploration and downloads. Project saves live in Studio.
 
+## Author exaggerated proportions
+
+Select any source frame, then open **Shape**. **Titan**, **Hourglass** and **Corset** are starting points for an edit. Each replaces the current tissue and shape settings on the same frame. Save the result under a project key to approve it. The templates add no shared bodies and change no existing approvals.
+
+| Control | Recipe key | Effect |
+| --- | --- | --- |
+| Shoulder span | `shoulderSpan` | Widens the clavicles, upper rib cage and arm sockets. Both arm chains move with their shoulders. |
+| Upper mass | `upperMass` | Adds bulk around the upper chest, back, shoulders and arms. Use the torso and arm controls to bring out specific muscles. |
+| Hip span | `hipSpan` | Widens the pelvis and upper thighs, carrying the leg joints with them. The flare stops below the waist. |
+| Bust volume | `bust` | Adds width and depth locally over the front ribs, independently of weight and hip width. |
+| Bust lift | `bustLift` | Moves the volume upward and inward for a more supported profile. |
+| Waist cinch | `waistCinch` | Pulls in the lower ribs and waist, tapering out to the pelvis. Use the resulting body as the surface underneath a fitted garment. |
+
+All six controls run from 0 to 1. Zero preserves the existing tissue solve. **Reset shape** clears only these six controls. Use **Clear edits** in the expanded preset controls to restore the unedited frame. The Shape panel measures approximate rest-pose widths and chest depth in centimetres. These are straight-line dimensions, not circumferences. **Pin left** keeps a reference through edits and pose changes.
+
+For a corseted outfit, save the unbound and dressed builds under separate keys. Fit the clothing to the dressed mesh. The cinch is a static shape and has no garment geometry or pressure simulation. Check arm clearance, folds and clothing fit on the poses the game uses.
+
 ## CLI
 
 Run from the game root or pass `--project DIR` to any command. All commands accept `--json`. Listing and saving recipes work without a running server. The body keys combine the source frame and physique, for example `f_tal_nrw-sprinter`.
@@ -34,6 +51,15 @@ studio parahuman bodies export --out build/bodies --json
 ```
 
 This exports two bodies, `f_tal_nrw-sprinter` and `dockhand`. To start from an unedited frame use `save my-key --frame f_srt_unw`. Keys allow lowercase letters, digits, dashes and underscores, starting with a letter or digit. Run `show KEY --json` for the complete editable recipe. Each `--set` changes one control. A value of `0.65` is 65% on a tissue slider. The catalog lists numeric ranges. Use `gravity=true` or `false` and `pattern=front`, `lower`, `flanks` or `even`. The `litres` control ranges from zero to four at 1.70 m. The viewer scales that target by the cube of the stature ratio.
+
+Use `--frame` and `--template` to start with a complete silhouette. Use `--from` to keep a saved body's controls and change individual values. Each command saves and approves the new key.
+
+```bash
+studio parahuman bodies save champion --frame m_med_nrw --template Titan
+studio parahuman bodies save scout --frame f_med_unw --template Hourglass
+studio parahuman bodies save courtier --frame f_med_unw --template Corset --set waistCinch=0.75
+studio parahuman bodies save scout-formal --from scout --set bustLift=0.9 --set waistCinch=0.8
+```
 
 ### Example with exactly 30 approvals
 

@@ -33,13 +33,14 @@ type project struct {
 }
 
 type Library struct {
-	Root     string
-	File     string
-	Frames   []string
-	Limits   map[string][2]float64
-	all      map[string]Body
-	defaults []string
-	project  project
+	Root      string
+	File      string
+	Frames    []string
+	Limits    map[string][2]float64
+	Templates map[string]Recipe
+	all       map[string]Body
+	defaults  []string
+	project   project
 }
 
 type List struct {
@@ -60,14 +61,17 @@ func Open(root, projectDir string) (*Library, error) {
 		return nil, err
 	}
 	var catalog struct {
-		Frames    []string
-		Limits    map[string][2]float64
-		Physiques map[string]Recipe
+		Frames      []string
+		Limits      map[string][2]float64
+		Proportions map[string][2]float64
+		Templates   map[string]Recipe
+		Physiques   map[string]Recipe
 	}
 	if err := json.Unmarshal(raw, &catalog); err != nil {
 		return nil, err
 	}
-	l := &Library{Root: root, File: filepath.Join(projectDir, ProjectFile), Frames: catalog.Frames, Limits: catalog.Limits, all: map[string]Body{}}
+	maps.Copy(catalog.Limits, catalog.Proportions)
+	l := &Library{Root: root, File: filepath.Join(projectDir, ProjectFile), Frames: catalog.Frames, Limits: catalog.Limits, Templates: catalog.Templates, all: map[string]Body{}}
 	builds := slices.Sorted(maps.Keys(catalog.Physiques))
 	for _, frame := range l.Frames {
 		for _, name := range builds {
@@ -103,6 +107,13 @@ func Open(root, projectDir string) (*Library, error) {
 	for _, b := range l.project.Custom {
 		if _, found := l.all[b.Key]; found {
 			return nil, fmt.Errorf("duplicate body %q in %s", b.Key, l.File)
+		}
+		// Earlier saved bodies predate the optional proportion controls.
+		// Their existing shape is the zero setting for each new channel.
+		for k := range catalog.Proportions {
+			if _, present := b.Recipe[k]; !present && b.Recipe != nil {
+				b.Recipe[k] = float64(0)
+			}
 		}
 		if err := l.validate(b); err != nil {
 			return nil, err
@@ -224,12 +235,13 @@ func (l *Library) Change(action string, keys []string) error {
 }
 
 type SaveRequest struct {
-	Key     string `json:"key"`
-	Name    string `json:"name"`
-	From    string `json:"from"`
-	Frame   string `json:"frame"`
-	Recipe  Recipe `json:"recipe"`
-	Replace bool   `json:"replace"`
+	Template string `json:"template"`
+	Key      string `json:"key"`
+	Name     string `json:"name"`
+	From     string `json:"from"`
+	Frame    string `json:"frame"`
+	Recipe   Recipe `json:"recipe"`
+	Replace  bool   `json:"replace"`
 }
 
 // Save snapshots all control values so later edits to the source preset
@@ -241,6 +253,15 @@ func (l *Library) Save(r SaveRequest) (Body, error) {
 	}
 	if exists && !r.Replace {
 		return Body{}, fmt.Errorf("body %q already exists, use --replace to update it", r.Key)
+	}
+	if r.Template != "" {
+		if r.From != "" {
+			return Body{}, fmt.Errorf("choose a source key or a template on a frame")
+		}
+		if r.Frame == "" {
+			r.Frame = current.Frame
+		}
+		r.From = r.Frame + "-original"
 	}
 	if r.From == "" {
 		if exists {
@@ -263,6 +284,13 @@ func (l *Library) Save(r SaveRequest) (Body, error) {
 		}
 	}
 	b := Body{Key: r.Key, Name: strings.TrimSpace(r.Name), Frame: r.Frame, Custom: true, Recipe: maps.Clone(base.Recipe)}
+	if r.Template != "" {
+		edits, ok := l.Templates[r.Template]
+		if !ok {
+			return Body{}, fmt.Errorf("unknown template %q, choose from %s", r.Template, strings.Join(slices.Sorted(maps.Keys(l.Templates)), ", "))
+		}
+		maps.Copy(b.Recipe, edits)
+	}
 	maps.Copy(b.Recipe, r.Recipe)
 	if err = l.validate(b); err != nil {
 		return Body{}, err

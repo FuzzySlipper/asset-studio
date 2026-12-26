@@ -4,14 +4,16 @@ import type { ExternalBodyPack } from '../../src/kernel/external-body-kernel';
 import { gunzipSync, strFromU8 } from 'fflate';
 import {
   buildLiveMpfbRig,
+  refitLiveMpfbRig,
   applyTwistAndHelperSolve,
   resetLiveMpfbRig,
   setMpfbBoneModelRotation,
 } from '../../src/kernel/rig';
 import { vertexNormals } from '../../src/cloth/geometry';
 import { editable, joint, smooth, smoothDelta, preserveFolds } from './geometry';
+import { bindBones, landmarks, sculpt } from './proportions';
 
-import { arms, channels, keys, type Recipe } from './recipes';
+import { arms, channels, keys, proportions, type Recipe } from './recipes';
 export { blank, channels, examples, type Recipe } from './recipes';
 
 export interface FrameSource {
@@ -95,13 +97,13 @@ export function decode(data: FrameSource, id: string) {
     const top = Math.min(y - hip - 0.49 * (shoulderY - hip), hip + 0.945 * (shoulderY - hip) - y);
     return id.startsWith('f_') ? Math.max(short, top) : short;
   });
-  return { pack, fields, height, scale, kit };
+  return { pack, fields, height, scale, kit, anchors: landmarks(pack, scale) };
 }
 export type Frame = ReturnType<typeof decode>;
 
 // Precomputed displacements on the same welded skin. Do the interpolation
 // before UV splitting, and never use the expanded surface to infer joint centres.
-export function evaluate({ pack, fields, scale }: Frame, r: Recipe) {
+export function evaluate({ pack, fields, scale, anchors }: Frame, r: Recipe) {
   const delta = new Float32Array(pack.basePositions.length);
   const add = (key: string, amount: number) => {
     if (!amount) return;
@@ -127,9 +129,14 @@ export function evaluate({ pack, fields, scale }: Frame, r: Recipe) {
     const region = pack.regions[Math.floor(i / 3)];
     return editable(region) ? v + scale * delta[i] : v;
   });
-  preserveFolds(pack, result);
-  return result;
+  sculpt(pack, anchors, result, r);
+  // Deeper changes around the neck and chest can squeeze several adjacent
+  // creases. Stop as soon as their projected areas are positive again.
+  preserveFolds(pack, result, keys(proportions).some((key) => r[key]) ? 18 : 6);
+  return { points: result, bones: bindBones(pack, anchors, r) };
 }
+export type Surface = { points: Float32Array; bones: ExternalBodyPack['bones'] };
+export const original = ({ pack }: Frame): Surface => ({ points: pack.basePositions, bones: pack.bones });
 
 // LOD0 DNA can use twelve influences. The study preview evaluates all three
 // sets, while the portable rest GLB uses its own normalized four-weight mesh.
@@ -169,7 +176,7 @@ function previewWeights(geometry: BufferGeometry, material: MeshStandardMaterial
         .replace('#include <skinning_vertex>', 'transformed = (dnaSkin * vec4(transformed,1.0)).xyz;');
   };
 }
-export function figure(frame: Frame, points: Float32Array, preview = true) {
+export function figure(frame: Frame, surface: Surface, preview = true) {
   const { pack: b } = frame;
   const len = b.skinVerts;
   const idx = new Uint16Array(len * 4),
@@ -183,10 +190,12 @@ export function figure(frame: Frame, points: Float32Array, preview = true) {
     }
     for (let k = 0; k < 4; k++) weights[4 * i + k] /= sum;
   }
+  const specs = (bones: Surface['bones']) => bones.map((x) => ({ ...x, kind: x.kind ?? 'main' }));
+  let bound = surface.bones;
   const rig = buildLiveMpfbRig(
     {
       dnaBehavior: b.dnaBehavior,
-      bones: b.bones.map((x) => ({ ...x, kind: x.kind ?? 'main' })),
+      bones: specs(bound),
       skinIdx8: b.skinIdx8,
       skinW8: b.skinW8,
       skinIdx4: idx,
@@ -221,7 +230,12 @@ export function figure(frame: Frame, points: Float32Array, preview = true) {
     ),
   );
   const tri = Uint32Array.from(b.skinTri);
-  function update(surface: Float32Array) {
+  function update({ points: surface, bones }: Surface) {
+    const refit = bound !== bones;
+    if (refit) {
+      refitLiveMpfbRig(rig, { ...rig.fitted, bones: specs(bones) }, frame.height, b.rigRules ?? null);
+      bound = bones;
+    }
     const normal = vertexNormals(surface, tri);
     for (let i = 0; i < b.renderVerts; i++) {
       const j = b.uvMap[i] * 3;
@@ -230,8 +244,9 @@ export function figure(frame: Frame, points: Float32Array, preview = true) {
     }
     pos.needsUpdate = nor.needsUpdate = true;
     geo.computeBoundingSphere();
+    return refit;
   }
-  update(points);
+  update(surface);
   const material = new MeshStandardMaterial({ color: 0xd9bb9e, roughness: 0.63 });
   const bands = { value: true };
   if (preview) {
@@ -318,8 +333,8 @@ export function figure(frame: Frame, points: Float32Array, preview = true) {
 }
 
 // Make a fresh rest-pose copy so orbiting and pose checks never change the export.
-export async function exportSkin(frame: Frame, r: Recipe, points = evaluate(frame, r)) {
-  const fig = figure(frame, points, false);
+export async function exportSkin(frame: Frame, r: Recipe, surface: Surface = evaluate(frame, r)) {
+  const fig = figure(frame, surface, false);
   try {
     fig.mesh.userData.attribution =
       (frame.pack.id === 'metahuman' ? 'MetaHuman. ' : 'Google GNM Body v4.0. ') +

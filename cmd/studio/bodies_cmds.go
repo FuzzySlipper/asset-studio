@@ -20,6 +20,9 @@ const bodyUsage = `usage: studio parahuman bodies COMMAND [--project DIR] [--jso
   save KEY --from KEY [--name "Label"] [--set field=value]... [--replace]
                            Save and approve a custom body. Use --frame m_med_nrw
                            for an original frame or to change the source frame.
+  save KEY --frame FRAME [--template Titan|Hourglass|Corset] [--set field=value]...
+                           Shape controls (0 to 1): shoulderSpan, upperMass,
+                           hipSpan, bust, bustLift and waistCinch.
   select KEY...            Replace the approved set. --file PATH reads one key
                            per line. Use --none for a deliberately empty set.
   add KEY...               Approve shared or previously removed bodies
@@ -44,7 +47,7 @@ func runBodies(args []string) error {
 	project := fs.String("project", ".", "Game root")
 	asJSON := fs.Bool("json", false, "Emit JSON")
 	var all, replace, none bool
-	var name, frame, from, file, out string
+	var name, frame, from, file, out, template string
 	var changes multiStringFlag
 	switch action {
 	case "prepare":
@@ -53,6 +56,7 @@ func runBodies(args []string) error {
 		fs.BoolVar(&all, "all", false, "Include unapproved bodies")
 	case "save":
 		fs.StringVar(&from, "from", "", "Source key")
+		fs.StringVar(&template, "template", "", "Optional starting proportions and tissue settings")
 		fs.StringVar(&frame, "frame", "", "Source frame")
 		fs.StringVar(&name, "name", "", "Display name")
 		fs.BoolVar(&replace, "replace", false, "Edit an existing project definition")
@@ -68,7 +72,7 @@ func runBodies(args []string) error {
 	default:
 		return fmt.Errorf("unknown bodies command %q\n%s", action, bodyUsage)
 	}
-	flags, keys := splitFlagsAndPositionals(args[1:], map[string]bool{"--project": true, "--name": true, "--from": true, "--frame": true, "--set": true, "--file": true, "--out": true})
+	flags, keys := splitFlagsAndPositionals(args[1:], map[string]bool{"--project": true, "--name": true, "--from": true, "--frame": true, "--template": true, "--set": true, "--file": true, "--out": true})
 	if err := fs.Parse(flags); err != nil {
 		if err == flag.ErrHelp {
 			return nil
@@ -139,7 +143,7 @@ func runBodies(args []string) error {
 		if from == "" && frame == "" && !replace {
 			return fmt.Errorf("save needs --from KEY or --frame FRAME")
 		}
-		b, err := lib.Save(bodylibrary.SaveRequest{Key: keys[0], Name: name, Frame: frame, From: from, Recipe: edits, Replace: replace})
+		b, err := lib.Save(bodylibrary.SaveRequest{Key: keys[0], Name: name, Frame: frame, From: from, Template: template, Recipe: edits, Replace: replace})
 		if err != nil {
 			return err
 		}

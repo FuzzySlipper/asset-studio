@@ -11,18 +11,32 @@ import {
 import {
   blank,
   embeddedSource,
-  channels,
   decode,
   evaluate,
   examples,
   exportSkin,
   figure,
+  original,
+  type Surface,
   type Recipe,
 } from './model';
-import { arms, trunk, legs, fat, keys, dimensions, type Channel, bodyKey, describeFrame, limits } from './recipes';
+import {
+  arms,
+  trunk,
+  legs,
+  fat,
+  keys,
+  dimensions,
+  bodyKey,
+  describeFrame,
+  limits,
+  proportions,
+  templates,
+} from './recipes';
 import { projectLibrary, type ConfiguredBody } from './project';
 import { gallery } from './gallery';
 import { joint, vector } from './geometry';
+import { dimensionsOf } from './proportions';
 
 const get = (id: string) => document.getElementById(id)!;
 const region = (id: string) => get(id).querySelectorAll('button');
@@ -72,7 +86,7 @@ async function start() {
     angle = '¾';
   let recipe = { ...(project?.current?.recipe ?? examples[example]) };
   let frame = await load(name);
-  const pair = [figure(frame, frame.pack.basePositions), figure(frame, evaluate(frame, recipe))];
+  const pair = [figure(frame, original(frame)), figure(frame, evaluate(frame, recipe))];
 
   const label = meta ? 'MetaHuman' : 'GNM';
   if (!project) {
@@ -87,10 +101,10 @@ async function start() {
     pin.textContent = pinned ? 'Unpin' : 'Pin left';
     pin.setAttribute('aria-pressed', String(pinned));
     get('base-name').textContent = pinned ? describeFrame(name) + ' · ' + (example || 'Custom') : label + ' base';
-    replaceFigure(0, pinned ? evaluate(frame, recipe) : frame.pack.basePositions);
+    replaceFigure(0, pinned ? evaluate(frame, recipe) : original(frame));
     setPose();
   };
-  function replaceFigure(index: number, points: Float32Array) {
+  function replaceFigure(index: number, points: Surface) {
     pair[index].mesh.removeFromParent();
     pair[index].dispose();
     pair[index] = figure(frame, points);
@@ -129,7 +143,7 @@ async function start() {
             ? [0.46 * k, 0.398 * k]
             : focus === 'Belly'
               ? [0.53 * k, 0.47 * k]
-              : [0.71 * k, 0.67 * k];
+              : [0.76 * k, 0.88 * k];
     const half = (Math.max(height, width / aspect) * 0.5) / zoom;
     camera.left = -half * aspect;
     camera.right = half * aspect;
@@ -155,7 +169,7 @@ async function start() {
               ? posed('upperarm_r').lerp(posed('lowerarm_r'), 0.5)
               : focus === 'Belly'
                 ? new Vector3(0, hip.y + 0.155 * scale, 0.06 * scale)
-                : new Vector3(-0.04 * scale, hip.y + 0.264 * scale, 0.025 * scale);
+                : new Vector3(0, hip.y + 0.245 * scale, 0.025 * scale);
       camera.position.copy(offset).add(center);
       camera.lookAt(center);
       for (const light of scene.children)
@@ -179,13 +193,7 @@ async function start() {
     render();
   }
   const sliders = new Map<keyof Recipe, HTMLInputElement>();
-  function control(
-    group: string,
-    key: (typeof channels)[number] | 'litres' | 'support' | 'relief',
-    label: string,
-    min: number,
-    max: number,
-  ) {
+  function control(group: string, key: keyof typeof limits, label: string, min: number, max: number) {
     const row = document.createElement('label');
     row.className = 'control';
     row.textContent = label;
@@ -206,10 +214,11 @@ async function start() {
     row.append(input, out);
     get(group).append(row);
   }
-  for (const [group, list] of Object.entries({ arms, legs, trunk, fat })) {
+  for (const [group, list] of Object.entries({ arms, legs, trunk, fat, proportions })) {
     for (const [key, label] of Object.entries(list)) {
-      const [min, max] = limits[key as Channel];
-      control(group, key as Channel, label, min, max);
+      const channel = key as keyof typeof limits;
+      const [min, max] = limits[channel];
+      control(group, channel, label, min, max);
     }
   }
   control('abdomen', 'litres', 'Volume', 0, 4);
@@ -265,38 +274,48 @@ async function start() {
     const approved = project?.status(name, recipe);
     get('build-name').textContent = approved?.name || example || 'Custom';
     select('examples', approved?.custom ? '' : example);
+    select('shape-examples', approved?.custom ? '' : example);
     select('pattern', recipe.pattern);
     select('focus', focus);
     select('pose', pose);
     select('angle', angle);
-    const pos = evaluate(frame, recipe),
+    const surface = evaluate(frame, recipe),
+      pos = surface.points,
       b = frame.pack;
-    pair[1].update(pos);
+    if (pair[1].update(surface)) pair[1].pose(pose, correctives.checked);
     shade(pos);
 
-    let leg = 0,
-      skin = 0,
-      torso = 0,
-      belly = 0;
-    const waistTop = joint(b, 'pelvis').y + 0.292 * frame.scale;
-    for (let i = 0; i < b.skinVerts; i++) {
-      const off = vector(pos, i).sub(vector(b.basePositions, i));
-      if (b.regions[i] === 0 && pos[3 * i + 1] >= waistTop) torso = Math.max(torso, off.length());
-      if (b.regions[i] === 8) leg = Math.max(leg, off.length());
-      if (b.regions[i] === 4) skin = Math.max(skin, off.length());
-      if (b.regions[i] === 0 && pos[i * 3 + 1] < waistTop) belly = Math.max(belly, off.z);
+    const shapeView = !get('shape').hidden;
+    const measures: [string, number][] = [['Height', frame.height]];
+    if (shapeView) {
+      const d = dimensionsOf(frame.anchors, pos);
+      measures.push(
+        ['Shoulder width', d.shoulders],
+        ['Chest depth', d.chest],
+        ['Waist width', d.waist],
+        ['Hip width', d.hips],
+      );
+    } else {
+      let leg = 0,
+        skin = 0,
+        torso = 0,
+        belly = 0;
+      const waistTop = joint(b, 'pelvis').y + 0.292 * frame.scale;
+      for (let i = 0; i < b.skinVerts; i++) {
+        const off = vector(pos, i).sub(vector(b.basePositions, i));
+        if (b.regions[i] === 0 && pos[3 * i + 1] >= waistTop) torso = Math.max(torso, off.length());
+        if (b.regions[i] === 8) leg = Math.max(leg, off.length());
+        if (b.regions[i] === 4) skin = Math.max(skin, off.length());
+        if (b.regions[i] === 0 && pos[i * 3 + 1] < waistTop) belly = Math.max(belly, off.z);
+      }
+      measures.push(['Arm shift', skin], ['Chest / back', torso], ['Belly shift', belly], ['Leg shift', leg]);
     }
     get('measure').replaceChildren();
-    for (const [label, v] of [
-      ['Height', frame.height],
-      ['Arm shift', skin],
-      ['Chest / back', torso],
-      ['Belly shift', belly],
-      ['Leg shift', leg],
-    ] as const) {
+    for (const [label, v] of measures) {
       const span = document.createElement('span'),
         strong = document.createElement('b');
-      strong.textContent = label === 'Height' ? (v * 100).toFixed(1) + ' cm' : (v * 1000).toFixed(1) + ' mm';
+      strong.textContent =
+        shapeView || label === 'Height' ? (v * 100).toFixed(1) + ' cm' : (v * 1000).toFixed(1) + ' mm';
       span.append(label, strong);
       get('measure').append(span);
     }
@@ -318,6 +337,16 @@ async function start() {
     example = key;
     recipe = { ...examples[key] };
   });
+  for (const key of keys(templates)) choice('shape-examples', key, key);
+  choices('shape-examples', (key) => {
+    example = key;
+    recipe = { ...templates[key] };
+  });
+  get('clear-shape').onclick = () => {
+    for (const key of keys(proportions)) recipe[key] = 0;
+    example = '';
+    update();
+  };
   let loading = false;
   async function switchFrame(key: string, build?: string, body?: ConfiguredBody) {
     if (loading) return;
@@ -336,7 +365,7 @@ async function start() {
         const next = await load(key);
         name = key;
         frame = next;
-        if (!pinned) replaceFigure(0, frame.pack.basePositions);
+        if (!pinned) replaceFigure(0, original(frame));
         replaceFigure(1, evaluate(frame, recipe));
         setPose();
       }
@@ -389,10 +418,11 @@ async function start() {
     document.querySelectorAll<HTMLElement>('.panel').forEach((p) => (p.hidden = p.id !== id));
   }
   choices('group', tab);
-  tab('trunk');
+  tab('shape');
   choices('focus', (key) => {
     focus = key;
-    if (key !== 'Full') tab(key === 'Arm' ? 'arms' : key === 'Belly' ? 'belly' : key === 'Legs' ? 'legs' : 'trunk');
+    if (key !== 'Full' && get('shape').hidden)
+      tab(key === 'Arm' ? 'arms' : key === 'Belly' ? 'belly' : key === 'Legs' ? 'legs' : 'trunk');
     zoom = 1;
     if (key === 'Belly') {
       angle = 'Side';

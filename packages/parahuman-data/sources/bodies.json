@@ -51,6 +51,57 @@
     "support": [0, 1],
     "relief": [0, 1]
   },
+  "proportions": {
+    "shoulderSpan": [0, 1],
+    "upperMass": [0, 1],
+    "hipSpan": [0, 1],
+    "bust": [0, 1],
+    "bustLift": [0, 1],
+    "waistCinch": [0, 1]
+  },
+  "templates": {
+    "Titan": {
+      "shoulderSpan": 0.85,
+      "hipSpan": 0.15,
+      "upperMass": 1,
+      "waistCinch": 0.15,
+      "deltoid": 1.25,
+      "biceps": 1.2,
+      "brachialis": 1,
+      "triceps": 1.25,
+      "forearm": 0.95,
+      "neck": 0.85,
+      "traps": 0.95,
+      "pecs": 1,
+      "lats": 1,
+      "erectors": 0.6,
+      "abs": 0.75,
+      "obliques": 0.5,
+      "relief": 0.9,
+      "glutes": 0.75,
+      "quads": 1.15,
+      "hamstrings": 1.05,
+      "adductors": 0.55,
+      "calves": 1.1,
+      "shins": 0.65
+    },
+    "Hourglass": {
+      "hipSpan": 0.9,
+      "bust": 0.9,
+      "bustLift": 0.35,
+      "waistCinch": 0.35,
+      "glutes": 0.6,
+      "quads": 0.3,
+      "hamstrings": 0.3,
+      "deltoid": 0.15
+    },
+    "Corset": {
+      "waistCinch": 0.95,
+      "hipSpan": 0.6,
+      "bust": 0.7,
+      "bustLift": 0.95
+    }
+  },
   "physiques": {
     "Original": {},
     "Wiry": {
