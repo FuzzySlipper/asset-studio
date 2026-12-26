@@ -14,14 +14,38 @@ import type { figure } from '../gnm-anatomy/model';
 import { joined, type Body } from './character';
 import type { Mesh as Shape } from './model';
 import type { Animator } from './motion';
-import { poses, sequence } from './performance';
+import { poses, sequence, jaw, speech, atTime, type Key as PoseKey } from './sequences';
 
-// Bake a small set of samples from the fitted rig. Half closures keep the
-// swept lid in front of the cornea between open and fully shut keys.
+// A straight interpolation between the extremes cuts through the arc of
+// the lid and misses the puckering or release between lip contacts.
+const transitions = {
+  HalfBlink: ['Rest', 'Blink'],
+  SmileHalfBlink: ['Smile', 'SmileBlink'],
+  RoundRelease: ['OO', 'FV'],
+  TongueRound: ['L', 'OO'],
+  SealRound: ['MBP', 'OO'],
+  LipRelease: ['FV', 'AH'],
+  SealTongue: ['MBP', 'L'],
+  TipForward: ['FV', 'TH'],
+  TipRelax: ['TH', 'Soft'],
+  TipCurl: ['ER', 'TH'],
+} satisfies Record<string, [PoseKey, PoseKey]>;
+type Mid = keyof typeof transitions;
+const midpoints = Object.keys(transitions) as Mid[];
 const samples = {
   ...poses,
-  HalfBlink: { ...poses.Blink, blink: 0.5 },
-  SmileHalfBlink: { ...poses.SmileBlink, blink: 0.5 },
+  ...(Object.fromEntries(
+    midpoints.map((k) => {
+      const [a, b] = transitions[k];
+      return [
+        k,
+        atTime(0.5, [
+          [0, a],
+          [1, b],
+        ]),
+      ];
+    }),
+  ) as Record<Mid, typeof poses.Rest>),
 };
 type Key = keyof typeof samples;
 type Timeline = [number, Key][];
@@ -29,11 +53,12 @@ type Timeline = [number, Key][];
 export function clips(
   model: ReturnType<typeof figure>,
   body: Body,
-  head: Shape,
+  meshes: Shape[],
   parts: Mesh[],
   rest: Float32Array,
   animate: Animator,
 ) {
+  const [head, dental] = meshes;
   const { mesh, update } = model,
     geo = mesh.geometry;
   const shapes = new Map((Object.keys(samples) as Key[]).map((key) => [key, animate(rest, samples[key])]));
@@ -61,6 +86,42 @@ export function clips(
   update(neutral);
   mesh.updateMorphTargets();
 
+  // Teeth, gums and tongue share one continuous mesh. Sample the same
+  // skinned positions as the live performance, including the UV splits.
+  // Its local vertices were already transformed into body bind space.
+  const mouth = parts[0],
+    teeth = mouth.geometry;
+  const dentalKeys = targets.filter((key) => samples[key].jaw || samples[key].tongue);
+  const surface = teeth.getAttribute('position'),
+    normals = teeth.getAttribute('normal');
+  const source = surface.array.slice(),
+    original = normals.array.slice();
+  const v = new Vector3();
+  teeth.morphTargetsRelative = true;
+  teeth.morphAttributes.position = [];
+  teeth.morphAttributes.normal = [];
+  for (const key of dentalKeys) {
+    const { points } = shapes.get(key)!;
+    for (let i = 0; i < dental.map.length; i++) {
+      v.fromArray(points, 3 * (dental.offset + dental.map[i])).applyMatrix4(body.world);
+      surface.setXYZ(i, v.x, v.y, v.z);
+    }
+    teeth.computeVertexNormals();
+    const difference = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+      const attr = new BufferAttribute(
+        Float32Array.from(a, (x, i) => x - b[i]),
+        3,
+      );
+      attr.name = key;
+      return attr;
+    };
+    teeth.morphAttributes.position.push(difference(surface.array, source));
+    teeth.morphAttributes.normal.push(difference(normals.array, original));
+  }
+  surface.array.set(source);
+  normals.array.set(original);
+  mouth.updateMorphTargets();
+
   // The eyes stay rigid. Move their origins from model space to each
   // edited pivot. Track translations and rotations in head bone space.
   const basis = new Quaternion().setFromRotationMatrix(new Matrix4().extractRotation(body.world));
@@ -75,11 +136,13 @@ export function clips(
 
   function clip(name: string, keys: Timeline) {
     const times: number[] = [],
-      weights: number[] = [];
+      weights: number[] = [],
+      oral: number[] = [];
     const tracks = eyes.map(() => ({ position: [] as number[], rotation: [] as number[] }));
     const sample = (time: number, a: Key, b: Key, w: number) => {
       times.push(time);
       for (const k of targets) weights.push((k === a ? 1 - w : 0) + (k === b ? w : 0));
+      for (const k of dentalKeys) oral.push((k === a ? 1 - w : 0) + (k === b ? w : 0));
       for (const [i, { part, inverse }] of eyes.entries()) {
         const l = shapes.get(a)!.turns[i],
           r = shapes.get(b)!.turns[i];
@@ -99,12 +162,10 @@ export function clips(
       const [start, a] = keys[i - 1],
         [end, b] = keys[i];
       const steps = a === b ? 1 : 8;
-      const half =
-        a === 'Blink' || b === 'Blink'
-          ? 'HalfBlink'
-          : a === 'SmileBlink' || b === 'SmileBlink'
-            ? 'SmileHalfBlink'
-            : null;
+      const half = midpoints.find((k) => {
+        const [x, y] = transitions[k];
+        return (a === x && b === y) || (a === y && b === x);
+      });
       for (let j = 1; j <= steps; j++) {
         const t = j / steps,
           w = smooth(0, 1, t),
@@ -117,6 +178,7 @@ export function clips(
     }
     return new AnimationClip(name, -1, [
       new NumberKeyframeTrack(mesh.name + '.morphTargetInfluences', times, weights),
+      new NumberKeyframeTrack(mouth.name + '.morphTargetInfluences', times, oral),
       ...eyes.flatMap(({ part }, i) => [
         new VectorKeyframeTrack(part.name + '.position', times, tracks[i].position),
         new QuaternionKeyframeTrack(part.name + '.quaternion', times, tracks[i].rotation),
@@ -156,5 +218,7 @@ export function clips(
       [1.54, 'Scowl'],
       [2.26, 'Rest'],
     ]),
+    clip('Jaw', jaw),
+    clip('Speech', speech),
   ];
 }

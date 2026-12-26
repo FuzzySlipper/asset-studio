@@ -124,6 +124,14 @@ function atlas(face: Uint8Array, body: Uint8Array, boundary: ReturnType<typeof b
     }
   }
   // Full chroma resolution is important for the two tangent channels.
+  return jpeg(pixels, '2048x1024');
+}
+
+export function dentalTexture(data: Uint8Array) {
+  return jpeg(bodyTile(data), '1024x1024');
+}
+
+function jpeg(pixels: Uint8Array | Uint8ClampedArray, dimensions: string) {
   return execFileSync(
     'ffmpeg',
     [
@@ -134,7 +142,7 @@ function atlas(face: Uint8Array, body: Uint8Array, boundary: ReturnType<typeof b
       '-pix_fmt',
       'rgb24',
       '-s',
-      '2048x1024',
+      dimensions,
       '-i',
       'pipe:0',
       '-frames:v',

@@ -4,7 +4,7 @@ Use **Universal Editors → Body Library** in Asset Studio to choose which bodie
 
 When the [character study](../../packages/parahuman/studies/metahuman-faces/README.md) is installed, **Face + body ↗** opens the current build in a new tab, including unsaved edits. Combine it with any of 29 face identities. Each tissue control starts from the physique and can be overridden independently. **Save recipe** stores both character snapshots. **Character GLB** exports the joined character in slot A. The study leaves the game's approved bodies and body export index alone.
 
-In **Facial motion**, play or scrub the same blink, gaze, smile and scowl on the original and edited faces. **Hold left at rest** isolates motion on the edited shape. **Animated character GLB** exports A with the loop and four individual clips. The standard character, body library exports and saved recipes remain at rest.
+In **Facial motion**, compare expressions, jaw travel and the same spoken line across edited faces. **Hold left at rest** isolates motion on the edited shape. Choose **Speech** and press **Play**, click a word to inspect it or use the **Mouth** camera for a close-up. **Animated character GLB** exports A with seven clips. Start the companion from **Save audio** at time zero of the **Speech** clip. The standard character, body library exports and saved recipes remain at rest.
 
 ## Choose the bodies for one game
 

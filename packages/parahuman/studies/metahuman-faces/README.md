@@ -30,7 +30,18 @@ Open **Facial motion** or go directly to `/face-study.html?motion=play`. The ten
 1. Start with **Original left**, pick **Open**, then **Play**. Both columns perform the same motion. Compare changes to the lid opening with **Eyes** or inspect the moving right globe under **Section**. Try **Deep set** during the same loop.
 2. **Hold left at rest** shows the same edited shape at rest on the left and in motion on the right. **Show change** now measures the motion alone. Press **Smile** or **Scowl**, then use the sliders to vary intensity, aim the eyes and add a partial blink. Gaze directions are relative to the front view. **Reset** in the motion row clears motion without changing the sculpt.
 3. Choose **All 29** to inspect a held pose across identities. The gallery pauses playback so every tile shows the same instant. Scrub to about 5.7 seconds to see the smiling blink. Select a face to resume in **Single**.
-4. **Animated character GLB** uses A's selected body, edited head and material. It always bakes the full **Face study** loop and four separate **Blink**, **Gaze**, **Smile** and **Scowl** clips, regardless of the current preview time. Play one clip at a time. Players need glTF morph weights and node animation. The file includes relative position and normal targets and eye transforms under the head bone. Standard exports and saved recipes stay neutral.
+4. **Animated character GLB** uses A's selected body, edited head and material. It bakes seven clips regardless of preview time. Choose **Face study**, **Blink**, **Gaze**, **Smile**, **Scowl**, **Jaw** or **Speech** in a player that supports glTF morph weights and node animation. Standard exports and saved recipes stay neutral.
+
+### Jaw and speech
+
+Open `/face-study.html?motion=speech` and press **Play**. The same 5.4-second spoken line drives every face. **Hold left at rest** compares each edited character with its resting pose. Select **Original left** to put the original and edited faces through the same speech.
+
+- Click a word to pause near its first sound, drag the timeline, or use **½ speed**. The audio clock drives the visible performance. **Mute** keeps the timing. The gallery can inspect any held instant.
+- Switch the camera above the stage to **Mouth**. Compare the seal on **M B P**, the upper incisors on **F V**, the tongue on **L** and **TH**, and the transition from **EE** to **OO**. The readout gives corner width and the vertical opening between the inner lips at the mouth centre. The controls below the sound buttons adjust the current pose. Double-click one to zero it.
+- Choose **Jaw** or open `/face-study.html?motion=jaw` for the eight-second movement study. The sliders control opening, lateral travel and forward or backward travel. Use the side view to inspect chin motion. The structural controls under **Shared edit → Mouth** still edit the resting anatomy.
+- **Save audio** downloads `Speech.flac`. Start it at time zero of the **Speech** animation. The GLB stores the motion and the FLAC carries the sound. Both hosted and portable pages include the recording.
+
+This is a fixed dialogue test. The bundled `test-line.flac` is an original synthetic reading of “Move the blue vase, please. A little farther. Perfect!” made with Kokoro 82M v1.0, voice `af_heart`, at 24 kHz mono. The timings in `sequences.ts` were authored from the sound durations and waveform. To author another line in this study, replace the FLAC and the `speech` and `script` timelines in seconds, then repack with `--viewer-only`. No speech model runs in Studio or in the exported game asset.
 
 ### Inspect socket and lid fit
 
@@ -40,13 +51,13 @@ Try **Deep set** and **Open**. Spacing and height move the orbital region. Socke
 
 ### Other control groups
 
-- **Nose** controls bridge depth, width, length, tip projection and angle. **Mouth** controls width, height, projection and upper and lower lip fullness. The dental arch follows mouth height and projection as one rigid unit.
+- **Nose** controls bridge depth, width, length, tip projection and angle. **Mouth** controls width, height, projection and upper and lower lip fullness. Both dental arches follow the height and projection edits before animation.
 - **Head & ears** controls cranial width, crown height, back of skull, forehead, ear height, size and flare. **Jaw & cheeks** keeps the original six landmark controls.
 - **Soft tissue** controls temple, under-eye, brow, upper cheek, lower cheek, jawline, masseter, under-chin and upper-neck volume. The target is the average change per side in millilitres on the fitted head in identity space. The final transform scales it with the frame. Negative amounts approximate thinning by reversing the pressure response. Gravity only affects added fat.
 
 The signed millimetre controls are authoring targets. Width and spacing are per side. Tilt and flare use degrees. Size and lip fullness use percent. Each group has a separate reset. Double-click a slider to reset just that setting.
 
-All exports use metres. The character keeps the body's 342 joints and four export influences per vertex. The teeth and eyes follow the head. The animated export additionally turns the eyes. No export includes the DNA evaluator, hair or clothing.
+All exports use metres. The character keeps the body's 342 joints and four export influences per vertex. The teeth and eyes follow the head. The animated export adds eye turns and relative position and normal targets on the skin and oral mesh. No export includes the DNA evaluator, hair or clothing.
 
 ## Prepare from the local engine installation
 
@@ -75,5 +86,6 @@ For an earlier face bake, use `node packages/parahuman/studies/metahuman-faces/b
 - The body fit aligns the reference head to each frame. Epic's blend mask transfers the selected physique along the neck before tissue edits. All 92 boundary vertices remain body-owned. Exports write one welded surface with UV splits and normals shared across those splits.
 - A two-tile atlas pairs the preset's 1K color and normal maps with shared body detail from the installed V1 base color and Chr0011 normal. Body color is matched to each neck, with a transition on both sides of the UV seam. This approximates the final skin material. The viewer shades the irises and uses the preset's cavity lighting.
 - The motion pack takes a subset of the installed `SKM_Face.dna` LOD 0 joint matrices, corrective control products, neutral rotations and skin weights. The evaluator rebuilds joint offsets from each edited rest shape. The bilateral control mix is authored here. It reuses the shared archetype rig across identities, without running the full Unreal animation graph or a custom rig build per person.
-- The eyelids follow the native gaze and cheek response. A blink also closes the remaining distance between paired margin vertices according to the aperture at the same gaze and expression. A surface falloff carries that correction through nearby folds. The turned globe supports the exterior lid and cheek, excluding the hidden cap. The closed-mouth expressions keep the teeth still. Wrinkle maps, jaw articulation and speech are outside this study.
-- The checker tests 107 shapes and seven motion cases per identity, all 522 original head/frame fits and six standard plus three animated textured character GLBs. It plays the exported clips, checks globe rigidity and lid coverage, and compares sampled keys to the live deformation. Between samples the exported targets interpolate. Source heads have existing self-contact at folds. Inspect novel extreme combinations before adopting them.
+- The eyelids follow the native gaze and cheek response. A blink also closes the remaining distance between paired margin vertices according to the aperture at the same gaze and expression. A surface falloff carries that correction through nearby folds. The turned globe supports the exterior lid and cheek, excluding the hidden cap.
+- The lower teeth and tongue use the original weights on the connected oral mesh. The shared `T_Teeth_BaseColor` texture supplies enamel, gums and tongue colour. Additional contact corrections meet the inner lip edges, roll the lower lip toward the upper incisors, round the mouth opening and keep the tongue tip under the cutting edge. These are fitted approximations. The study has no dynamic wrinkle maps or full collision simulation.
+- The checker tests 109 shapes, seven eye and expression cases and five speech cases per identity, all 522 original head/frame fits and six standard plus three animated textured character GLBs. It checks the embedded voice and plays the exported clips, comparing the authored jaw and speech keys and their midpoints with the live deformation. The export interpolates samples between keys. Source heads have existing self-contact at folds. Inspect novel extreme combinations before adopting them.

@@ -3,7 +3,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync, copyFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sources, maps, bodyMaps } from './sources.mjs';
+import { sources, maps, bodyMaps, dentalMap } from './sources.mjs';
 
 const here = import.meta.dirname;
 const root = resolve(here, '../../../..');
@@ -124,8 +124,10 @@ async function prepare() {
     format: 'esm',
     outfile: atlasFile,
   });
-  const { prepareAtlas } = await import(pathToFileURL(atlasFile));
+  const { prepareAtlas, dentalTexture } = await import(pathToFileURL(atlasFile));
   mkdirSync(skinDir, { recursive: true });
+  const dental = join(skinDir, 'dental.jpg');
+  if (!flag('reuse') || !existsSync(dental)) writeFileSync(dental, dentalTexture(dentalMap()));
   prepareAtlas(skinDir, bodies, frames, src.meshes[0], src.masks, src.names, maps, bodyMaps, flag('reuse'));
 }
 
@@ -136,6 +138,7 @@ async function page() {
   if (
     !data.fields.includes('neckPadFall') ||
     !existsSync(join(skinDir, 'attachments.json')) ||
+    !existsSync(join(skinDir, 'dental.jpg')) ||
     !existsSync(pack('motion'))
   )
     throw Error(
@@ -163,6 +166,14 @@ async function page() {
     }
   const html = text('viewer.html')
     .replace('/* style */', () => text('style.css'))
+    .replace(
+      '<!-- mouth -->',
+      () =>
+        '<script type="application/octet-stream" id="asset-dental.jpg">' +
+        readFileSync(join(skinDir, 'dental.jpg'), 'base64') +
+        '</script>',
+    )
+    .replace('/* line */', () => readFileSync(join(here, 'test-line.flac'), 'base64'))
     .replace('<!-- data -->', () => blocks)
     .replace('/* catalog */', () => JSON.stringify(data))
     .replace('/* script */', () => script.outputFiles[0].text);

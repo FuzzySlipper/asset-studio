@@ -1,17 +1,11 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { gunzipSync, strFromU8 } from 'fflate';
-import { vector } from '../gnm-anatomy/geometry';
+import { smooth, vector } from '../gnm-anatomy/geometry';
 import type { Mesh } from './model';
-import { lidContacts } from './lid-contact';
+import { contacts } from './contacts';
 
-export interface Pose {
-  blink: number;
-  x: number;
-  y: number;
-  smile: number;
-  scowl: number;
-}
-export const neutral: Pose = { blink: 0, x: 0, y: 0, smile: 0, scowl: 0 };
+import { poses, type Pose } from './sequences';
+export { neutral, type Pose } from './sequences';
 
 interface JointRig {
   joints: [number, number, number, number][];
@@ -22,11 +16,16 @@ interface JointRig {
 export function animation(meshes: Mesh[], bytes: Uint8Array) {
   const { joints, channels, weights }: JointRig = JSON.parse(strFromU8(gunzipSync(bytes)));
   const eyes = meshes[0].anatomy!.eyes;
-  const contact = lidContacts(meshes);
+  const { lids, lips } = contacts(meshes);
   const rim = new Set(eyes.flatMap((e) => [...e.upper, ...e.lower]));
   const edgeWeights: number[] = [];
-  for (let i = 0; i < weights.length; i += 3)
+  const lipIds = new Set(meshes[0].anatomy!.seal),
+    lipWeights: number[] = [];
+  for (let i = 0; i < weights.length; i += 3) {
     if (rim.has(weights[i])) edgeWeights.push(weights[i], weights[i + 1], weights[i + 2]);
+    if (lipIds.has(weights[i])) lipWeights.push(weights[i], weights[i + 1], weights[i + 2]);
+  }
+  const anchors = new WeakMap<Float32Array, Partial<Record<'FV' | 'MBP' | 'OO', Float32Array>>>();
   const euler = new Euler(0, 0, 0, 'ZYX');
   const bind: Quaternion[] = [];
   for (const [parent, x, y, z] of joints) {
@@ -85,6 +84,18 @@ export function animation(meshes: Mesh[], bytes: Uint8Array) {
     return points;
   }
   return function poseFace(rest: Float32Array, pose: Pose) {
+    // Sample the three contacts on this rest shape once. Solving for the
+    // final touch at an intermediate vowel would keep the lip stuck to
+    // the teeth during release. Only the inner lip vertices are needed.
+    let targets = anchors.get(rest);
+    if (!targets) anchors.set(rest, (targets = {}));
+    if (pose.bite) targets.FV ??= solve(rest, poses.FV, lipWeights);
+    if (pose.seal) targets.MBP ??= solve(rest, poses.MBP, lipWeights);
+    if (pose.round && pose.purse) targets.OO ??= solve(rest, poses.OO, lipWeights);
+    // At the wide end of the jaw study let the lips part enough to
+    // reveal the arches. Leave smaller speech openings independent.
+    const stretch = smooth(0.48, 1, pose.jaw);
+    if (stretch) pose = { ...pose, raise: pose.raise + 0.35 * stretch, drop: pose.drop + 0.16 * stretch };
     const open = pose.blink ? solve(rest, { ...pose, blink: 0 }, edgeWeights) : null;
     const points = solve(rest, pose, weights);
     const turns = eyes.map(({ joint, mesh }) => {
@@ -96,7 +107,8 @@ export function animation(meshes: Mesh[], bytes: Uint8Array) {
           .toArray(points, 3 * i);
       return { rotation: rot[joint].clone(), center: vector(points, joint) };
     });
-    for (const [i, fit] of contact.entries()) fit(rest, points, turns[i], open ?? points, pose.blink);
+    for (const [i, fit] of lids.entries()) fit(rest, points, turns[i], open ?? points, pose.blink);
+    lips(points, pose, targets);
     return { points, turns };
   };
 }

@@ -65,7 +65,10 @@ void main(){
   vec3 skin=vec3(.67,.482,.34);
   if(textured&&part==0)skin=texture2D(albedo,coords).rgb;
   float ao=info.x;
-  if(part==1){skin=vec3(.15,.106,.081);ao=.65;}
+  if(part==1){
+    skin=textured?texture2D(albedo,coords).rgb:vec3(.65,.49,.39);
+    shine*=.65;
+  }
   if(part>1){
     float r=info.z;
     vec3 iris=mix(vec3(.028,.038,.039),vec3(.119,.156,.15),smoothstep(2.,4.6,r));
@@ -87,7 +90,7 @@ void main(){
   vec3 light=vec3(.193,.22,.254)+key*vec3(.9,.847,.782)+bounce*vec3(.136,.169,.216);
   light*=.86+.14*N.y;
   if(textured&&part==0&&!showChange) light*=1.37;
-  vec3 color=(skin*light+.047*shine*(1.-.88*band))*ao+vec3(.09,.147,.213)*edge*(.55+.45*N.x)*(textured?.26:1.);
+  vec3 color=(skin*light+.047*shine*(1.-.88*band))*ao+vec3(.09,.147,.213)*edge*(.55+.45*N.x)*(part==1?0.:(textured?.26:1.));
   gl_FragColor=vec4(color,1.);
   #include <colorspace_fragment>
 }`;
@@ -107,9 +110,14 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
         1,
       ),
     );
-    geo.setAttribute('position', new BufferAttribute(new Float32Array(mesh.count * 3), 3));
-    geo.setAttribute('measurements', new BufferAttribute(new Float32Array(mesh.count * 3), 3));
-    geo.setAttribute('clothing', new BufferAttribute(new Float32Array(mesh.count).fill(-1), 1));
+    const size = part === 1 ? mesh.map.length : mesh.count;
+    if (part === 1) {
+      geo.setIndex(new BufferAttribute(mesh.triangles, 1));
+      geo.setAttribute('uv', new BufferAttribute(mesh.uv, 2));
+    }
+    geo.setAttribute('position', new BufferAttribute(new Float32Array(size * 3), 3));
+    geo.setAttribute('measurements', new BufferAttribute(new Float32Array(size * 3), 3));
+    geo.setAttribute('clothing', new BufferAttribute(new Float32Array(size).fill(-1), 1));
     const mat = new ShaderMaterial({
       vertexShader,
       fragmentShader,
@@ -131,6 +139,8 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
   const geometries = new WeakMap<object, BufferGeometry>();
   const head = meshes[0];
   const headTri = Uint32Array.from(head.triangles, (i) => head.map[i]);
+  const teeth = meshes[1],
+    dentalTri = Uint32Array.from(teeth.triangles, (i) => teeth.map[i]);
   const seam = new Set(head.anatomy!.seam);
   const torsos = new WeakMap<Body, Float32Array>();
   const occlusion = new WeakMap<Uint8Array, Float32Array>();
@@ -226,13 +236,47 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
       const start = 3 * mesh.offset;
       const pos = geo.getAttribute('position') as BufferAttribute;
       const info = geo.getAttribute('measurements') as BufferAttribute;
+      mat.uniforms.showChange.value = !!reference;
+      if (mesh === teeth) {
+        const normals = vertexNormals(points.subarray(start, start + 3 * mesh.count), dentalTri);
+        if (!geo.hasAttribute('normal'))
+          geo.setAttribute('normal', new BufferAttribute(new Float32Array(pos.array.length), 3));
+        const normal = geo.getAttribute('normal');
+        const a = head.anatomy!;
+        const front = 0.5 * (points[a.upperLip * 3 + 2] + points[a.lowerLip * 3 + 2]);
+        const width = points[3 * a.corners[0]] - points[3 * a.corners[1]];
+        const restWidth = frame.base[3 * a.corners[0]] - frame.base[3 * a.corners[1]];
+        const shade = Math.min(1, Math.max(0.26, 1 + 3 * (width / restWidth - 0.91)));
+        for (let i = 0; i < mesh.map.length; i++) {
+          const k = mesh.map[i] * 3,
+            j = k + start;
+          pos.setXYZ(i, points[j], points[j + 1], points[j + 2]);
+          normal.setXYZ(i, normals[k], normals[k + 1], normals[k + 2]);
+          // The lips shade the enamel. Fall off rapidly toward the back
+          // of the cavity so the throat never lights like the front teeth.
+          const ao = shade * Math.min(1.1, Math.max(0.055, 1.37 - (front - points[j + 2]) * 0.063));
+          info.setXY(
+            i,
+            ao,
+            reference
+              ? Math.hypot(
+                  points[j] - reference[j],
+                  points[j + 1] - reference[j + 1],
+                  points[j + 2] - reference[j + 2],
+                )
+              : 0,
+          );
+        }
+        pos.needsUpdate = normal.needsUpdate = info.needsUpdate = true;
+        mat.uniforms.textured.value = !!maps;
+        mat.uniforms.albedo.value = maps?.dental ?? null;
+        continue;
+      }
       pos.array.set(points.subarray(start, start + pos.array.length));
       pos.needsUpdate = true;
       geo.computeVertexNormals();
-      mat.uniforms.showChange.value = !!reference;
       const id = mat.uniforms.part.value;
       const radii = irisRadii(frame);
-      if (!reference && id === 1) continue;
       for (let i = 0; i < mesh.count; i++) {
         const j = start + 3 * i;
         let ao = 1;
@@ -286,6 +330,17 @@ export function studio(canvas: HTMLCanvasElement, meshes: Mesh[]) {
     const close = focus === 'eyes';
     let half = (close ? Math.max(38, (69 * h) / w) : Math.max(150, (118 * h) / w)) / zoom;
     const center = new Vector3(0, -6, 23);
+    if (focus === 'mouth') {
+      const { upperLip, lowerLip } = head.anatomy!;
+      center.lerpVectors(
+        new Vector3().fromArray(frame.base, upperLip * 3),
+        new Vector3().fromArray(frame.base, lowerLip * 3),
+        0.5,
+      );
+      center.y -= 8;
+      center.z -= 8;
+      half = Math.max(44, (58 * h) / w) / zoom;
+    }
     if (body && focus === 'portrait') {
       half = Math.max(188, (172 * h) / w) / zoom;
       center.set(0, -40, 12);

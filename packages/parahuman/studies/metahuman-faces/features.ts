@@ -10,6 +10,9 @@ export interface Anatomy {
   upperLip: number;
   lowerLip: number;
   seal: number[];
+  incisors: number[];
+  lowerTeeth: number[];
+  tongue: number[];
   corners: number[];
   earRoots: number[];
   earTips: number[];

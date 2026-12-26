@@ -54,10 +54,14 @@ async function start() {
   const reference = get('reference') as HTMLSelectElement;
   let animator: Animator | undefined;
   const rig = () => (animator ??= animation(meshes, data('motion')));
-  const motion = performancePanel(refresh, () => {
-    reference.value = reference.value === 'rest' ? 'base' : 'rest';
-    layout(mode);
-  });
+  const motion = performancePanel(
+    refresh,
+    () => {
+      reference.value = reference.value === 'rest' ? 'base' : 'rest';
+      layout(mode);
+    },
+    rig,
+  );
   const recipe = { ...blank };
   const auto = new Set<Pad>(keys(pads));
   const bodyPickers = ['bodyA', 'bodyB'].map((id) => get(id) as HTMLSelectElement);
@@ -219,6 +223,12 @@ async function start() {
       const values = ids.map(x);
       return (Math.max(...values) - Math.min(...values)).toFixed(1);
     };
+    if (focus === 'mouth' || (motion.track !== 'sequence' && focus !== 'eyes' && focus !== 'section')) {
+      const mid = a.seal.length / 2,
+        cx = (x(a.corners[0]) + x(a.corners[1])) / 2;
+      const gap = marginHeight(p, a.seal.slice(0, mid), cx) - marginHeight(p, a.seal.slice(mid), cx);
+      return 'Width ' + distance(a.corners) + ' · Lip gap ' + Math.max(0, gap).toFixed(1) + ' mm';
+    }
     if (focus === 'eyes' || focus === 'section' || group === 'orbit') {
       const [l, r] = a.eyes,
         cx = x(r.joint);
@@ -397,7 +407,7 @@ async function start() {
     b.onclick = () => {
       focus = b.value;
       zoom = 1;
-      if (focus === 'eyes') {
+      if (focus === 'eyes' || focus === 'mouth') {
         angle = 0;
         pitch = 0;
         pressed('angle', '0');
@@ -473,7 +483,7 @@ async function start() {
     refresh();
   };
   scroll.ondblclick = get('reset-view').onclick = () => {
-    angle = focus === 'eyes' ? 0 : 23;
+    angle = focus === 'eyes' || focus === 'mouth' ? 0 : 23;
     pitch = 0;
     zoom = 1;
     pressed('angle', String(angle));
@@ -557,7 +567,7 @@ async function start() {
     mouth: {
       title: 'Mouth & lips',
       items: ['mouthWidth', 'mouthHeight', 'muzzle', 'upperLip', 'lowerLip'],
-      hint: 'Height and projection carry the dental arch. Upper and lower fullness share the closed lip seam.',
+      hint: 'Height and projection carry the dental arches. Try Jaw or Speech in Facial motion to check the fit.',
     },
     bones: {
       title: 'Jaw & cheeks',
@@ -764,14 +774,18 @@ async function start() {
   pressed('angle', String(angle));
   await selectBodies();
   const demo = new URLSearchParams(location.search).get('motion');
-  if (demo && ['play', 'smile', 'blink', 'scowl', 'rest'].includes(demo)) {
+  if (demo && ['play', 'smile', 'blink', 'scowl', 'rest', 'speech', 'jaw'].includes(demo)) {
     get('motion').click();
     reference.value = 'rest';
     focus = 'face';
     angle = 0;
     pressed('angle', '0');
     layout(mode);
-    if (demo === 'play') get('play').click();
+    if (demo === 'speech' || demo === 'jaw')
+      get('tracks')
+        .querySelector<HTMLButtonElement>('[value=' + demo + ']')!
+        .click();
+    if (demo === 'play' || demo === 'jaw') get('play').click();
     else for (const b of get('poses').querySelectorAll('button')) if (b.value.toLowerCase() === demo) b.click();
   }
 }

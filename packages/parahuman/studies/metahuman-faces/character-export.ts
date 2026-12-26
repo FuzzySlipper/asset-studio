@@ -10,10 +10,11 @@ import { clips } from './motion-export';
 // Write the original atlas bytes through Three's binary writer. This works
 // in both Node and the browser and avoids re-encoding normal channels via
 // a colour-managed canvas. Preview kit and shading never enter the files.
-function embed(exporter: GLTFExporter, skin: MeshStandardMaterial, maps: Pick<Maps, 'colorBytes' | 'normalBytes'>) {
+type SkinMaps = Pick<Maps, 'colorBytes' | 'normalBytes' | 'dentalBytes'>;
+function embed(exporter: GLTFExporter, skin: MeshStandardMaterial, mouth: MeshStandardMaterial, maps: SkinMaps) {
   exporter.register((writer) => ({
     async writeMaterialAsync(material, definition) {
-      if (material !== skin) return;
+      if (material !== skin && material !== mouth) return;
       // The image writer and document are available to exporter plugins
       // in the pinned Three version but absent from its type declarations.
       const api = writer as unknown as {
@@ -30,15 +31,15 @@ function embed(exporter: GLTFExporter, skin: MeshStandardMaterial, maps: Pick<Ma
         return textures.push({ source }) - 1;
       }
       const pbr = definition.pbrMetallicRoughness as Record<string, unknown>;
-      pbr.baseColorTexture = { index: await add(maps.colorBytes) };
-      definition.normalTexture = { index: await add(maps.normalBytes), scale: 0.62 };
+      pbr.baseColorTexture = { index: await add(material === skin ? maps.colorBytes : maps.dentalBytes) };
+      if (material === skin) definition.normalTexture = { index: await add(maps.normalBytes), scale: 0.62 };
     },
   }));
 }
 
-// These parts are rigidly attached to the head, so a neck turn carries the
-// eye pivots and dental arch along even in a viewer with no DNA evaluator.
-function rigidPart(mesh: Mesh, p: Float32Array, world: Matrix4, eye: boolean) {
+// These parts inherit the head bone. The animation bake adds local eye
+// transforms and deforms the connected teeth, gums and tongue in place.
+function headPart(mesh: Mesh, p: Float32Array, world: Matrix4, eye: boolean) {
   const geo = new BufferGeometry();
   const pos = new Float32Array(mesh.map.length * 3),
     v = new Vector3();
@@ -73,7 +74,7 @@ export async function exportCharacter(
   name: string,
   recipe: Recipe,
   body: Body,
-  maps?: Pick<Maps, 'colorBytes' | 'normalBytes'>,
+  maps?: SkinMaps,
   animate?: Animator,
 ) {
   const model = figure(body.frame, joined(body, meshes[0], points), false);
@@ -90,10 +91,12 @@ export async function exportCharacter(
     muscles:
       'human-muscle-rig by Robin Neubauer, adapted from BodyParts3D © The Database Center for Life Science, CC BY 4.0. https://github.com/robin38n/human-muscle-rig',
   };
+  const parts = meshes.slice(1).map((m, i) => headPart(m, points, body.world, i > 0));
   if (maps) {
     skin.color.set(0xffffff);
     skin.roughness = 0.63;
-    embed(exporter, skin, maps);
+    parts[0].material.color.set(0xd8d8d8);
+    embed(exporter, skin, parts[0].material, maps);
   }
   mesh.geometry.setAttribute(
     'uv',
@@ -102,11 +105,10 @@ export async function exportCharacter(
       2,
     ),
   );
-  const parts = meshes.slice(1).map((m, i) => rigidPart(m, points, body.world, i > 0));
   try {
     mesh.updateMatrixWorld(true);
     for (const part of parts) head.attach(part);
-    const animations = animate ? clips(model, body, meshes[0], parts, points, animate) : [];
+    const animations = animate ? clips(model, body, meshes, parts, points, animate) : [];
     return (await exporter.parseAsync(mesh, { binary: true, animations })) as ArrayBuffer;
   } finally {
     for (const part of parts) {

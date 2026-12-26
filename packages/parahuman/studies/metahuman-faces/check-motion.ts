@@ -7,7 +7,7 @@ import { marginHeight } from './eyes';
 import { gaps } from './check-eyes';
 import type { Mesh as Shape } from './model';
 import type { Animator } from './motion';
-import { atTime, poses } from './performance';
+import { atTime, poses, jaw, speech } from './sequences';
 
 export const motionCases = new Set(['blank', 'Open', 'Deep set', 'Broad', 'Full', 'recessed', 'prominent']);
 
@@ -120,7 +120,7 @@ export function checkClips(gltf: GLTF, meshes: Shape[], rest: Float32Array, anim
   const { scene, animations } = gltf;
   assert.deepEqual(
     animations.map((a) => a.name),
-    ['Face study', 'Blink', 'Gaze', 'Smile', 'Scowl'],
+    ['Face study', 'Blink', 'Gaze', 'Smile', 'Scowl', 'Jaw', 'Speech'],
   );
   const skin = scene.getObjectByName('Character') as SkinnedMesh;
   const mixer = new AnimationMixer(scene);
@@ -128,30 +128,108 @@ export function checkClips(gltf: GLTF, meshes: Shape[], rest: Float32Array, anim
   const markers = [...a.eyes.flatMap((e) => [...e.upper, ...e.lower]), ...a.seal, ...a.corners, a.bridge];
   const ids = markers.map((i) => body.frame.pack.uvMap.indexOf(i - meshes[0].offset));
   const q = new Vector3();
-  for (const [index, t, pose] of [
+  const dental = meshes[1],
+    mouth = scene.getObjectByName(dental.name) as Mesh;
+  let peakKey = 0,
+    peakMid = 0;
+  const midpoints = [jaw, speech].flatMap((keys, i) =>
+    keys.slice(1).map(([t], k) => {
+      const mid = (keys[k][0] + t) / 2;
+      return [i + 5, mid, atTime(mid, keys), 0.001] as const;
+    }),
+  );
+  for (const [index, t, pose, tolerance = 1e-5] of [
     ...[0.465, 0.54, 1.5, 2.2, 3.1, 3.6, 5.2, 5.72, 8.5, 9.9].map((t) => [0, t, atTime(t)] as const),
     [1, 0.15, poses.Blink],
     [2, 0.5, poses.Left],
     [3, 1, poses.Smile],
     [4, 1, poses.Scowl],
+    ...jaw.map(([t, k]) => [5, t, poses[k]] as const),
+    ...speech.map(([t, k]) => [6, t, poses[k]] as const),
+    ...midpoints,
   ] as const) {
     const action = mixer.clipAction(animations[index]).play();
     mixer.setTime(t);
     scene.updateMatrixWorld(true);
     const { points } = animate(rest, pose);
+    const compare = (d: number, part: string, i: number) => {
+      if (tolerance === 1e-5) peakKey = Math.max(peakKey, d);
+      else peakMid = Math.max(peakMid, d);
+      if (d > tolerance) assert.fail(part + ' mismatch at ' + t + ' vertex ' + i + ' drift ' + d);
+    };
+    for (const [j, i] of dental.map.entries()) {
+      const expected = vector(points, dental.offset + i).applyMatrix4(body.world);
+      const drift = mouth.getVertexPosition(j, q).applyMatrix4(mouth.matrixWorld).distanceTo(expected);
+      compare(drift, 'oral surface', i);
+    }
     for (const [k, i] of markers.entries()) {
       const expected = vector(points, i).applyMatrix4(body.world);
-      assert.ok(skin.getVertexPosition(ids[k], q).distanceTo(expected) < 1e-5, 'facial morph ' + i + ' at ' + t);
+      const error = skin.getVertexPosition(ids[k], q).distanceTo(expected);
+      compare(error, 'facial morph', i);
     }
     for (const e of a.eyes) {
       const mesh = meshes[e.mesh],
         obj = scene.getObjectByName(mesh.name) as Mesh;
       for (const [j, v] of mesh.map.entries()) {
         q.fromBufferAttribute(obj.geometry.getAttribute('position'), j).applyMatrix4(obj.matrixWorld);
-        assert.ok(q.distanceTo(vector(points, mesh.offset + v).applyMatrix4(body.world)) < 1e-5, 'eye track ' + t);
+        compare(q.distanceTo(vector(points, mesh.offset + v).applyMatrix4(body.world)), 'eye track', v);
       }
     }
     action.stop();
   }
   mixer.uncacheRoot(scene);
+  console.log(
+    body.build.key,
+    'peak key / transition midpoint (mm)',
+    (peakKey * 1000).toFixed(4),
+    (peakMid * 1000).toFixed(4),
+  );
+}
+
+export const speechCases = new Set(['blank', 'Broad', 'coupled', 'fullMouth', 'thinMouth']);
+export function checkSpeech(id: string, meshes: Shape[], rest: Float32Array, animate: Animator) {
+  const head = meshes[0],
+    { incisors, lowerTeeth, tongue, corners, seal, seam } = head.anatomy!;
+  const hi = seal.slice(0, seal.length / 2),
+    lo = seal.slice(seal.length / 2);
+  const gap = (p: Float32Array) => marginHeight(p, hi, 0) - marginHeight(p, lo, 0);
+  const width = (p: Float32Array) => p[3 * corners[0]] - p[3 * corners[1]];
+  const run = (k: keyof typeof poses) => animate(rest, poses[k]).points;
+  const open = run('JawOpen'),
+    half = run('JawHalf'),
+    closed = run('MBP'),
+    bite = run('FV'),
+    reach = run('TH');
+  assert.ok(incisors.length && lowerTeeth.length && tongue.length);
+  const tooth = lowerTeeth[0] * 3;
+  assert.ok(gap(open) > gap(half) + 7 && gap(half) > gap(rest) + 7, id + ' jaw travel');
+  assert.ok(open[tooth + 1] < rest[tooth + 1] - 18 && open[tooth + 2] < rest[tooth + 2] - 3, id + ' lower arch');
+  assert.ok(run('JawLeft')[tooth] > run('JawRight')[tooth] + 6, id + ' lateral jaw');
+  assert.ok(run('JawForward')[tooth + 2] > run('JawBack')[tooth + 2] + 5, id + ' protrusion');
+  for (const p of [open, half, closed, bite, reach]) {
+    assert.ok(p.every(Number.isFinite), id + ' non-finite mouth');
+    for (const i of incisors)
+      assert.ok(vector(p, i).distanceTo(vector(rest, i)) < 0.0001, id + ' moving upper teeth');
+    const start = lowerTeeth[0],
+      pivot = vector(p, start),
+      base = vector(rest, start);
+    for (const i of lowerTeeth) {
+      const stretch = Math.abs(vector(p, i).distanceTo(pivot) - vector(rest, i).distanceTo(base));
+      if (stretch > 0.0001) assert.fail(id + ' stretched lower arch ' + stretch);
+    }
+    for (const i of seam) {
+      const j = head.offset + i;
+      assert.ok(vector(p, j).distanceTo(vector(rest, j)) < 0.0001, id + ' moving neck seam');
+    }
+  }
+  for (const i of hi)
+    assert.ok(
+      lo.some((j) => vector(closed, i).distanceToSquared(vector(closed, j)) < 1e-7),
+      id + ' M/B/P air gap',
+    );
+  const edge = incisors.reduce((n, i) => n + bite[3 * i + 1], 0) / incisors.length;
+  assert.ok(Math.abs(marginHeight(bite, lo, 0) - edge) < 0.4, id + ' lower lip missed F/V contact');
+  const tip = (p: Float32Array) => Math.max(...tongue.map((i) => p[i * 3 + 2]));
+  assert.ok(tip(reach) > tip(run('L')) + 2, id + ' tongue did not advance');
+  assert.ok(width(run('EE')) > width(run('OO')) + 8, id + ' speech contrast');
 }

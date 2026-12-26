@@ -1,4 +1,6 @@
 import { strict as assert } from 'node:assert';
+import { execFileSync } from 'node:child_process';
+import { duration, speech } from './sequences';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Mesh, Vector3 } from 'three';
@@ -23,10 +25,31 @@ import { decode, topology, type Catalog } from './pack';
 import { exportFace } from './render';
 import { checkCharacters } from './check-character';
 import { animation } from './motion';
-import { checkMotion, motionCases } from './check-motion';
+import { checkMotion, motionCases, checkSpeech, speechCases } from './check-motion';
 
 export async function check(out: string) {
   const html = readFileSync(join(out, 'index.html'), 'utf8');
+  // Decode the actual embedded companion. Catch a missing recording or
+  // a changed trim that would put the voice out of step with the clip.
+  const audio = Buffer.from(html.match(/data:audio\/flac;base64,([^"]+)/)![1], 'base64');
+  const pcm = execFileSync(
+    'ffmpeg',
+    ['-loglevel', 'error', '-i', 'pipe:0', '-f', 's16le', '-ar', '24000', '-ac', '1', 'pipe:1'],
+    { input: audio },
+  );
+  const sample = (seconds: number) => Math.round(seconds * 24000);
+  assert.equal(pcm.length, 2 * sample(duration(speech)));
+  for (const [start, end] of [
+    [0.3, 1.95],
+    [2.35, 3.4],
+    [4, 4.8],
+  ]) {
+    const segment = new Int16Array(pcm.buffer, pcm.byteOffset + 2 * sample(start), sample(end - start));
+    assert.ok(
+      segment.some((s) => Math.abs(s) > 1000),
+      'silent speech at ' + start,
+    );
+  }
   const catalog: Catalog = JSON.parse(html.match(/id="catalog">([^<]+)/)![1]);
   const assets = new Map(
     [...html.matchAll(/id="face-([^"]+)">([^<]+)/g)].map((m) => [m[1], Buffer.from(m[2], 'base64')]),
@@ -73,6 +96,26 @@ export async function check(out: string) {
     [24049, 4246, 770, 770],
   );
   const cases: Record<string, Recipe> = { blank, ...looks, ...eyeCases };
+  cases.fullMouth = {
+    ...blank,
+    mouthWidth: 5,
+    upperLip: 30,
+    lowerLip: 30,
+    mouthHeight: -3,
+    muzzle: -4,
+    jawWidth: 5,
+    chinDepth: -4,
+  };
+  cases.thinMouth = {
+    ...blank,
+    mouthWidth: -5,
+    upperLip: -30,
+    lowerLip: -30,
+    mouthHeight: 3,
+    muzzle: 4,
+    jawWidth: -5,
+    chinDepth: 4,
+  };
   for (const k of keys(controls))
     for (const sign of [1, -1]) cases[k + sign] = { ...blank, [k]: sign * controls[k][1] };
   for (const key of keys(bones)) for (const amount of [-6, 6]) cases[key + amount] = { ...blank, [key]: amount };
@@ -122,6 +165,7 @@ export async function check(out: string) {
       const { points, edited, structure } = evaluate(model, frame, r);
       const id = name + ' ' + label;
       if (motionCases.has(label)) checkMotion(id, meshes, points, animate);
+      if (speechCases.has(label)) checkSpeech(id, meshes, points, animate);
       if (label === 'blank') assert.deepEqual(points, frame.base);
       else
         assert.ok(
@@ -207,6 +251,8 @@ export async function check(out: string) {
     'shapes,',
     catalog.names.length * motionCases.size,
     'motion cases,',
+    catalog.names.length * speechCases.size,
+    'jaw and speech cases,',
     catalog.names.length,
     'GLBs, max drift',
     drift.toFixed(4),

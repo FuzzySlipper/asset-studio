@@ -31,17 +31,29 @@ async function roundTrip(
 ) {
   const colorBytes = asset(f.name + '.color.jpg'),
     normalBytes = asset(f.name + '.normal.jpg');
-  const glb = await exportCharacter(meshes, points, f.name, r, body, { colorBytes, normalBytes }, animate);
+  const dentalBytes = asset('dental.jpg');
+  const glb = await exportCharacter(
+    meshes,
+    points,
+    f.name,
+    r,
+    body,
+    { colorBytes, normalBytes, dentalBytes },
+    animate,
+  );
   const bytes = Buffer.from(glb),
     start = 20 + bytes.readUInt32LE(12);
   const doc = JSON.parse(bytes.toString('utf8', 20, start));
   assert.equal(doc.meshes.length, 4);
   assert.equal(doc.skins.length, 1);
-  assert.equal(doc.images.length, 2);
+  assert.equal(doc.images.length, 3);
   const mat = doc.materials[doc.meshes[0].primitives[0].material];
+  const dentalNode = doc.nodes.find((m: { name: string }) => m.name === meshes[1].name);
+  const mouth = doc.materials[doc.meshes[dentalNode.mesh].primitives[0].material];
   for (const [index, expected] of [
     [mat.pbrMetallicRoughness.baseColorTexture.index, colorBytes],
     [mat.normalTexture.index, normalBytes],
+    [mouth.pbrMetallicRoughness.baseColorTexture.index, dentalBytes],
   ] as const) {
     const im = doc.images[doc.textures[index].source];
     const view = doc.bufferViews[im.bufferView];

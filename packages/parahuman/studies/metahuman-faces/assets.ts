@@ -3,7 +3,14 @@ import { decode as bodyFrame } from '../gnm-anatomy/model';
 import { unpackSource } from '../gnm-anatomy/source';
 import { bodyFor, library, type Registration, type Build } from './character';
 
-export type Maps = { color: Texture; normal: Texture; colorBytes: Uint8Array; normalBytes: Uint8Array };
+export type Maps = {
+  color: Texture;
+  normal: Texture;
+  dental: Texture;
+  colorBytes: Uint8Array;
+  normalBytes: Uint8Array;
+  dentalBytes: Uint8Array;
+};
 export function unpack(raw: string) {
   const str = atob(raw);
   const bytes = new Uint8Array(str.length);
@@ -28,9 +35,21 @@ async function map(name: string, color: boolean) {
   return { texture, bytes };
 }
 
+let dental: ReturnType<typeof map> | undefined;
 export async function fetchMaps(name: string): Promise<Maps> {
-  const [c, n] = await Promise.all([map(name + '.color.jpg', true), map(name + '.normal.jpg', false)]);
-  return { color: c.texture, normal: n.texture, colorBytes: c.bytes, normalBytes: n.bytes };
+  const [c, n, d] = await Promise.all([
+    map(name + '.color.jpg', true),
+    map(name + '.normal.jpg', false),
+    (dental ??= map('dental.jpg', true)),
+  ]);
+  return {
+    color: c.texture,
+    normal: n.texture,
+    dental: d.texture,
+    colorBytes: c.bytes,
+    normalBytes: n.bytes,
+    dentalBytes: d.bytes,
+  };
 }
 
 export function loadBodies(registration: Registration) {

@@ -54,19 +54,25 @@ export function maps(name) {
   return { color: frames[0], normal: frames[1] };
 }
 
+function unpackTile(file) {
+  const bytes = readFileSync(join(content, file + '.uasset'));
+  const [data] = payloads(bytes);
+  // This layout is UE 5.8 BGRA8 with a reset every 32 rows. Applying it
+  // to a different source would put stripes across the skin.
+  if (data?.length !== 2048 * 2048 * 4 || !bytes.includes('TSCF_UEDELTA') || !bytes.includes('TSF_BGRA8'))
+    throw Error('Unsupported MetaHuman texture layout in ' + file);
+  for (let y = 1; y < 2048; y++)
+    if (y % 32) for (let j = y * 8192; j < (y + 1) * 8192; j++) data[j] += data[j - 8192];
+  return data;
+}
 export function bodyMaps() {
-  function unpack(file) {
-    const bytes = readFileSync(join(content, 'Optional/BodyTextures', file + '.uasset'));
-    const [data] = payloads(bytes);
-    // This layout is UE 5.8 BGRA8 with a reset every 32 rows. Applying it
-    // to a different source would put stripes across the skin.
-    if (data?.length !== 2048 * 2048 * 4 || !bytes.includes('TSCF_UEDELTA') || !bytes.includes('TSF_BGRA8'))
-      throw Error('Unsupported MetaHuman body texture layout in ' + file);
-    for (let y = 1; y < 2048; y++)
-      if (y % 32) for (let j = y * 8192; j < (y + 1) * 8192; j++) data[j] += data[j - 8192];
-    return data;
-  }
-  return { color: unpack('T_Skin_V1_Body_BC'), normal: unpack('SurfaceDetail/T_Chr0011_Body_N') };
+  return {
+    color: unpackTile('Optional/BodyTextures/T_Skin_V1_Body_BC'),
+    normal: unpackTile('Optional/BodyTextures/SurfaceDetail/T_Chr0011_Body_N'),
+  };
+}
+export function dentalMap() {
+  return unpackTile('Lookdev_UHM/Teeth/Textures/T_Teeth_BaseColor');
 }
 
 function state(name, identifier) {
@@ -141,6 +147,26 @@ function motion(dna) {
     mouthCornerDepress: ['scowl', 0.68],
     mouthPressU: ['scowl', 0.22],
     mouthPressD: ['scowl', 0.22],
+    jawOpen: ['jaw', 1],
+    jawLeft: ['slide', 0.6],
+    jawRight: ['slide', -0.6],
+    jawFwd: ['advance', 0.7],
+    jawBack: ['advance', -0.7],
+    mouthFunnelU: ['round', 1],
+    mouthFunnelD: ['round', 1],
+    mouthLipsPurseU: ['purse', 1],
+    mouthLipsPurseD: ['purse', 1],
+    mouthCornerNarrow: ['narrow', 1],
+    mouthLipsTowardsU: ['toward', 1],
+    mouthLipsTowardsD: ['toward', 1],
+    mouthStretch: ['wide', 1],
+    mouthUpperLipRaise: ['raise', 1],
+    mouthLowerLipDepress: ['drop', 1],
+    mouthLowerLipBite: ['bite', 1],
+    tongueTipUp: ['tip', 1],
+    tongueOut: ['tongue', 1],
+    mouthLipsTogetherU: ['seal', 1],
+    mouthLipsTogetherD: ['seal', 1],
   };
   const input = raw.map((s) => controls[s.split('.').pop().replace(/[LR]$/, '')]);
   const products = new Map(raw.map((_, i) => [i, [[i, 1]]]));
@@ -175,11 +201,16 @@ function motion(dna) {
   // Store all original influences of moving joints. The runtime adds
   // weighted displacements, so stationary influences contribute zero.
   const weights = [];
-  dna.meshes.get(0).skinWeights.forEach(({ weights: w, jointIndices }, v) => {
-    jointIndices.forEach((i, k) => {
-      if (active.has(i) && w[k]) weights.push(v + joints.length, i, w[k]);
+  let offset = joints.length;
+  for (const id of [0, 1]) {
+    const { skinWeights } = dna.meshes.get(id);
+    skinWeights.forEach(({ weights: w, jointIndices }, v) => {
+      jointIndices.forEach((i, k) => {
+        if (active.has(i) && w[k]) weights.push(v + offset, i, w[k]);
+      });
     });
-  });
+    offset += skinWeights.length;
+  }
   return { joints, channels: Array.from(channels.values()), weights };
 }
 
@@ -205,7 +236,32 @@ export function sources() {
   const gizmos = json('landmarks_config');
   const point = (name) => landmarks[name].vID + meshes[0].offset;
   const curve = (name) => landmarks[name].vIDs.map((id) => id + meshes[0].offset);
+  // Locate the cutting edge on the template. Each preset has its own
+  // tooth positions in the same topology, including mouth projection edits.
+  const arch = dna.meshes.get(1);
+  const upper = dna.jointNames.indexOf('FACIAL_C_TeethUpper');
+  const mandible = dna.jointNames.indexOf('FACIAL_C_TeethLower');
+  const dentalIds = arch.skinWeights.map((_, i) => i);
+  const incisors = dentalIds.filter(
+    (i) =>
+      arch.skinWeights[i].jointIndices[0] === upper &&
+      Math.abs(arch.px[i] * dna.unitScale) < 0.007 &&
+      arch.pz[i] * dna.unitScale > 0.09,
+  );
+  const edge = Math.min(...incisors.map((i) => arch.py[i]));
   meshes[0].anatomy = {
+    incisors: incisors.filter((i) => (arch.py[i] - edge) * dna.unitScale < 0.00025).map((i) => i + meshes[1].offset),
+    lowerTeeth: dentalIds
+      .filter(
+        (i) =>
+          arch.skinWeights[i].jointIndices[0] === mandible &&
+          arch.skinWeights[i].weights[0] > 0.99999 &&
+          arch.pz[i] * dna.unitScale > 0.09,
+      )
+      .map((i) => i + meshes[1].offset),
+    tongue: dentalIds
+      .filter((i) => arch.skinWeights[i].jointIndices.some((j) => dna.jointNames[j].includes('Tongue')))
+      .map((i) => i + meshes[1].offset),
     eyes: ['L', 'R'].map((side, i) => {
       const key = side.toLowerCase();
       return {

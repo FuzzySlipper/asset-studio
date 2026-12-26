@@ -332,10 +332,41 @@ select {
 #performance .slider span {
   width: 80px;
 }
+#tracks button,
+#sounds button,
 #poses button {
   flex: 1;
   font-size: 12px;
   padding-inline: 5px;
+}
+#sounds {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin-bottom: 6px;
+}
+#transcript {
+  font-size: 14px;
+  color: #d6dfe2;
+  line-height: 1.55;
+  padding: 7px 0;
+}
+#transcript button {
+  border: 0;
+  background: none;
+  padding: 2px 3px;
+  font: inherit;
+}
+#transcript button[aria-current='true'],
+#transcript button:hover {
+  color: var(--accent);
+  background: #413329;
+}
+#dialogue .row button[aria-pressed='true'] {
+  color: #b9eee4;
+  background: #324344;
+}
+#tracks {
+  margin-bottom: 6px;
 }
 #poses {
   margin-bottom: 6px;

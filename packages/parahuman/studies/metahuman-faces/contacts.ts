@@ -2,8 +2,9 @@ import { Quaternion, Vector3 } from 'three';
 import { smooth, vector } from '../gnm-anatomy/geometry';
 import { globe, type Eye } from './eyes';
 import type { Mesh } from './model';
+import { poses, type Pose } from './sequences';
 
-export function lidContacts(meshes: Mesh[]) {
+export function contacts(meshes: Mesh[]) {
   const head = meshes[0],
     anatomy = head.anatomy!;
   const next: Set<number>[] = Array.from({ length: head.offset + head.count }, () => new Set());
@@ -20,16 +21,21 @@ export function lidContacts(meshes: Mesh[]) {
   const edge = new Set(anatomy.eyes.flatMap((e) => [...e.upper, ...e.lower]));
   const exterior = new Set([anatomy.bridge]);
   for (const i of exterior) for (const j of next[i]) if (!edge.has(j)) exterior.add(j);
-  return anatomy.eyes.map((eye) => lidContact(meshes, eye, neighborhood(eye, next, exterior)));
+  const lids = anatomy.eyes.map((e) =>
+    lidContact(meshes, e, neighborhood(next, e.upper, e.lower, e.inner, exterior)),
+  );
+  const mid = anatomy.seal.length / 2;
+  const lips = lipContact(head, neighborhood(next, anatomy.seal.slice(0, mid), anatomy.seal.slice(mid)));
+  return { lids, lips };
 }
 
-// Named margins are unordered vertex sets. Walk the actual edge chains
-// from the tear duct to pair the lids even on tilted or very narrow eyes.
-function neighborhood(eye: Eye, next: Set<number>[], exterior: Set<number>) {
+// Named margins are unordered vertex sets. Follow each actual chain
+// from the tear duct or an endpoint of the inner lip zipper.
+function neighborhood(next: Set<number>[], top: number[], bottom: number[], start?: number, exterior?: Set<number>) {
   function chain(ids: number[]) {
-    const path = [eye.inner],
-      remaining = new Set(ids);
-    remaining.delete(eye.inner);
+    const remaining = new Set(ids);
+    const path = [start ?? ids.find((i) => [...next[i]].filter((j) => remaining.has(j)).length === 1)!];
+    remaining.delete(path[0]);
     while (remaining.size) {
       const id = [...next[path[path.length - 1]]].find((i) => remaining.has(i))!;
       path.push(id);
@@ -37,11 +43,11 @@ function neighborhood(eye: Eye, next: Set<number>[], exterior: Set<number>) {
     }
     return path;
   }
-  const upper = chain(eye.upper),
-    lower = chain(eye.lower);
+  const upper = chain(top),
+    lower = chain(bottom);
   const rim = [...new Set([...upper, ...lower])];
   // Diffuse pin displacements into the surrounding loops, including the
-  // thickness of the lids. A distance mask in space would cross the fold.
+  // thickness of the lips or lids. A spatial mask would cross the fold.
   const rings = new Map(rim.map((i) => [i, 0]));
   for (const [i, ring] of rings) {
     if (ring >= 24) continue;
@@ -71,11 +77,81 @@ function neighborhood(eye: Eye, next: Set<number>[], exterior: Set<number>) {
       if (w > 0.0001) weights.push(3 * ids[i], 3 * rim[k], w * fade);
     });
   }
-  return { upper, lower, rim, weights, skin: [...rings.keys()].filter((i) => exterior.has(i)) };
+  function spread(points: Float32Array, delta: Float32Array) {
+    for (let i = 0; i < weights.length; i += 3) {
+      const j = weights[i],
+        k = weights[i + 1],
+        w = weights[i + 2];
+      points[j] += w * delta[k];
+      points[j + 1] += w * delta[k + 1];
+      points[j + 2] += w * delta[k + 2];
+    }
+  }
+  return { upper, lower, rim, spread, skin: [...rings.keys()].filter((i) => exterior?.has(i)) };
+}
+
+function lipContact(head: Mesh, { upper, lower, spread }: ReturnType<typeof neighborhood>) {
+  const delta = new Float32Array(3 * (head.offset + head.count));
+  const { incisors, tongue } = head.anatomy!;
+  return function close(
+    points: Float32Array,
+    { seal, bite, round, purse, tongue: reach }: Pose,
+    targets: Partial<Record<'MBP' | 'OO' | 'FV', Float32Array>>,
+  ) {
+    if (!seal && !bite && !reach && !(round && purse)) return;
+    let toothY = 0,
+      toothZ = 0;
+    for (const i of incisors) {
+      toothY += points[i * 3 + 1] / incisors.length;
+      toothZ += points[i * 3 + 2] / incisors.length;
+    }
+    // Keep the raised tip beneath the cutting edge as it comes forward
+    // between the two rows. L stays inside the arch, TH reaches beyond it.
+    if (reach)
+      for (const i of tongue) {
+        const y = 3 * i + 1;
+        const weight = smooth(toothZ - 2, toothZ, points[y + 1]) * smooth(0, 0.12, reach);
+        points[y] -= weight * Math.max(0, points[y] - toothY + 0.25);
+      }
+    // The native lips-together correctives follow the mandible. Remove
+    // just the residual mismatch between these particular edited lips
+    // during bilabial contact. The incisors can still be apart.
+    const reverse = points[3 * upper[0]] * points[3 * lower[0]] < 0;
+    const closed = targets.MBP ?? points,
+      rounded = targets.OO ?? points,
+      lip = targets.FV ?? points;
+    const vowel = Math.min(1, purse / poses.OO.purse, round / poses.OO.round);
+    for (let k = 0; k < upper.length; k++) {
+      const u = 3 * upper[k],
+        l = 3 * lower[reverse ? lower.length - 1 - k : k];
+      const r = Math.abs((k * 2) / (upper.length - 1) - 1);
+      // Purse from both corners, leaving an opening at the centre.
+      const contact = vowel * smooth(0.12, 0.66, r);
+      for (let j = 0; j < 3; j++) {
+        const d = (closed[l + j] - closed[u + j]) * seal + (rounded[l + j] - rounded[u + j]) * contact;
+        delta[u + j] = 0.45 * d;
+        delta[l + j] = -0.55 * d;
+      }
+      const lift = 1.45 * vowel * smooth(0.95, 0.25, r);
+      delta[u + 1] += lift;
+      delta[l + 1] += lift;
+      // F/V: roll the centre of the lower lip up to the incisors.
+      // The bite control already supplies most of the fore/aft travel.
+      const biteWeight = (bite / poses.FV.bite) * smooth(0.74, 0.24, r);
+      delta[l + 1] += biteWeight * (toothY + 0.25 - lip[l + 1]);
+      delta[l + 2] += biteWeight * (toothZ + 1.15 - lip[l + 2]);
+      delta[u + 1] += biteWeight * Math.max(0, toothY + 2.6 - lip[u + 1]);
+      for (let j = 0; j < 3; j++) {
+        points[u + j] += delta[u + j];
+        points[l + j] += delta[l + j];
+      }
+    }
+    spread(points, delta);
+  };
 }
 
 function lidContact(meshes: Mesh[], eye: Eye, band: ReturnType<typeof neighborhood>) {
-  const { upper, lower, rim, weights, skin } = band;
+  const { upper, lower, rim, spread, skin } = band;
   const shells = new WeakMap<Float32Array, ReturnType<typeof globe>>();
   const delta = new Float32Array((meshes[0].offset + meshes[0].count) * 3);
   const adjust = new Vector3(),
@@ -123,14 +199,7 @@ function lidContact(meshes: Mesh[], eye: Eye, band: ReturnType<typeof neighborho
       adjust.addScaledVector(d, push / length).toArray(delta, j);
       for (let k = 0; k < 3; k++) points[j + k] += delta[j + k];
     }
-    for (let i = 0; i < weights.length; i += 3) {
-      const j = weights[i],
-        k = weights[i + 1],
-        w = weights[i + 2];
-      points[j] += w * delta[k];
-      points[j + 1] += w * delta[k + 1];
-      points[j + 2] += w * delta[k + 2];
-    }
+    spread(points, delta);
     // Even with a closed margin the bulge of a turned cornea can come
     // through the thin mid-lid or cheek. Support the exterior separately,
     // leaving enough space for the chord between adjacent skin vertices.

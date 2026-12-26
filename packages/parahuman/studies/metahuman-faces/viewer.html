@@ -31,6 +31,7 @@
             <button value="portrait">Portrait</button>
             <button value="face">Face</button>
             <button value="eyes">Eyes</button>
+            <button value="mouth">Mouth</button>
             <button value="section">Section</button>
           </nav>
           <nav id="angle" aria-label="View">
@@ -79,10 +80,22 @@
         <p id="note"></p>
         <div class="row group" id="motion-bar">
           <button id="motion" aria-expanded="false" aria-controls="performance">Facial motion</button>
-          <button id="play" title="Play the ten-second expression study">▶ Play</button>
+          <button id="play" title="Play or pause the selected study">▶ Play</button>
           <button id="rest">Reset</button>
         </div>
         <div id="performance" hidden>
+          <nav id="tracks" aria-label="Motion study">
+            <button value="sequence">Expressions</button><button value="jaw">Jaw</button
+            ><button value="speech">Speech</button>
+          </nav>
+          <div id="dialogue" hidden>
+            <audio id="line" preload="auto" loop src="data:audio/flac;base64,/* line */"></audio>
+            <div id="transcript"></div>
+            <div class="row">
+              <button id="sound">Mute</button><button id="slow" aria-pressed="false">½ speed</button>
+              <button id="audio-save" title="Download the audio companion to the Speech clip">Save audio</button>
+            </div>
+          </div>
           <label class="slider" id="timeline">
             <input id="time" type="range" min="0" max="10" step=".01" value="0" aria-label="Study time" />
             <output id="timecode">0.00 s</output>
@@ -91,13 +104,18 @@
             <button value="Rest">Neutral</button><button value="Blink">Blink</button>
             <button value="Smile">Smile</button><button value="Scowl">Scowl</button>
           </nav>
+          <nav id="sounds" aria-label="Mouth shapes" hidden>
+            <button value="MBP">M B P</button><button value="FV">F V</button><button value="L">L</button>
+            <button value="TH">TH</button><button value="S">S</button> <button value="AH">AH</button
+            ><button value="EE">EE</button><button value="OO">OO</button>
+          </nav>
           <div id="pose-sliders"></div>
           <div class="row">
             <button id="center">Center gaze</button>
             <button id="compare-rest">Hold left at rest</button>
           </div>
           <p id="motion-note"></p>
-          <button id="clips" title="Export A with the full loop and four separate clips">
+          <button id="clips" title="Export A with all seven clips. Save audio separately for the Speech clip.">
             Animated character GLB
           </button>
         </div>
@@ -156,13 +174,15 @@
           </p>
           <p>
             Character GLB saves A with the body skeleton, eyes and teeth. Skin embeds color and normals. Clay omits
-            maps. The training kit stays in the preview. Head GLB saves a plain static head. Use Animated character
-            GLB in Facial motion for the loop and individual Blink, Gaze, Smile and Scowl clips on A.
+            maps. The training kit stays in the preview. Head GLB saves a plain static head. Animated character GLB
+            includes the expression loop, Blink, Gaze, Smile, Scowl, Jaw and Speech on A. Use Save audio in Speech and
+            start the FLAC at the beginning of the Speech clip.
           </p>
         </details>
       </aside>
     </main>
     <!-- data -->
+    <!-- mouth -->
     <!-- character -->
     <script type="application/json" id="catalog">
       /* catalog */
