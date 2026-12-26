@@ -10,6 +10,7 @@ export * from './scenes.js';
 export * from './rooms.js';
 export * from './themes.js';
 export * from './props.js';
+export * from './prop-export.js';
 export { themeSource, tilesetSource } from './room-tab.js';
 export * from './theme-edits.js';
 export * from './mesher.js';

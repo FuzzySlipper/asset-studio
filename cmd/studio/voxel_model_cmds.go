@@ -7,20 +7,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"image"
-	"image/color"
-	_ "image/jpeg" // textures may be either
-	_ "image/png"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/FuzzySlipper/asset-studio/internal/voxelexport"
 	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
-	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
 
 // takesValues are flags that are followed by a value, for splitFlagsAndPositionals.
@@ -34,44 +29,12 @@ func takesValues(names ...string) map[string]bool {
 
 // voxelPictures are the pixels of a document's textures. One that can't be read is left out, with a word on stderr.
 func voxelPictures(doc *voxelkit.Document) map[string]any {
-	pictures := map[string]any{}
-	for _, id := range doc.TexturesInUse() {
-		texture := doc.Textures[id]
-		file, err := os.Open(texture.Path)
-		if err != nil {
-			continue // validate tells of it where a surface has it
-		}
-		img, _, err := image.Decode(file)
-		_ = file.Close()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: texture %s: %v\n", id, err)
-			continue
-		}
-		bounds := img.Bounds()
-		pixels := make([]byte, 0, 4*bounds.Dx()*bounds.Dy())
-		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
-				pixels = append(pixels, c.R, c.G, c.B, c.A)
-			}
-		}
-		pictures[id] = map[string]any{"width": bounds.Dx(), "height": bounds.Dy(), "rgba": base64.StdEncoding.EncodeToString(pixels)}
-	}
-	return pictures
+	return voxelexport.Pictures(doc, func(id string, err error) { fmt.Fprintf(os.Stderr, "warning: texture %s: %v\n", id, err) })
 }
 
 // callVoxelWorker runs one of the lab's exporters in Node.
 func callVoxelWorker(method string, doc *voxelkit.Document, params map[string]any, out any) error {
-	files := make([]voxelKitJobFile, len(doc.Files))
-	for i, file := range doc.Files {
-		files[i] = voxelKitJobFile{Path: file.Path, Text: string(file.Text)}
-	}
-	params["files"] = files
-	worker := nodeworker.New(findRepoRoot())
-	defer func() { _ = worker.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	return worker.Call(ctx, method, params, out)
+	return voxelexport.Call(context.Background(), findRepoRoot(), method, doc, params, out)
 }
 
 // loadVoxelSubject reads a file and refuses to go on where what is wanted of it has problems.
@@ -248,6 +211,58 @@ func runVoxelExportProps(args []string) error {
 		fmt.Fprintln(os.Stderr, "note:", note)
 	}
 	fmt.Printf("%s -> %s: %d cubes in %d boxes\n", result.Subject, outAbs, result.Cubes, len(result.Boxes))
+	return nil
+}
+
+func runVoxelExportPropSet(args []string) error {
+	flags, pos := splitFlagsAndPositionals(args, takesValues("output", "set", "surfaces", "rusty"))
+	set := flag.NewFlagSet("voxel export-prop-set", flag.ExitOnError)
+	output := set.String("output", "", "Folder of the module to write to (required)")
+	id := set.String("set", "", "prop_set to export (default: the only one of the file)")
+	surfaces := set.String("surfaces", "", "File with the surface set, where it is not found by itself")
+	rusty := set.String("rusty", "", "The Engine's command that packs cube objects (default: STUDIO_RUSTY, the one on PATH, or the newest installed)")
+	force := set.Bool("force", false, "Write over a file that holds other definitions")
+	asJSON := set.Bool("json", false, "Emit JSON output")
+	_ = set.Parse(flags)
+	if len(pos) != 1 {
+		return fmt.Errorf("export-prop-set: expected one file")
+	}
+	if *output == "" {
+		return fmt.Errorf("export-prop-set: --output FOLDER is required")
+	}
+	folder, err := filepath.Abs(*output)
+	if err != nil {
+		return err
+	}
+	doc, err := voxelkit.LoadWith(pos[0], voxelkit.Options{Surfaces: *surfaces})
+	if err != nil {
+		return err
+	}
+	made, err := voxelexport.MakePropSet(context.Background(), doc, voxelexport.Options{RepoRoot: findRepoRoot(), Set: *id, Folder: folder, Rusty: *rusty, Force: *force})
+	if err != nil {
+		return fmt.Errorf("export-prop-set: %w", err)
+	}
+	if err := made.Write(folder); err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(struct {
+			OK     bool     `json:"ok"`
+			Output string   `json:"output"`
+			Files  []string `json:"files"`
+			*voxelexport.PropSet
+		}{true, folder, made.Paths(), made})
+	}
+	for _, warning := range made.Warnings {
+		fmt.Fprintln(os.Stderr, "warning:", warning)
+	}
+	fmt.Printf("%s -> %s: %d breakable objects, %d meshes\n", made.ID, folder, len(made.Objects), len(made.Meshes))
+	for _, path := range made.Paths() {
+		fmt.Println("  " + path)
+	}
+	if len(made.Elsewhere) > 0 {
+		fmt.Println("made elsewhere: " + strings.Join(made.Elsewhere, ", "))
+	}
 	return nil
 }
 

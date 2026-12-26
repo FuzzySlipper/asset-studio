@@ -15,8 +15,8 @@ import (
 const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
 
   validate <file.json> [--surfaces FILE] [--json]
-      Check voxel_model, voxel_kit and surface_set definitions, and the prop_shapes of areas.
-      A surface set they name may be in another JSON file of the same folder or module, or in the module beside it that
+      Check voxel_model, voxel_kit, voxel_tileset, prop_set and surface_set definitions, and the prop_shapes of areas.
+      What they name or extend may be in another JSON file of the same folder or module, or in the module beside it that
       the reference names.
   render <file.json> --out sheet.png [--model ID | --relief ID | --piece ID | --style ID] [--json]
          [--surfaces FILE] [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--seed N]
@@ -30,6 +30,9 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
       --scale is metres across a cube in place of the model's own. Prints the asset entry for a Rusty Tales module.
   export-props <file.json> --out prop_shapes.json [--model ID] [--name ID] [--cell METRES] [--resolution N] [--json]
       Take a model apart into few boxes, as the prop_shapes of an area have them.
+  export-prop-set <file.json> --output FOLDER [--set ID] [--surfaces FILE] [--rusty FILE] [--force] [--json]
+      Write a prop_set into a folder of a Rusty Tales module: <set>.json with the entries of its assets, the models of
+      its breakable props as objects/*.cubeobject, packed by the Engine's rusty, and those of the others as GLB.
   import-props <file.json> --model NAME --out model.json [--id ID] [--resolution N] [--json]
       Make a voxel_model of a prop.
   import-vox <file.vox> --surfaces FILE --out model.json [--set ID] [--id ID] [--cube METRES] [--index N] [--json]
@@ -58,6 +61,8 @@ func runVoxelKit(args []string) error {
 		return runVoxelExportGlb(args[1:])
 	case "export-props":
 		return runVoxelExportProps(args[1:])
+	case "export-prop-set":
+		return runVoxelExportPropSet(args[1:])
 	case "import-props":
 		return runVoxelImportProps(args[1:])
 	case "import-vox":
@@ -115,8 +120,8 @@ func runVoxelKitValidate(args []string) error {
 	}
 	show("problem", report.Problems)
 	show("warning", report.Warnings)
-	fmt.Printf("%d models, %d props, %d kits (%d pieces, %d styles), %d surface sets (%d surfaces, %d reliefs): %d problems, %d warnings\n",
-		counts.Models, counts.Shapes, counts.Kits, counts.Pieces, counts.Styles, counts.Sets, counts.Surfaces, counts.Reliefs, len(report.Problems), len(report.Warnings))
+	fmt.Printf("%d models, %d props, %d kits (%d pieces, %d styles, %d themes), %d tilesets, %d prop sets (%d props), %d surface sets (%d surfaces, %d reliefs): %d problems, %d warnings\n",
+		counts.Models, counts.Shapes, counts.Kits, counts.Pieces, counts.Styles, counts.Themes, counts.Tilesets, counts.PropSets, counts.Props, counts.Sets, counts.Surfaces, counts.Reliefs, len(report.Problems), len(report.Warnings))
 	if len(report.Problems) > 0 {
 		os.Exit(1)
 	}

@@ -33,12 +33,16 @@ func (d *Document) Validate() Report {
 		if d.Files[set.File].Away {
 			continue // it is checked where it is worked on
 		}
-		c := d.checker(set, &report)
-		c.checkSet(d, set.JSON)
+		d.checkWhole(set, &report, func(c checker, whole map[string]any) { c.checkSet(d, whole) })
 	}
 	for _, kit := range d.Kits {
-		c := d.checker(kit, &report)
-		c.checkKit(d, kit)
+		d.checkWhole(kit, &report, func(c checker, whole map[string]any) { c.checkKit(d, whole) })
+	}
+	for _, tileset := range d.Tilesets {
+		d.checkWhole(tileset, &report, func(c checker, whole map[string]any) { c.checkTileset(d, whole) })
+	}
+	for _, set := range d.PropSets {
+		d.checkWhole(set, &report, func(c checker, whole map[string]any) { c.checkPropSet(d, whole) })
 	}
 	for _, model := range d.Models {
 		c := d.checker(model, &report)
@@ -330,8 +334,8 @@ type piece struct {
 	columns, up   *[2]int // the repeating columns, and rows from the top
 }
 
-func (c checker) checkKit(d *Document, kit Definition) {
-	resolution, given := c.integer(kit.JSON, "resolution", "", false)
+func (c checker) checkKit(d *Document, kit map[string]any) {
+	resolution, given := c.integer(kit, "resolution", "", false)
 	if !given {
 		resolution = DefaultResolution
 	}
@@ -340,7 +344,7 @@ func (c checker) checkKit(d *Document, kit Definition) {
 		return
 	}
 	pieces := map[string]*piece{} // nil for one that is not sound
-	specs, _ := c.object(kit.JSON, "pieces", "", true)
+	specs, _ := c.object(kit, "pieces", "", true)
 	for _, name := range names(specs) {
 		spec, ok := specs[name].(map[string]any)
 		if !ok {
@@ -349,7 +353,7 @@ func (c checker) checkKit(d *Document, kit Definition) {
 		}
 		pieces[name] = c.checkPiece(spec, ".pieces."+name)
 	}
-	styles, _ := c.object(kit.JSON, "styles", "", true)
+	styles, _ := c.object(kit, "styles", "", true)
 	for _, name := range names(styles) {
 		style, ok := styles[name].(map[string]any)
 		if !ok {
@@ -359,7 +363,8 @@ func (c checker) checkKit(d *Document, kit Definition) {
 		s := styleChecker{checker: c, resolution: resolution, pieces: pieces, names: names(specs), path: ".styles." + name}
 		s.check(style)
 	}
-	c.checkMaterials(d, kit, styles, specs)
+	set, surfaces := c.checkMaterials(d, kit, styles, specs)
+	c.checkThemes(kit, styles, set, surfaces)
 }
 
 func (c checker) checkPiece(spec map[string]any, path string) *piece {
@@ -449,12 +454,12 @@ func (c checker) checkRepeat(repeat map[string]any, side, path string, drawn int
 }
 
 // surfacesOf is the surface set a definition names with its surfaces, or nil after telling that it is not there.
-func (c checker) surfacesOf(d *Document, definition Definition) (*Definition, map[string]any) {
-	name, _ := c.text(definition.JSON, "surfaces", "", true)
+func (c checker) surfacesOf(d *Document, definition map[string]any) (*Definition, map[string]any) {
+	name, _ := c.text(definition, "surfaces", "", true)
 	if name == "" {
 		return nil, nil
 	}
-	set := d.SetOf(definition)
+	set := d.setNamed(name)
 	if set == nil {
 		if d.isLocal(name) {
 			c.problem(".surfaces", "There is no surface set '%s' in this file or in one beside it.", name)
@@ -463,15 +468,14 @@ func (c checker) surfacesOf(d *Document, definition Definition) (*Definition, ma
 		}
 		return nil, nil
 	}
-	surfaces, _ := set.JSON["surfaces"].(map[string]any)
-	return set, surfaces
+	return set, d.surfacesIn(set)
 }
 
 // checkMaterials checks that what the kit's pieces are made of is a surface of its set.
-func (c checker) checkMaterials(d *Document, kit Definition, styles, specs map[string]any) {
+func (c checker) checkMaterials(d *Document, kit, styles, specs map[string]any) (*Definition, map[string]any) {
 	set, surfaces := c.surfacesOf(d, kit)
 	if set == nil {
-		return
+		return nil, nil
 	}
 	roles := map[string]any{"main": true}
 	named := func(from map[string]any, path string) {
@@ -484,7 +488,7 @@ func (c checker) checkMaterials(d *Document, kit Definition, styles, specs map[s
 			}
 		}
 	}
-	named(kit.JSON, "")
+	named(kit, "")
 	for _, style := range names(styles) {
 		if from, ok := styles[style].(map[string]any); ok {
 			named(from, ".styles."+style)
@@ -507,6 +511,7 @@ func (c checker) checkMaterials(d *Document, kit Definition, styles, specs map[s
 			}
 		}
 	}
+	return set, surfaces
 }
 
 type styleChecker struct {

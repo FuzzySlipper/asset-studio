@@ -99,7 +99,7 @@ func (c checker) checkModel(d *Document, model Definition) {
 	}
 	stands := c.checkStands(spec, size, low, hasSize)
 
-	_, surfaces := c.surfacesOf(d, model)
+	_, surfaces := c.surfacesOf(d, model.JSON)
 	set := text(spec["surfaces"])
 	parts := map[string]bool{body: true}
 	drawn := map[string]bool{} // parts with cubes
@@ -571,9 +571,9 @@ func (c checker) checkClips(spec map[string]any, parts map[string]bool) {
 func (c checker) checkShapes(d *Document, shapes Shapes) {
 	var surfaces map[string]any
 	if set := d.setNamed(shapes.Surfaces); set != nil {
-		surfaces, _ = set.JSON["surfaces"].(map[string]any)
+		surfaces = d.surfacesIn(set)
 	} else if shapes.Surfaces == "" && len(d.Sets) > 0 {
-		surfaces, _ = d.Sets[0].JSON["surfaces"].(map[string]any) // boxes alone, checked against what was given with them
+		surfaces = d.surfacesIn(&d.Sets[0]) // boxes alone, checked against what was given with them
 	} else {
 		c.warn("", "The surface set '%s' is not found, so surfaces are not checked.", shapes.Surfaces)
 	}
@@ -585,7 +585,7 @@ func (c checker) checkShapes(d *Document, shapes Shapes) {
 		}
 		off := -1
 		for i, item := range boxes {
-			at := fmt.Sprintf(".%s[%d]", name, i)
+			at := fmt.Sprintf(".%s%s[%d]", name, shapes.Under, i)
 			box, isBox := item.(map[string]any)
 			if !isBox {
 				c.problem(at, "A box is an object with \"min\" and \"max\".")
@@ -615,7 +615,7 @@ func (c checker) checkShapes(d *Document, shapes Shapes) {
 			}
 		}
 		if off >= 0 {
-			c.warn(fmt.Sprintf(".%s[%d]", name, off), "It ends inside a cube of the area, which has %g to a cell, so the game moves its edge.", shapes.Resolution)
+			c.warn(fmt.Sprintf(".%s%s[%d]", name, shapes.Under, off), "It ends inside a cube of the area, which has %g to a cell, so the game moves its edge.", shapes.Resolution)
 		}
 	}
 }

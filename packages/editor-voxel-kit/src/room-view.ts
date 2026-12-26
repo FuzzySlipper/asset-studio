@@ -2,7 +2,7 @@
 import { button, check, coalesced, h, options, segmented } from './dom.js';
 import type { LabContext } from './lab.js';
 import type { SurfaceSetSpec, VoxelKitSpec } from './model.js';
-import { FACINGS, ROOM_PLANS, canStep, cellMiddle, roomScene, stepFrom, turned, type Facing, type PlanEdge, type RoomPlan, type RoomScene, type ZoneLook } from './rooms.js';
+import { FACINGS, ROOM_PLANS, canStep, cellMiddle, roomScene, stepFrom, turned, viewOfCell, type Facing, type PlanEdge, type RoomPlan, type RoomScene, type ZoneLook } from './rooms.js';
 import type { SceneThing } from './scenes.js';
 import { StageRow, type ViewState } from './view.js';
 
@@ -39,6 +39,9 @@ export class RoomView {
   private open = false;
   private seed = 0;
   private fitted = '';
+  /** Counts what the view was sent to, and the drawings, of which a later one may overtake one before it. */
+  private aims = 0;
+  private drawings = 0;
   private at: readonly [number, number] = [0, 0];
   private facing: Facing = 'north';
 
@@ -145,7 +148,7 @@ export class RoomView {
   private goBefore(): void {
     const about = this.source?.about?.(this.plan);
     if (!about) return;
-    this.fitted = '';
+    this.aims += 1;
     let best = 0;
     for (const side of [0, 1, 3, 2].map((quarters) => turned(about.side, quarters))) {
       let [at, steps] = [about.at, 0];
@@ -212,16 +215,18 @@ export class RoomView {
       cellMetres: source.cellMetres,
     });
     scene.things = source.things?.(scene, plan);
-    const fit = `${plan.id}/${source.cellMetres}`;
+    const fit = `${plan.id}/${source.cellMetres}/${this.aims}`;
+    const mine = (this.drawings += 1);
     await this.row.show(0, scene, source.set, !this.inside && fit !== this.fitted);
+    if (mine !== this.drawings) return;
     this.scene = scene;
     if (!this.inside && fit !== this.fitted) {
       const about = source.about?.(plan);
       const stage = this.row.stage(0);
       if (about && stage) {
         const target = cellMiddle(scene, about.at[0], about.at[1]).map((edge, axis) => (edge - scene.focus[axis]) * scene.cubeMetres) as [number, number, number];
-        // From over the shoulder of who stands before it.
-        stage.setCamera({ azimuthDeg: -FACINGS.indexOf(this.facing) * 90 + 24, pitchDeg: 48, distance: Math.max(6, 4 * source.cellMetres), target });
+const { away, ...view } = viewOfCell(scene, about.at[0], about.at[1], this.facing);
+        stage.setCamera({ ...view, distance: Math.max(5, away * scene.cubeMetres), target });
       }
       this.fitted = fit;
     }

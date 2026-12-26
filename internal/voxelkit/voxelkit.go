@@ -1,6 +1,6 @@
 // Package voxelkit reads, checks and imports for Rusty Tales `voxel_kit` and `surface_set` definitions: pieces of
 // small cubes, and the relief of half cubes the Engine cuts into their surfaces. It does the same for `voxel_model`
-// definitions, which only the lab knows, and for the `prop_shapes` of areas.
+// definitions, which only the lab knows, for the `prop_shapes` of areas, and for `voxel_tileset` and `prop_set`.
 package voxelkit
 
 import (
@@ -46,8 +46,14 @@ type Document struct {
 	Sets     []Definition
 	Models   []Definition
 	Shapes   []Shapes
+	Tilesets []Definition
+	PropSets []Definition
 	Textures map[string]Texture
 	Module   string // the id in the module.json beside the file, if there is one
+
+	all    []Definition    // those of every file, which others may name
+	named  map[int]bool    // the files that were named for this one, all of which is of use
+	assets map[string]bool // the ids of the assets in the files that were read
 }
 
 // Definition is one definition of a file.
@@ -63,6 +69,7 @@ type Shapes struct {
 	Owner      string // the id of the definition about them, if it has one
 	File       int
 	Where      string         // the path to the prop_shapes
+	Under      string         // what follows the name of a prop in the path to its boxes
 	Surfaces   string         // the surface set the area names, if it does
 	Resolution float64        // cubes across a cell
 	JSON       map[string]any // name to boxes
@@ -111,14 +118,14 @@ func Read(main File, others ...File) (*Document, error) {
 
 // ReadWith is Read with options.
 func ReadWith(main File, options Options) (*Document, error) {
-	doc := &Document{Textures: map[string]Texture{}}
+	doc := &Document{Textures: map[string]Texture{}, named: map[int]bool{}, assets: map[string]bool{}}
 	definitions, err := parse(main)
 	if err != nil {
 		return nil, err
 	}
 	doc.add(main, definitions)
 	if doc.empty() && !(len(definitions) == 0 && options.Surfaces != "") {
-		return nil, fmt.Errorf("%s has no voxel_kit, surface_set, voxel_model or prop_shapes", main.Path)
+		return nil, fmt.Errorf("%s has no voxel_kit, surface_set, voxel_model, voxel_tileset, prop_set or prop_shapes", main.Path)
 	}
 	l := lookup{doc: doc, options: options, given: map[string]File{}, seen: map[string]bool{main.Path: true}}
 	for _, file := range options.Others {
@@ -150,7 +157,7 @@ func ReadWith(main File, options Options) (*Document, error) {
 }
 
 func (d *Document) empty() bool {
-	return len(d.Kits) == 0 && len(d.Sets) == 0 && len(d.Models) == 0 && len(d.Shapes) == 0
+	return len(d.Kits)+len(d.Sets)+len(d.Models)+len(d.Shapes)+len(d.Tilesets)+len(d.PropSets) == 0
 }
 
 // lookup finds the files that hold what a document uses.
@@ -181,12 +188,17 @@ func (l lookup) read(path string) (File, error) {
 	return File{Path: path, Text: text}, err
 }
 
-// folder adds the files of a folder with a set the document lacks, and knows the textures of the rest.
+// folder adds the files of a folder with a definition the document lacks, and knows the textures of the rest.
 func (l lookup) folder(dir string, away bool) error {
 	beside, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil {
 		return err
 	}
+	type held struct {
+		file        File
+		definitions []map[string]any
+	}
+	var rest []held
 	for _, path := range beside {
 		if l.seen[path] {
 			continue
@@ -210,11 +222,20 @@ func (l lookup) folder(dir string, away bool) error {
 			}
 			continue
 		}
-		if l.doc.lacksSetIn(definitions) {
-			l.doc.addUsed(file, definitions)
-			continue
+		rest = append(rest, held{file, definitions})
+	}
+	// One that is added may lack something that is in a file before it.
+	for added := true; added; {
+		added = false
+		for i, one := range rest {
+			if one.definitions != nil && l.doc.lacksOneOf(one.definitions) {
+				l.doc.addUsed(one.file, one.definitions)
+				rest[i].definitions, added = nil, true
+			}
 		}
-		l.doc.addTextures(path, definitions)
+	}
+	for _, one := range rest {
+		l.doc.addTextures(one.file.Path, one.definitions)
 	}
 	return nil
 }
@@ -234,16 +255,13 @@ func (l lookup) named(path string) error {
 		return err
 	}
 	l.seen[path] = true
-	l.doc.addUsed(file, definitions)
+	l.doc.named[l.doc.addUsed(file, definitions)] = true
 	return l.folder(filepath.Dir(path), file.Away)
 }
 
-// modules looks where the game would for sets that are still not found: at the root of the module the file is in, which
+// modules looks where the game would for definitions that are still not found: at the root of the module the file is in, which
 // may be some folders up, and in the module beside that one which a reference names.
 func (l lookup) modules(dir string) {
-	if len(l.doc.lacking()) == 0 {
-		return
-	}
 	root := ""
 	for at := dir; l.inside(at); at = filepath.Dir(at) {
 		if id := moduleID(at); id != "" {
@@ -254,13 +272,14 @@ func (l lookup) modules(dir string) {
 			break
 		}
 	}
-	if root == "" {
+	if root == "" || len(l.doc.lacking()) == 0 {
 		return
 	}
 	if root != dir {
 		_ = l.folder(root, true)
 	}
-	for _, reference := range l.doc.lacking() {
+	for _, wanted := range l.doc.lacking() {
+		reference := wanted.name
 		at := strings.LastIndexAny(reference, ":/")
 		if at < 0 || reference[:at] == l.doc.Module {
 			continue
@@ -270,6 +289,15 @@ func (l lookup) modules(dir string) {
 			if folder := filepath.Dir(manifest); l.inside(folder) && moduleID(folder) == reference[:at] {
 				_ = l.folder(folder, true)
 			}
+		}
+	}
+}
+
+// ModuleOf is the id of the module that a folder is in, or blank.
+func ModuleOf(folder string) string {
+	for at := folder; ; at = filepath.Dir(at) {
+		if id := moduleID(at); id != "" || at == filepath.Dir(at) {
+			return id
 		}
 	}
 }
@@ -324,6 +352,11 @@ func (d *Document) add(file File, definitions []map[string]any) {
 			d.Kits = append(d.Kits, Definition{ID: id, File: at, Where: where, JSON: definition})
 		case "voxel_model":
 			d.Models = append(d.Models, Definition{ID: id, File: at, Where: where, JSON: definition})
+		case kindTileset:
+			d.Tilesets = append(d.Tilesets, Definition{ID: id, File: at, Where: where, JSON: definition})
+		case kindProps:
+			d.PropSets = append(d.PropSets, Definition{ID: id, File: at, Where: where, JSON: definition})
+			d.addPropShapes(definition, id, at, where)
 		}
 		d.addShapes(definition, id, at, where)
 		delete(definition, whereKey)
@@ -337,17 +370,41 @@ func (d *Document) whereOf(index int, definition map[string]any) string {
 	return fmt.Sprintf("$[%d]", index)
 }
 
-// addUsed adds a file for its surface sets and textures alone, and gives its place among the files.
+// addUsed adds a file for what others may name in it, and gives its place among the files.
 func (d *Document) addUsed(file File, definitions []map[string]any) int {
 	at := len(d.Files)
 	d.Files = append(d.Files, file)
 	for i, definition := range definitions {
-		if definition["type"] == "surface_set" {
-			d.Sets = append(d.Sets, Definition{ID: text(definition["id"]), File: at, Where: d.whereOf(i, definition), JSON: definition})
+		one := Definition{ID: text(definition["id"]), File: at, Where: d.whereOf(i, definition), JSON: definition}
+		switch definition["type"] {
+		case kindSet:
+			d.Sets = append(d.Sets, one)
+			d.all = append(d.all, one)
+		case kindKit, kindModel, kindTileset, kindProps:
+			d.all = append(d.all, one)
 		}
 	}
 	d.addTextures(file.Path, definitions)
 	return at
+}
+
+// addPropShapes adds the props of a set that are made of boxes.
+func (d *Document) addPropShapes(set map[string]any, owner string, file int, where string) {
+	props, _ := set["props"].(map[string]any)
+	boxes := map[string]any{}
+	for name, item := range props {
+		if prop, ok := item.(map[string]any); ok {
+			if shapes, ok := prop["shapes"].([]any); ok {
+				boxes[name] = shapes
+			}
+		}
+	}
+	if len(boxes) > 0 {
+		d.Shapes = append(d.Shapes, Shapes{
+			Owner: owner, File: file, Where: where + ".props", Under: ".shapes", Surfaces: text(set["surfaces"]),
+			Resolution: DefaultResolution, JSON: boxes,
+		})
+	}
 }
 
 // addShapes adds every prop_shapes in a value, with what the area about it says.
@@ -388,6 +445,9 @@ func (d *Document) addTextures(path string, definitions []map[string]any) {
 	for _, definition := range definitions {
 		id, _ := definition["id"].(string)
 		picture, _ := definition["file"].(string)
+		if definition["type"] == "asset" {
+			d.assets[id] = true
+		}
 		if definition["type"] != "asset" || id == "" || picture == "" {
 			continue
 		}
@@ -400,45 +460,16 @@ func (d *Document) addTextures(path string, definitions []map[string]any) {
 	}
 }
 
-// lacking are the references to surface sets that the document has not.
-func (d *Document) lacking() []string {
-	var references []string
-	want := func(reference string) {
-		if reference != "" && d.setNamed(reference) == nil {
-			references = append(references, reference)
-		}
-	}
-	for _, definition := range append(append([]Definition{}, d.Kits...), d.Models...) {
-		want(text(definition.JSON["surfaces"]))
-	}
-	for _, shapes := range d.Shapes {
-		want(shapes.Surfaces)
-	}
-	return references
-}
-
-// lacksSetIn is whether definitions have a surface set that the document uses and has not.
-func (d *Document) lacksSetIn(definitions []map[string]any) bool {
-	for _, reference := range d.lacking() {
-		for _, definition := range definitions {
-			if definition["type"] == "surface_set" && definition["id"] == localID(reference) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // SetOf is the surface set a kit or a model chooses its materials from, or nil where the document has none by that name.
 func (d *Document) SetOf(definition Definition) *Definition {
-	return d.setNamed(text(definition.JSON["surfaces"]))
+	return d.setNamed(text(d.Whole(definition)["surfaces"]))
 }
 
 // TexturesInUse are the ids of the textures that a surface of a set has and the document knows.
 func (d *Document) TexturesInUse() []string {
 	used := map[string]any{}
 	for _, set := range d.Sets {
-		surfaces, _ := set.JSON["surfaces"].(map[string]any)
+		surfaces := d.surfacesIn(&set)
 		for _, surface := range surfaces {
 			spec, _ := surface.(map[string]any)
 			id := text(spec["texture"])
@@ -502,17 +533,25 @@ type Counts struct {
 	Reliefs  int `json:"reliefs"`
 	Models   int `json:"models"`
 	Shapes   int `json:"propShapes"`
+	Themes   int `json:"themes"`
+	Tilesets int `json:"tilesets"`
+	PropSets int `json:"propSets"`
+	Props    int `json:"props"`
 }
 
 // Count counts what a document has.
 func (d *Document) Count() Counts {
-	counts := Counts{Kits: len(d.Kits), Sets: len(d.Sets), Models: len(d.Models)}
+	counts := Counts{Kits: len(d.Kits), Sets: len(d.Sets), Models: len(d.Models), Tilesets: len(d.Tilesets), PropSets: len(d.PropSets)}
 	for _, shapes := range d.Shapes {
 		counts.Shapes += len(shapes.JSON)
 	}
 	for _, kit := range d.Kits {
 		counts.Pieces += len(kit.Names("pieces"))
 		counts.Styles += len(kit.Names("styles"))
+		counts.Themes += len(kit.Names("themes"))
+	}
+	for _, set := range d.PropSets {
+		counts.Props += len(set.Names("props"))
 	}
 	for _, set := range d.Sets {
 		counts.Surfaces += len(set.Names("surfaces"))

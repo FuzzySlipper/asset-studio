@@ -8,5 +8,6 @@ export * from './vox.js';
 export * from './tones.js';
 export * from './png.js';
 export * from './subject.js';
+export * from './prop-export.js';
 export { readKitDocument } from './model.js';
 export type { KitDocument, KitFile, SurfaceSetSpec } from './model.js';

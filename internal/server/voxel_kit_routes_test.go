@@ -50,11 +50,16 @@ func (c voxelKitClient) call(method, path string, body any, header ...string) (i
 
 func serveVoxelKit(t *testing.T, mount, extra string) (string, voxelKitClient) {
 	t.Helper()
+	return serveVoxelKitWith(t, mount, extra, `"art/kit.json"`)
+}
+
+func serveVoxelKitWith(t *testing.T, mount, extra, file string) (string, voxelKitClient) {
+	t.Helper()
 	dir := t.TempDir()
 	for name, text := range map[string]string{
 		"asset-studio.json": `{"schema": "asset-studio/1", "project": "game", "mounts": {"art": {"path": "art"` + mount + `}}` + extra + `,
 			"plugins": [
-				{"id": "lab", "label": "Lab", "preset": "voxel-kit", "config": {"files": ["art/kit.json", {"id": "out", "path": "../secret.json"}]}},
+				{"id": "lab", "label": "Lab", "preset": "voxel-kit", "config": {"files": [` + file + `, {"id": "out", "path": "../secret.json"}]}},
 				{"id": "other", "label": "Other", "uiModule": "x.mjs", "config": {"files": ["art/kit.json"]}}
 			]}`,
 		"art/kit.json":      voxelKitTestKit,
@@ -267,6 +272,30 @@ func TestVoxelModelFilesStayInTheProject(t *testing.T) {
 	for _, id := range []string{"gone", "away"} {
 		if status, out := client.call("GET", "lab/"+id, nil); status == http.StatusOK {
 			t.Errorf("%s opened: %v", id, out)
+		}
+	}
+}
+
+func TestVoxelPropSetsAreExportedOnlyWhereThePluginSays(t *testing.T) {
+	dir, client := serveVoxelKit(t, "", "")
+	if status, said := client.call(http.MethodPost, "lab/kit/export", map[string]any{"set": "things"}); status != http.StatusForbidden || !strings.Contains(said["error"].(string), `"export"`) {
+		t.Errorf("without a folder: %d %v", status, said)
+	}
+	for _, test := range []struct {
+		folder, mount, says string
+		status              int
+	}{
+		{"../elsewhere", "", "outside the project", http.StatusForbidden},
+		{"art", `, "readonly": true`, "read-only", http.StatusForbidden},
+		{"art", "", "no prop_set", http.StatusUnprocessableEntity},
+	} {
+		dir, client = serveVoxelKitWith(t, test.mount, "", `{"id": "kit", "path": "art/kit.json", "export": "`+test.folder+`"}`)
+		status, said := client.call(http.MethodPost, "lab/kit/export", map[string]any{"set": "things"})
+		if message, _ := said["error"].(string); status != test.status || !strings.Contains(message, test.says) {
+			t.Errorf("%s: %d %v", test.folder, status, said)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "art", "things.json")); !os.IsNotExist(err) {
+			t.Error("it wrote something")
 		}
 	}
 }

@@ -8,8 +8,10 @@ import {
   modelGlb,
   modelOfBody,
   onCubes,
+  propSetFiles,
   readBoxes,
   readKitDocument,
+  readModel,
   resolutionFor,
   trimmed,
   writeBoxes,
@@ -65,6 +67,20 @@ function exportProps(job: Job & { cellMetres?: number; resolution?: number; name
   return { subject: key, ...told(body), name: job.name ?? body.id, resolution: resolutionFor(boxes, cell / body.cube, job.resolution), boxes, notes };
 }
 
+/** A prop set for a module: its text, and the assets it names. Meshes are baked here; the Engine packs the cubes. */
+async function exportPropSet(job: Job & { set?: string; module?: string }) {
+  const document = documentOf(job);
+  const { objects, meshes, ...rest } = propSetFiles(document, job.set, job.module);
+  const pictures = picturesOf(job);
+  const baked = [];
+  for (const { asset, file, model } of meshes) {
+    const { set } = findSubject(document, model.id);
+    const { bytes } = await modelGlb(readModel(model), set, pictures, {});
+    baked.push({ asset, file, model: model.id, base64: Buffer.from(bytes).toString('base64') });
+  }
+  return { ...rest, objects: objects.map(({ asset, file, model }) => ({ asset, file, model: model.id })), source: JSON.stringify(objects.map(({ model }) => model)), meshes: baked };
+}
+
 function importProps(job: Job & { resolution?: number; id?: string; surfaces: string }) {
   const { shape } = findSubject(documentOf(job), job.subject);
   if (!shape) throw new Error('that is a model already');
@@ -80,7 +96,7 @@ function importVoxFile(job: Job & { vox: string; id: string; index?: number; sur
   return { ...told(body), colors, model: modelOfBody(body, job.surfaces) };
 }
 
-export const VOXEL_METHODS = new Set(['voxel.exportGlb', 'voxel.exportProps', 'voxel.importProps', 'voxel.importVox']);
+export const VOXEL_METHODS = new Set(['voxel.exportGlb', 'voxel.exportProps', 'voxel.exportPropSet', 'voxel.importProps', 'voxel.importVox']);
 
 export async function handleVoxel(method: string, params: Record<string, unknown>): Promise<unknown> {
   const job = params as unknown as Job;
@@ -89,6 +105,8 @@ export async function handleVoxel(method: string, params: Record<string, unknown
       return exportGlb(job);
     case 'voxel.exportProps':
       return exportProps(job);
+    case 'voxel.exportPropSet':
+      return exportPropSet(job);
     case 'voxel.importProps':
       return importProps(job as Parameters<typeof importProps>[0]);
     case 'voxel.importVox':

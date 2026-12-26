@@ -12,6 +12,7 @@ import (
 
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 	"github.com/FuzzySlipper/asset-studio/internal/packstore"
+	"github.com/FuzzySlipper/asset-studio/internal/voxelexport"
 	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
 )
 
@@ -29,6 +30,9 @@ type voxelKitFileRef struct {
 	Path  string `json:"path"`
 	// Surfaces is a file with the surface set, from the root of the project, where the file's own names do not lead to it.
 	Surfaces string `json:"surfaces,omitempty"`
+	// Export is the folder of the module that the file's prop sets are written to for the game, from the root of the
+	// project. Without it the lab cannot write them.
+	Export string `json:"export,omitempty"`
 }
 
 type voxelKitFileText struct {
@@ -44,7 +48,7 @@ type voxelKitTexture struct {
 }
 
 // voxelKitFiles are the files a plugin declares: `"files": ["a.json", {"id": "b", "label": "B", "path": "b.json",
-// "surfaces": "art/set.json"}]`.
+// "surfaces": "art/set.json", "export": "art"}]`.
 func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 	declared, _ := plugin.Config["files"].([]any)
 	refs := make([]voxelKitFileRef, 0, len(declared))
@@ -59,6 +63,9 @@ func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 			ref.Label, _ = file["label"].(string)
 			ref.Path, _ = file["path"].(string)
 			ref.Surfaces, _ = file["surfaces"].(string)
+			if folder, _ := file["export"].(string); strings.TrimSpace(folder) != "" {
+				ref.Export = filepath.ToSlash(filepath.Clean(strings.TrimSpace(folder)))
+			}
 		}
 		if ref.Path = strings.TrimSpace(ref.Path); ref.Path == "" {
 			continue
@@ -82,7 +89,7 @@ func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 }
 
 // dispatchVoxelKitRoutes serves `voxel-kit/<plugin>` (its files), and under `voxel-kit/<plugin>/<file>` GET, PUT and
-// POST `validate`.
+// POST `validate` and `export`.
 func (s *Server) dispatchVoxelKitRoutes(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) bool {
 	rest, ours := strings.CutPrefix(sub, "voxel-kit/")
 	if !ours {
@@ -121,8 +128,10 @@ func (s *Server) dispatchVoxelKitRoutes(rt *ProjectRuntime, sub string, w http.R
 		s.handleSaveVoxelKit(rt, *ref, w, r)
 	case len(parts) == 3 && parts[2] == "validate" && r.Method == http.MethodPost:
 		s.handleValidateVoxelKit(rt, *ref, w, r)
+	case len(parts) == 3 && parts[2] == "export" && r.Method == http.MethodPost:
+		s.handleExportVoxelProps(rt, *ref, w, r)
 	default:
-		writeError(w, http.StatusMethodNotAllowed, "GET or PUT a file, or POST to its validate")
+		writeError(w, http.StatusMethodNotAllowed, "GET or PUT a file, or POST to its validate or export")
 	}
 	return true
 }
@@ -323,4 +332,55 @@ func (s *Server) handleSaveVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w h
 		saved = append(saved, voxelKitFileText{Path: given.Path, SHA256: voxelkit.File{Text: []byte(given.Text)}.SHA256()})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "files": saved, "report": voxelKitReport(rt, doc)})
+}
+
+// handleExportVoxelProps writes a prop set of the file as it is on disk into the folder that the plugin names for it.
+func (s *Server) handleExportVoxelProps(rt *ProjectRuntime, ref voxelKitFileRef, w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Set string `json:"set"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if ref.Export == "" {
+		writeError(w, http.StatusForbidden, fmt.Sprintf(`the plugin names no folder to write to; give %s an "export" in asset-studio.json`, ref.Path))
+		return
+	}
+	root, err := filepath.Abs(rt.Config.RootDir)
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	folder := filepath.Join(root, filepath.FromSlash(ref.Export))
+	if rel, inside := projectRelative(rt, folder); !inside || rt.PackStore.IsReadOnlyPath(rel) {
+		writeError(w, http.StatusForbidden, ref.Export+" is outside the project or in a read-only mount")
+		return
+	}
+	doc, err := readVoxelKit(rt, ref, nil)
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	if writable, reason, _ := voxelKitWriteStatus(rt, doc, allowMainEditFromRequest(r)); !writable {
+		writeError(w, http.StatusForbidden, reason)
+		return
+	}
+	voxelKitSaves.Lock()
+	defer voxelKitSaves.Unlock()
+	made, err := voxelexport.MakePropSet(r.Context(), doc, voxelexport.Options{RepoRoot: s.repoRoot, Set: body.Set, Folder: folder})
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	for _, file := range made.Files {
+		if err := rt.PackStore.WriteRaw(ref.Export+"/"+file.Path, file.Data, false); err != nil {
+			writeVoxelKitError(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "set": made.ID, "folder": ref.Export, "files": made.Paths(), "objects": made.Objects, "meshes": made.Meshes,
+		"elsewhere": made.Elsewhere, "warnings": made.Warnings,
+	})
 }

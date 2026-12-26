@@ -5,9 +5,12 @@ An editor for what Rusty Tales builds of voxels: the surfaces and kits it dresse
 - **`surface_set`**: the surfaces cubes are made of. Its `reliefs` are 1-bit pictures of half cubes, 3 cm each, that the
   Engine cuts into a surface near the camera. A picture is laid nine-slice over each flat patch: `border` half cubes
   (0 to 8) keep to the patch's edges and the middle repeats. `wear` (0 to 1) chips the outer edges.
-- **`voxel_kit`**: pieces built of rows and a legend of depth layers, and styles that dress a wall with them.
+- **`voxel_kit`**: pieces built of rows and a legend of depth layers, styles that dress a wall with them, and `themes` that give
+  each kind of place a style: halls, big rooms, passages, pillars.
+- **`voxel_tileset`**: walls, floors, doors and corners in one short definition, for maps drawn cell by cell.
+- **`prop_set`**: what generators may put into rooms, with tags for the themes each prop goes with, where it stands and whether it breaks.
 - **`voxel_model`**: a model drawn cube by cube, such as a drum or a pickup. This is the lab's own format, not the game's: export
-  it as a GLB or as `prop_shapes`.
+  it as a GLB, as `prop_shapes`, or with a prop set as a cube object that breaks.
 - **`prop_shapes`** of an area: props as boxes laid over each other, edited as they are.
 
 The lab's relief code is a port of the Engine's, held to its results by `packages/editor-voxel-kit/test/fixtures/engine-relief.json`.
@@ -26,7 +29,8 @@ Add a plugin with the `voxel-kit` preset to the project's `asset-studio.json`, w
   "config": {
     "files": [
       "modules/art/relief.json",
-      { "id": "props", "label": "Props", "path": "modules/art/source/props/props.json", "surfaces": "modules/art/relief.json" },
+      { "id": "props", "label": "Props", "path": "modules/art/source/props/props.json", "surfaces": "modules/art/relief.json",
+        "export": "modules/art" },
       { "id": "area", "label": "Area props", "path": "modules/campaign/generators.json" }
     ]
   }
@@ -38,7 +42,8 @@ A file is a path from the project's root, or an object with its `path` and, if y
 If a surface set or its textures are defined in another JSON file of the same folder, that file is opened with it. A set is also
 found at the root of the module the file is in, and in a module beside it that the reference names (`other-module:set`).
 Anywhere else, name the file with the set as `surfaces`. A file with `surfaces` need not exist yet: it opens empty, and the first save makes it.
-Sets from other folders are only read. Nothing else can be read or written through the tab.
+What a kit, a tileset or a prop set names or `extends` is found in the same way. Files from other folders are only read. Nothing else
+can be read or written through the tab, except the `export` folder: "Export to the game" writes prop sets there.
 
 Saving (`Ctrl+S`) takes what you are typing with it, and changes only the text of what was edited; everything else in the file
 keeps its bytes. It is refused
@@ -65,9 +70,48 @@ as the game does, 14.6 m at 1080p and a 60° view, so at 16 m the walls are whol
 
 "Pieces" edits a piece's rows with the marks of its legend, and the legend's layers: from which depth to which, and of what
 surface or material. Depths are in cubes; below 0 is into the wall, and a layer without a surface cuts. "Styles" shows a
-wall dressed in a style. It does not edit styles, and its layout is a preview: the game places panels and inserts by its own seeds.
+wall dressed in a style. It does not edit styles; "Themes & tiles" can add one. Its layout is a preview: the game places panels and inserts by its own seeds.
 
 Problems and warnings are the ones `studio voxel-kit validate` finds.
+
+### Themes & tiles
+
+Both show a few rooms with the pieces, relief and lamps of what is being edited. "From above" leaves out the ceilings. "Inside" puts you
+on a cell of the map: click one, or walk with the arrow keys or the buttons. There are three maps: halls two cells wide with a T and a
+room, for cells of 1 m; narrow halls about a block of rock; and a grid dungeon with thin walls. "Shuffle" picks other pieces by weight.
+The walls are laid by Tales' rules, but which piece goes where is by the game's own seeds, and all floors here are at one height.
+
+- A **theme** has a style for each role: `hall`, `atrium`, `passage`, `duct`, `pillar`, `doorway`, `floor`, `ceiling`, or one of your
+  own. It may have surfaces of its own for walls, floors, ceilings and doors, and tags. Its id is always one of its tags.
+- A **tileset** has sizes in metres, a surface for each side, and pieces for walls, frame, leaf, floor, ceiling, corner, outer edge,
+  pillar, base, top and lamp. A slot offers only pieces that fit it. "Keep as a style" adds what it comes to to the kit, for themes.
+
+**What a definition extends.** `"extends"` names one definition of its kind, or a list. Named entries (`pieces`, `styles`, `themes`, `materials`,
+`surfaces`, `reliefs`, `props`) are joined, later ones over earlier ones and the definition's own over all; anything else is
+replaced whole. An entry is edited where it is written, so changing one that is inherited changes it for all who have it.
+
+### Prop sets
+
+"Add" puts a model of the file into the set, or new boxes to draw. A prop is made of one of
+
+- `shapes`: boxes that become part of the level,
+- `object`: cubes with relief that break, burn and can be pushed, or
+- `mesh`: one GLB, as for a pickup. It doesn't break, so ticking "Breakable" makes it an object.
+
+Tags say which themes it goes with; without any, or with `universal`, it goes with all. It stands on the `floor`, at a `wall`, in a
+`corner` or an `alcove`, or hangs from the `ceiling`, and covers the cells of its footprint. The room beside it is of any theme or
+tileset in reach. "Furnish" fills it with what goes with it, by weight, spacing and clearance; the game places by its own rules. A prop
+whose asset is made elsewhere is not drawn.
+
+"Export to the game" saves the file and writes these to the `export` folder:
+
+- `<set>.json`: an entry for each asset, then the prop set,
+- `objects/<model>.cubeobject` for each object, and
+- `meshes/props/<model>.glb` for each mesh.
+
+The mesh of a model is called `<model>_model`, and its cubes `<model>`. The Engine's `rusty` packs the objects and refuses what would
+fall apart, such as cubes that touch only by an edge. Nothing is written then, or if the file holds definitions that aren't the export's
+own, or if another file beside it has one of the same name. Keep the source in a folder the game does not load, such as the module's `source/`.
 
 ### Models
 
@@ -195,6 +239,7 @@ studio voxel validate modules/art/source/props/props.json
 studio voxel new modules/art/source/props/crate.json --surfaces modules/art/relief.json --size 14,14,14
 studio voxel export-glb props.json --model acid_drum --rigged --out meshes/props/drum.glb --file meshes/props/drum.glb
 studio voxel export-props props.json --model supply_crate --out boxes.json
+studio voxel export-prop-set modules/art/source/props/props.json --output modules/art
 studio voxel import-props modules/campaign/generators.json --model crate --out crate.json
 studio voxel import-vox can.vox --surfaces modules/art/relief.json --out can.json
 studio voxel render props.json --model acid_drum --out drum-proof.png
@@ -207,6 +252,9 @@ studio voxel render props.json --model acid_drum --out drum-proof.png
   `--resolution` say otherwise. Boxes that don't fit its cubes are noted.
   The file also says the `resolution` and `cell_size` its boxes need, so that it opens again as the same cubes; paste only the
   prop itself into an area.
+- `export-prop-set` does what "Export to the game" does. `--set` names the set where the file has several, and `--force` writes over
+  other definitions. Packing objects needs a `rusty` that knows `asset cube-objects`: the one of `--rusty` or `STUDIO_RUSTY`, the one on
+  the `PATH`, or the newest installed Engine pair. Use the one your product pins if the format has changed since. `--json` says which one was used.
 - `import-props`, `import-vox` and `new` refuse to write over a file.
 - Give `--surfaces FILE` where the surface set is not found by itself.
 
@@ -219,7 +267,7 @@ studio voxel-kit render modules/art/relief.json --relief plate --out plate-proof
 ```
 
 - `validate` exits with 1 if the game would refuse the file, which includes a kit whose surface set is neither in the file nor
-  beside it. Warnings are for what loads but draws oddly, such as a surface that wears to one without its relief, and for a set
+  beside it, a theme with a style that isn't there, and a tileset whose pieces don't fit their places. Warnings are for what loads but draws oddly, such as a surface that wears to one without its relief, and for a set
   of another module (`other-module:set`) that isn't found beside this one.
 - `import-relief` prints the entry for a set's `reliefs`. With `--json` it is under `reliefs`. It takes `--threshold` (0.5), `--invert` and `--name` (the
   file's name).
@@ -240,5 +288,5 @@ studio export-embed ./vendor/asset-studio --only voxel-kit
 ```
 
 `companions` takes the URLs of other files with the surface set or the textures, parted by spaces. The element saves by downloading, and
-sends `as-voxel-kit-change` with `{ files, dirty }` on every change. The checks need the CLI or Studio; models can be drawn and exported without either.
-To save elsewhere, use `mountVoxelKitLab(container, { files, texture, image, save, validate })` from the same bundle.
+sends `as-voxel-kit-change` with `{ files, dirty }` on every change. The checks and prop set exports need the CLI or Studio; models can be drawn and exported without either.
+To save elsewhere, use `mountVoxelKitLab(container, { files, texture, image, save, validate, exportProps })` from the same bundle.

@@ -482,3 +482,31 @@ function placeSeed(seed: number, x: number, y: number, side: number): number {
 export function cellMiddle(scene: RoomScene, x: number, y: number, up = 0): Size3 {
   return [scene.corner[0] + (x + 0.5) * scene.resolution, scene.corner[1] + up, scene.corner[2] + (y + 0.5) * scene.resolution];
 }
+
+/**
+ * From where a cell is seen over the walls, in degrees, and how many cubes away that is above them all: as nearly from
+ * where one looks to a side, half from above, as nothing stands in between.
+ */
+export function viewOfCell(scene: RoomScene, x: number, y: number, side: Facing): { azimuthDeg: number; pitchDeg: number; away: number } {
+  const { size, cells } = scene.grid;
+  const ahead = -FACINGS.indexOf(side) * 90;
+  const spread = scene.resolution * 0.3;
+  const clear = (azimuthDeg: number, pitchDeg: number): boolean => {
+    const [azimuth, pitch] = [(azimuthDeg * Math.PI) / 180, (pitchDeg * Math.PI) / 180];
+    const step = [Math.sin(azimuth) * Math.cos(pitch), Math.sin(pitch), Math.cos(azimuth) * Math.cos(pitch)];
+    return [[0, 0], [spread, 0], [-spread, 0], [0, spread], [0, -spread]].every(([east, south]) => {
+      const at = cellMiddle(scene, x, y, 2);
+      at[0] += east;
+      at[2] += south;
+      for (; at[1] < size[1]; at.forEach((edge, axis) => (at[axis] = edge + step[axis]))) {
+        const [i, j, k] = at.map(Math.floor);
+        if (i < 0 || k < 0 || i >= size[0] || k >= size[2]) return true;
+        if (cells[i + size[0] * (j + size[1] * k)]) return false;
+      }
+      return true;
+    });
+  };
+  const views = [50, 58, 66, 74].flatMap((pitchDeg) => [24, -24, 8, -8, 40, -40].map((off) => ({ azimuthDeg: ahead + off, pitchDeg })));
+  const view = views.find(({ azimuthDeg, pitchDeg }) => clear(azimuthDeg, pitchDeg)) ?? { azimuthDeg: ahead + 24, pitchDeg: 80 };
+  return { ...view, away: (size[1] - scene.corner[1] + scene.resolution * 1.5) / Math.sin((view.pitchDeg * Math.PI) / 180) };
+}

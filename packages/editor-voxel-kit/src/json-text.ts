@@ -130,6 +130,9 @@ function indentUnit(text: string): string {
   return /\n([ \t]+)\S/.exec(text)?.[1] ?? '  ';
 }
 
+/** Lists of names, which read best on one line; other lists of text are rows of a drawing. */
+const NAMES = new Set(['tags', 'extends', 'marks', 'files']);
+
 /** A value as text. `indent` is what stands before the line it begins on; arrays of text go one row to a line. */
 export function printJson(value: unknown, indent: string, unit = '  ', newline = '\n'): string {
   const inner = indent + unit;
@@ -145,7 +148,7 @@ export function printJson(value: unknown, indent: string, unit = '  ', newline =
   if (value && typeof value === 'object') {
     const entries = Object.entries(value).filter(([, item]) => item !== undefined);
     if (!entries.length) return '{}';
-    const lines = entries.map(([key, item]) => `${inner}${JSON.stringify(key)}: ${printJson(item, inner, unit, newline)}`);
+    const lines = entries.map(([key, item]) => `${inner}${JSON.stringify(key)}: ${NAMES.has(key) ? printFlat(item) : printJson(item, inner, unit, newline)}`);
     return `{${newline}${lines.join(`,${newline}`)}${newline}${indent}}`;
   }
   return JSON.stringify(value);

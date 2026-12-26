@@ -1,0 +1,336 @@
+package voxelexport
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
+)
+
+// Options say how a prop set is written.
+type Options struct {
+	RepoRoot string // where the Node worker is
+	Set      string // the id of the prop set; the only one of the file where it is blank
+	Folder   string // the folder of the module it goes to, absolute
+	Rusty    string // the Engine's command, to pack cube objects; found by itself where it is blank
+	Force    bool   // write over a file with other definitions
+}
+
+// Output is one file to write.
+type Output struct {
+	Path string // from the folder, with slashes
+	Data []byte
+}
+
+// PropSet is a prop set as it is to be written: nothing of it is on disk yet.
+type PropSet struct {
+	ID        string   `json:"set"`
+	Files     []Output `json:"-"`
+	Objects   []string `json:"objects"`   // assets of cubes
+	Meshes    []string `json:"meshes"`    // assets of meshes
+	Elsewhere []string `json:"elsewhere"` // assets that it names and does not make
+	Rusty     string   `json:"rusty,omitempty"`
+	Warnings  []string `json:"warnings"`
+}
+
+// Paths are where its files go, from the folder.
+func (p *PropSet) Paths() []string {
+	out := make([]string, len(p.Files))
+	for i, file := range p.Files {
+		out[i] = file.Path
+	}
+	return out
+}
+
+// Write writes the files under a folder.
+func (p *PropSet) Write(folder string) error {
+	for _, file := range p.Files {
+		at := filepath.Join(folder, filepath.FromSlash(file.Path))
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(at, file.Data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MakePropSet makes the files of a prop set. It refuses one with problems, and to go over what others wrote.
+func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (*PropSet, error) {
+	set, err := choose(doc, options.Set)
+	if err != nil {
+		return nil, err
+	}
+	if err := sound(doc, *set); err != nil {
+		return nil, err
+	}
+	out := &PropSet{ID: set.ID, Objects: []string{}, Meshes: []string{}, Elsewhere: []string{}, Warnings: []string{}}
+	params := map[string]any{"set": set.ID, "pictures": Pictures(doc, func(id string, err error) {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("texture %s: %v", id, err))
+	})}
+	// Names of what stays behind need their module where the set goes to another.
+	if module := voxelkit.ModuleOf(options.Folder); module != "" && doc.Module != "" && module != doc.Module {
+		params["module"] = doc.Module
+	}
+	type made struct {
+		Asset  string `json:"asset"`
+		File   string `json:"file"`
+		Model  string `json:"model"`
+		Base64 string `json:"base64"`
+	}
+	var composed struct {
+		Text      string   `json:"text"`
+		Source    string   `json:"source"`
+		Objects   []made   `json:"objects"`
+		Meshes    []made   `json:"meshes"`
+		Elsewhere []string `json:"elsewhere"`
+	}
+	if err := Call(ctx, options.RepoRoot, "voxel.exportPropSet", doc, params, &composed); err != nil {
+		return nil, err
+	}
+	out.Elsewhere = append(out.Elsewhere, composed.Elsewhere...)
+	ours := map[string]bool{"prop_set " + set.ID: true}
+	for _, one := range append(slices.Clone(composed.Objects), composed.Meshes...) {
+		ours["asset "+one.Asset] = true
+	}
+	name := set.ID + ".json"
+	if err := free(options.Folder, name, ours, options.Force); err != nil {
+		return nil, err
+	}
+	if len(composed.Objects) > 0 {
+		packed, rusty, warnings, err := pack(ctx, options.Rusty, composed.Source)
+		if err != nil {
+			return nil, err
+		}
+		out.Rusty = rusty
+		out.Warnings = append(out.Warnings, warnings...)
+		for _, object := range composed.Objects {
+			data, ok := packed[object.Model]
+			if !ok {
+				return nil, fmt.Errorf("%s packed no %s", rusty, object.Model)
+			}
+			out.Objects = append(out.Objects, object.Asset)
+			out.Files = append(out.Files, Output{Path: object.File, Data: data})
+		}
+	}
+	for _, mesh := range composed.Meshes {
+		data, err := base64.StdEncoding.DecodeString(mesh.Base64)
+		if err != nil {
+			return nil, err
+		}
+		out.Meshes = append(out.Meshes, mesh.Asset)
+		out.Files = append(out.Files, Output{Path: mesh.File, Data: data})
+	}
+	// The definitions come last, so that they never name a file that is not there.
+	out.Files = append(out.Files, Output{Path: name, Data: []byte(composed.Text)})
+	return out, nil
+}
+
+func choose(doc *voxelkit.Document, id string) (*voxelkit.Definition, error) {
+	ids := make([]string, len(doc.PropSets))
+	for i := range doc.PropSets {
+		if ids[i] = doc.PropSets[i].ID; ids[i] == id {
+			return &doc.PropSets[i], nil
+		}
+	}
+	switch {
+	case len(ids) == 0:
+		return nil, errors.New("this file has no prop_set")
+	case id != "":
+		return nil, fmt.Errorf("this file has no prop_set %q; it has %s", id, strings.Join(ids, ", "))
+	case len(ids) > 1:
+		return nil, fmt.Errorf("this file has %d prop sets; name one of %s", len(ids), strings.Join(ids, ", "))
+	}
+	return &doc.PropSets[0], nil
+}
+
+// sound refuses a set that has problems itself or in a model it is made of.
+func sound(doc *voxelkit.Document, set voxelkit.Definition) error {
+	places := []voxelkit.Definition{set}
+	props, _ := set.JSON["props"].(map[string]any)
+	for _, item := range props {
+		prop, _ := item.(map[string]any)
+		for _, made := range []string{"object", "mesh"} {
+			if asset, ok := prop[made].(string); ok {
+				if model := doc.ModelOfAsset(made, asset); model != nil {
+					places = append(places, *model)
+				}
+			}
+		}
+	}
+	var told []string
+	for _, problem := range doc.Validate().Problems {
+		for _, place := range places {
+			rest, under := strings.CutPrefix(problem.Path, place.Where)
+			if under && problem.File == doc.Files[place.File].Path && (rest == "" || strings.ContainsAny(rest[:1], ".[")) {
+				told = append(told, fmt.Sprintf("%s%s: %s", place.ID, rest, problem.Message))
+				break
+			}
+		}
+	}
+	if len(told) > 0 {
+		return errors.New(strings.Join(told, "\n"))
+	}
+	return nil
+}
+
+// free is whether a file may be written in a folder: it is new or holds nothing but an earlier export, and no file
+// beside it defines the same.
+func free(folder, name string, ours map[string]bool, force bool) error {
+	beside, err := filepath.Glob(filepath.Join(folder, "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, at := range beside {
+		raw, err := os.ReadFile(at)
+		if err != nil {
+			return err
+		}
+		var definitions []struct{ Type, ID, File string }
+		same := filepath.Base(at) == name
+		if err := json.Unmarshal(raw, &definitions); err != nil {
+			var one struct{ Type, ID, File string }
+			if err := json.Unmarshal(raw, &one); err != nil {
+				if same && !force {
+					return fmt.Errorf("%s is there already and is no JSON of ours", at)
+				}
+				continue
+			}
+			definitions = append(definitions[:0], one)
+		}
+		for _, one := range definitions {
+			key := one.Type + " " + one.ID
+			// What an earlier export made may go from the set.
+			made := one.Type == "asset" && (strings.HasPrefix(one.File, "objects/") || strings.HasPrefix(one.File, "meshes/props/"))
+			switch {
+			case !same && ours[key]:
+				return fmt.Errorf("%s has a definition %q already; the module would have it twice", at, key)
+			case same && !ours[key] && !made && !force:
+				return fmt.Errorf("%s holds %q, which this would write over", at, key)
+			}
+		}
+	}
+	return nil
+}
+
+// packer finds the Engine's command that packs cube objects: the one that is named, one in the environment as
+// STUDIO_RUSTY, the one on PATH, or else the newest that is installed. An older one does not know how.
+func packer(ctx context.Context, named string) (string, error) {
+	if named == "" {
+		named = strings.TrimSpace(os.Getenv("STUDIO_RUSTY"))
+	}
+	if named != "" {
+		found, err := exec.LookPath(named)
+		if err != nil {
+			return "", fmt.Errorf("rusty is needed to pack cube objects: %w", err)
+		}
+		if !packs(ctx, found) {
+			return "", fmt.Errorf("%s does not pack cube objects; it takes one with `rusty asset cube-objects`", found)
+		}
+		return found, nil
+	}
+	if found, err := exec.LookPath("rusty"); err == nil && packs(ctx, found) {
+		return found, nil
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		cache = ""
+	}
+	if given := os.Getenv("RUSTY_ENGINE_CACHE"); given != "" {
+		cache = given
+	} else {
+		cache = filepath.Join(cache, "rusty-engine")
+	}
+	installed, _ := filepath.Glob(filepath.Join(cache, "pairs", "*", "runtime-pack", "bin", "rusty"))
+	when := map[string]time.Time{}
+	for _, one := range installed {
+		if info, err := os.Stat(one); err == nil {
+			when[one] = info.ModTime()
+		}
+	}
+	sort.Slice(installed, func(i, j int) bool { return when[installed[i]].After(when[installed[j]]) })
+	for _, one := range installed[:min(len(installed), 8)] {
+		if packs(ctx, one) {
+			return one, nil
+		}
+	}
+	return "", errors.New("breakable objects are packed by the Engine's `rusty asset cube-objects`, and no `rusty` here knows it: name one, or set STUDIO_RUSTY")
+}
+
+func packs(ctx context.Context, rusty string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	said, _ := exec.CommandContext(ctx, rusty, "asset", "--help").CombinedOutput()
+	return bytes.Contains(said, []byte("cube-objects"))
+}
+
+// pack packs models, and gives each by its id. One that is not sound tells why, and none is packed then.
+func pack(ctx context.Context, named, models string) (map[string][]byte, string, []string, error) {
+	rusty, err := packer(ctx, named)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	dir, err := os.MkdirTemp("", "studio-objects-")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	source, into := filepath.Join(dir, "models.json"), filepath.Join(dir, "packed")
+	if err := os.WriteFile(source, []byte(models), 0o644); err != nil {
+		return nil, "", nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	var said bytes.Buffer
+	cmd := exec.CommandContext(ctx, rusty, "asset", "cube-objects", source, "--output", into)
+	cmd.Stderr = &said
+	printed, runErr := cmd.Output()
+	var report struct {
+		Models []struct {
+			ID       string   `json:"id"`
+			Errors   []string `json:"errors"`
+			Warnings []string `json:"warnings"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(printed, &report); err != nil {
+		return nil, "", nil, fmt.Errorf("%s: %w: %s", rusty, errors.Join(runErr, err), bytes.TrimSpace(said.Bytes()))
+	}
+	var refused, warnings []string
+	for _, model := range report.Models {
+		for _, one := range model.Errors {
+			refused = append(refused, fmt.Sprintf("%s: %s", model.ID, one))
+		}
+		for _, one := range model.Warnings {
+			warnings = append(warnings, fmt.Sprintf("%s: %s", model.ID, one))
+		}
+	}
+	if len(refused) > 0 {
+		return nil, "", nil, fmt.Errorf("the Engine does not take these as objects:\n%s", strings.Join(refused, "\n"))
+	}
+	if runErr != nil {
+		return nil, "", nil, fmt.Errorf("%s: %w: %s", rusty, runErr, bytes.TrimSpace(said.Bytes()))
+	}
+	packed := map[string][]byte{}
+	files, _ := filepath.Glob(filepath.Join(into, "*.cubeobject"))
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		packed[strings.TrimSuffix(path.Base(filepath.ToSlash(file)), ".cubeobject")] = data
+	}
+	return packed, rusty, warnings, nil
+}
