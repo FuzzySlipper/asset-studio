@@ -1,5 +1,6 @@
+import { even } from './gather';
 import { clearGuard } from './guards';
-import { coincident, meanEdge, neighbours, SurfaceGrid, vertexNormals, type Points, type Triangles } from './geometry';
+import { coincident, meanEdge, neighbours, PointGrid, SurfaceGrid, vertexNormals, type Points, type Triangles } from './geometry';
 
 /**
  * Settled cloth has slid from where it was cut. It has to move with the skin it lies over now, or a raised arm
@@ -118,11 +119,11 @@ export function followSkin(cloth: Skinned, skin: Skinned, names: readonly string
   clearGuard(at, cloth.tris, body, CLEAR);
   coverSkin(at, cloth.tris, ground, faces);
   const below = worn.length ? join([{ ...skin, points: ground, tris: faces }, ...worn.map((w) => ({ ...w, points: mats ? pose(w, mats) : w.points }))]) : { ...skin, points: ground, tris: faces };
-  const close = worn.length ? new SurfaceGrid(below.points, below.tris, 0.03) : body, wide = new SurfaceGrid(below.points, below.tris, FAR);
+  const close = worn.length ? new SurfaceGrid(below.points, below.tris, 0.03) : body, wide = new SurfaceGrid(below.points, below.tris, 0.03, FAR);
   const limbs = names.map(limbOf), arm = limbs.map((l) => l === 1 || l === 2);
   const armShare = (s: Skinned, v: number): number => { let w = 0; for (let j = v * PER; j < (v + 1) * PER; j++) if (arm[s.bones[j]]) w += s.weights[j]; return w; };
   const beside = cloth.sleeve && below.tris.filter((_, k) => { const t = k - (k % 3); return [0, 1, 2].every((c) => armShare(below, below.tris[t + c]) < 0.75); });
-  const closeTrunk = beside && new SurfaceGrid(below.points, beside, 0.03), wideTrunk = beside && new SurfaceGrid(below.points, beside, FAR);
+  const closeTrunk = beside && new SurfaceGrid(below.points, beside, 0.03), wideTrunk = beside && new SurfaceGrid(below.points, beside, 0.03, FAR);
 
   const id = coincident(at, 2e4), count = id.reduce((m, v) => Math.max(m, v + 1), 0), near = neighbours(count, cloth.tris.map((v) => id[v]));
   const rounds = Math.min(24, Math.max(1, Math.round((EVEN / meanEdge(at, cloth.tris)) ** 2 * 2)));
@@ -203,4 +204,147 @@ export function followSkin(cloth: Skinned, skin: Skinned, names: readonly string
   }
   out.points = mats ? unpose(out, at, mats) : at;
   return out;
+}
+
+/** Clothes under a coat keep this share of their distance from the skin. All keep the same, so they stay in order. */
+const SLACK = 0.15;
+/** Within the first of these distances from an edge of the coat (m) the shirt may show, and lies as it did. From the second on it is drawn in. */
+const SHOWN = [0.03, 0.08] as const;
+
+/** Points on the open edges of a mesh. */
+function edges(points: Points, tris: Triangles): Points {
+  const id = coincident(points, 2e4), uses = new Map<string, number>(), at: number[] = [];
+  const key = (a: number, b: number): string => (id[a] < id[b] ? `${id[a]}:${id[b]}` : `${id[b]}:${id[a]}`);
+  const each = (f: (a: number, b: number) => void): void => { for (let t = 0; t < tris.length; t += 3) for (let k = 0; k < 3; k++) f(tris[t + k], tris[t + ((k + 1) % 3)]); };
+  each((a, b) => uses.set(key(a, b), (uses.get(key(a, b)) ?? 0) + 1));
+  each((a, b) => { if (uses.get(key(a, b)) === 1) for (let c = 0; c < 3; c++) at.push(0.5 * (points[a * 3 + c] + points[b * 3 + c])); });
+  return Float32Array.from(at);
+}
+
+/**
+ * Draw a garment in towards the skin where another one hides it. A loose shirt sleeve would swing through the front of
+ * the coat over it when the arm comes forward, because the chest of the coat stays behind with the body.
+ * Both are bound to the skin already. `lid` is how far off the skin it may come, in metres, or off the clothes in `beneath`
+ * where those lie between. Returns the points of `cloth`.
+ */
+export function drawIn(cloth: Skinned, over: Skinned, skin: Skinned, names: readonly string[], mats: ArrayLike<number> | null, lid: number, beneath: readonly Skinned[] = []): Points {
+  const place = (s: Skinned): Points => (mats ? pose(s, mats) : s.points.slice()), at = place(cloth), n = at.length / 3, outer = place(over), ground = place(skin);
+  const arm = names.map((b) => limbOf(b) === 1 || limbOf(b) === 2), bare = names.map((b) => BARE.test(b));
+  const share = (s: Skinned, v: number, on: readonly boolean[]): number => { let w = 0; for (let j = v * PER; j < (v + 1) * PER; j++) if (on[s.bones[j]]) w += s.weights[j]; return w; };
+  const onArm: number[] = [], onBody: number[] = [];
+  for (let t = 0; t < skin.tris.length; t += 3) {
+    const c = [skin.tris[t], skin.tris[t + 1], skin.tris[t + 2]];
+    if (c.some((v) => share(skin, v, bare) >= 0.5)) continue;
+    const w = c.reduce((s, v) => s + share(skin, v, arm) / 3, 0);
+    if (w > 0.35) onArm.push(...c);
+    if (w < 0.65) onBody.push(...c);
+  }
+  const roof = new SurfaceGrid(outer, over.tris, 0.03, 0.09), rim = new PointGrid(edges(outer, over.tris), SHOWN[1]), arms = new SurfaceGrid(ground, Uint32Array.from(onArm), 0.03, FAR);
+  const body = [new SurfaceGrid(ground, Uint32Array.from(onBody), 0.03, FAR), ...beneath.map((s) => new SurfaceGrid(place(s), s.tris, 0.03, FAR))];
+  const move = new Float32Array(n * 3), by = new Float32Array(n);
+  for (let v = 0; v < n; v++) {
+    const [x, y, z] = [at[v * 3], at[v * 3 + 1], at[v * 3 + 2]], cover = roof.query(x, y, z);
+    // Deep in the fold under the arm the nearest coat may be its other side, so the side does not count. Beside an open front
+    // the nearest coat is its edge, off to one side.
+    if (!cover || Math.sqrt(Math.max(0, cover.distance ** 2 - cover.height ** 2)) > 0.005 + 0.3 * Math.abs(cover.distance)) continue;
+    const [open] = rim.closest(x, y, z, SHOWN[1]) ?? [];
+    by[v] = open ? ease(SHOWN[0], SHOWN[1], open.distance) : 1;
+    if (!by[v]) continue;
+    const grids = share(cloth, v, arm) > 0.5 ? [arms] : body, hits = grids.map((g) => g.query(x, y, z)), near = hits.reduce((a, h, i) => (h && (a < 0 || h.distance < hits[a]!.distance) ? i : a), -1), hit = hits[near];
+    if (!hit || hit.distance <= lid) continue;
+    const to = lid + SLACK * (hit.distance - lid);
+    for (let c = 0; c < 3; c++) {
+      const foot = hit.corners.reduce((s, i, k) => s + hit.shares[k] * grids[near].points[i * 3 + c], 0);
+      move[v * 3 + c] = by[v] * (to / hit.distance - 1) * (at[v * 3 + c] - foot);
+    }
+  }
+  if (!by.some((b) => b > 0)) return cloth.points;
+  even(move, 3, coincident(at, 2e4), cloth.tris, by, 0.02, at);
+  const before = at.slice();
+  for (let k = 0; k < at.length; k++) at[k] += move[k];
+  clearGuard(at, cloth.tris, new SurfaceGrid(ground, Uint32Array.from([...onBody, ...onArm]), 0.03), CLEAR);
+  // Where the coat does not hide it, nothing changes.
+  for (let v = 0; v < n; v++) if (!by[v]) for (let c = 0; c < 3; c++) at[v * 3 + c] = before[v * 3 + c];
+  return mats ? unpose(cloth, at, mats) : at;
+}
+
+/** The arms swung forward by `degrees` from the pose the figure is built in, turned about the shoulder joints. */
+export function swingArms(names: readonly string[], joints: readonly (readonly [number, number, number] | null)[], degrees: number): Float32Array {
+  const out = new Float32Array(names.length * 16), a = (-degrees * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  names.forEach((name, b) => {
+    const limb = limbOf(name), at = limb === 1 || limb === 2 ? joints[limb - 1] : null;
+    out.set(at ? [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, at[1] - c * at[1] + s * at[2], at[2] - s * at[1] - c * at[2], 1] : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], b * 16);
+  });
+  return out;
+}
+
+/** What is under a coat has to stay this far behind it when the arms swing, in metres. */
+const BEHIND = 0.004;
+/** And the give is spread over this much of the coat around it. */
+const WIDE = 0.08;
+
+/**
+ * Let the front of a coat go further with the arms where they would come through it, or its back. `swing` are the bone
+ * matrices of the pose to try, `side` is 1 for the front and -1 for the back, `inner` what is worn under the coat.
+ * The coat keeps its shape in the pose it settled in.
+ */
+export function giveWay(over: Skinned, inner: Skinned, names: readonly string[], swing: ArrayLike<number>, side: 1 | -1, mats: ArrayLike<number> | null): Skinned {
+  const n = over.points.length / 3, at = mats ? pose(over, mats) : over.points, below = mats ? pose(inner, mats) : inner.points, id = coincident(at, 2e4);
+  const arm = names.map((b) => limbOf(b) === 1 || limbOf(b) === 2), normals = vertexNormals(at, over.tris), roof = new SurfaceGrid(at, over.tris, 0.03, 0.09), floor = new SurfaceGrid(below, inner.tris, 0.03, 0.09), after = pose(inner, swing);
+  const square = (h: { distance: number; height: number }): boolean => Math.sqrt(Math.max(0, h.distance ** 2 - h.height ** 2)) < 0.003 + 0.3 * Math.abs(h.distance);
+  const ahead = (v: number): boolean => side * normals[v * 3 + 2] > 0.3 * (Math.hypot(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]) || 1);
+  const hidden: number[] = [];
+  for (let v = 0; v < below.length / 3; v++) {
+    let w = 0;
+    for (let j = v * PER; j < (v + 1) * PER; j++) if (arm[inner.bones[j]]) w += inner.weights[j];
+    const hit = w > 0.2 ? roof.query(below[v * 3], below[v * 3 + 1], below[v * 3 + 2]) : null;
+    if (hit && square(hit) && (hit.distance < 0 || w > 0.6)) hidden.push(v);
+  }
+  const reaches = (cloth: Points): { corners: readonly number[]; by: number }[] => {
+    const sheet = new SurfaceGrid(cloth, over.tris, 0.015, 0.04), out: { corners: readonly number[]; by: number }[] = [];
+    for (const v of hidden) {
+      const hit = sheet.query(after[v * 3], after[v * 3 + 1], after[v * 3 + 2]);
+      if (hit && hit.distance > -BEHIND && square(hit) && hit.corners.every(ahead)) out.push({ corners: hit.corners, by: ease(-2 * BEHIND, 3 * BEHIND, hit.distance) });
+    }
+    return out;
+  };
+  let through = reaches(pose(over, swing));
+  if (!through.length) return over;
+
+  // How the coat would move if it went with what is under it, evened out.
+  const slot = new Map<number, number>();
+  for (const s of [over, inner]) for (let j = 0; j < s.weights.length; j++) if (s.weights[j] > 0 && !slot.has(s.bones[j])) slot.set(s.bones[j], slot.size);
+  const B = slot.size, bones = [...slot.keys()], own = new Float32Array(n * B), goal = new Float32Array(n * B), near = new Float32Array(n), spots = new PointGrid(Float32Array.from([...new Set(through.map(({ corners }) => corners[0]))].flatMap((v) => [0, 1, 2].map((c) => at[v * 3 + c]))), 0.05);
+  for (let v = 0; v < n; v++) {
+    for (let j = v * PER; j < (v + 1) * PER; j++) if (over.weights[j] > 0) own[v * B + slot.get(over.bones[j])!] += over.weights[j];
+    const spot = spots.closest(at[v * 3], at[v * 3 + 1], at[v * 3 + 2], 2 * WIDE)[0], hit = spot ? floor.query(at[v * 3], at[v * 3 + 1], at[v * 3 + 2]) : null;
+    if (spot) near[v] = 1 - ease(WIDE, 2 * WIDE, spot.distance);
+    if (hit) hit.corners.forEach((c, k) => { for (let j = c * PER; j < (c + 1) * PER; j++) if (inner.weights[j] > 0) goal[v * B + slot.get(inner.bones[j])!] += hit.shares[k] * inner.weights[j]; });
+    else goal.set(own.subarray(v * B, (v + 1) * B), v * B);
+  }
+  even(goal, B, id, over.tris, near, 0.03, at);
+  const give = new Float32Array(n);
+  let now = over;
+  for (let pass = 0; pass < 6 && through.length; pass++) {
+    const more = new Float32Array(n);
+    for (const { corners, by } of through) for (const c of corners) more[c] = Math.max(more[c], by);
+    even(more, 1, id, over.tris, near, 0.5 * WIDE, at);
+    now = { ...over, bones: new Uint16Array(n * PER), weights: new Float32Array(n * PER) };
+    for (let v = 0; v < n; v++) {
+      give[v] = Math.min(1, give[v] + more[v]);
+      if (!give[v]) {
+        now.bones.set(over.bones.subarray(v * PER, (v + 1) * PER), v * PER);
+        now.weights.set(over.weights.subarray(v * PER, (v + 1) * PER), v * PER);
+        continue;
+      }
+      const top: [number, number][] = [];
+      for (let b = 0; b < B; b++) { const w = own[v * B + b] + give[v] * (goal[v * B + b] - own[v * B + b]); if (w > 1e-4) top.push([bones[b], w]); }
+      top.sort((a, b) => b[1] - a[1]).length = Math.min(top.length, PER);
+      const total = top.reduce((s, [, w]) => s + w, 0) || 1;
+      top.forEach(([bone, w], j) => { now.bones[v * PER + j] = bone; now.weights[v * PER + j] = w / total; });
+    }
+    now.points = mats ? unpose(now, at, mats) : at;
+    through = reaches(pose(now, swing));
+  }
+  return now;
 }

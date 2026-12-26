@@ -377,8 +377,12 @@ export class PointGrid {
 export class SurfaceGrid {
   private readonly cells = new Map<number, number[]>();
   private readonly normals: Float32Array;
+  private readonly seen: Uint32Array;
+  private turn = 0;
 
-  constructor(private readonly points: Points, private readonly tris: Triangles, private readonly cell = 0.03) {
+  /** Finds surface up to `reach` metres away. For a long reach over a fine mesh, small cells are searched outwards. */
+  constructor(readonly points: Points, private readonly tris: Triangles, private readonly cell = 0.03, private readonly reach = cell) {
+    this.seen = new Uint32Array(tris.length / 3);
     this.normals = vertexNormals(points, tris);
     for (let t = 0; t < tris.length; t += 3) {
       const lo = [0, 0, 0], hi = [0, 0, 0];
@@ -396,17 +400,18 @@ export class SurfaceGrid {
     }
   }
 
-  /** Distance and outward direction from the closest surface point within one cell. `height` is the part of the distance along that direction.
+  /** Distance and outward direction from the closest surface point within reach. `height` is the part of the distance along that direction.
    * `corners` and `shares` say where on the surface that is. With `facing`, only surface that faces that way counts. */
   query(x: number, y: number, z: number, facing?: readonly [number, number, number]): { distance: number; height: number; normal: [number, number, number]; corners: [number, number, number]; shares: [number, number, number] } | null {
-    const { points: p, tris, normals: n, cell } = this;
+    const { points: p, tris, normals: n, cell, reach, seen } = this, turn = ++this.turn, rings = Math.ceil(reach / cell - 1e-9);
     const cx = Math.floor(x / cell) + 2048, cy = Math.floor(y / cell) + 2048, cz = Math.floor(z / cell) + 2048;
-    let best = cell * cell, hit = -1, bu = 0, bv = 0;
-    const seen = new Set<number>();
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+    let best = reach * reach, hit = -1, bu = 0, bv = 0;
+    // How far it is to the nearest side of its own cell: what lies in a ring of cells is at least that and the rings between away.
+    const wall = Math.min(...[x, y, z].map((q) => { const f = q / cell - Math.floor(q / cell); return cell * Math.min(f, 1 - f); }));
+    for (let ring = rings > 1 ? 0 : 1; ring <= rings && (ring < 2 || (wall + (ring - 1) * cell) ** 2 < best); ring++) for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) for (let k = -ring; k <= ring; k += rings > 1 && Math.abs(i) < ring && Math.abs(j) < ring ? 2 * ring || 1 : 1) {
       for (const t of this.cells.get(((cx + i) * 4096 + cy + j) * 4096 + cz + k) ?? []) {
-        if (seen.has(t)) continue;
-        seen.add(t);
+        if (seen[t / 3] === turn) continue;
+        seen[t / 3] = turn;
         if (facing) {
           let along = 0, size = 0;
           for (let c = 0; c < 3; c++) {

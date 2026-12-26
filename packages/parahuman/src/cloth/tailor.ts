@@ -1,4 +1,4 @@
-import { followSkin, PER, type Skinned } from './follow';
+import { drawIn, followSkin, giveWay, PER, swingArms, type Skinned } from './follow';
 import { BufferAttribute, BufferGeometry, Matrix4, SkinnedMesh, Vector3, type Mesh } from 'three';
 import type { HumanMaterials } from '../palette';
 import { wearsWaistcoat, type HumanParams } from '../params';
@@ -154,35 +154,54 @@ function skinned(geo: BufferGeometry): Skinned {
   return { points: geo.attributes.position.array as Float32Array, tris: Uint32Array.from(geo.index!.array), bones, weights };
 }
 
+function bind(geo: BufferGeometry, { points, bones, weights }: Skinned): void {
+  (geo.attributes.position.array as Float32Array).set(points);
+  SKIN.forEach(([ids, shares], set) => {
+    for (let v = 0; v < points.length / 3; v++) for (let j = 0; j < 4; j++) {
+      geo.attributes[ids].setComponent(v, j, bones[v * PER + set * 4 + j]);
+      geo.attributes[shares].setComponent(v, j, weights[v * PER + set * 4 + j]);
+    }
+    geo.attributes[ids].needsUpdate = geo.attributes[shares].needsUpdate = true;
+  });
+  geo.attributes.position.needsUpdate = true;
+  geo.computeVertexNormals();
+}
+
 /** Bind garments to the skin they lie over in the pose with these bone matrices, or in the pose the figure is built in. */
 export function bindToSkin(garments: Iterable<readonly [string, BufferGeometry]>, body: SkinnedMesh, mats: ArrayLike<number> | null): void {
   const names = body.skeleton.bones.map((b) => b.name), skin = skinned(body.geometry);
   const joint = body.skeleton.bones.findIndex((b) => b.name === 'upperarm_l'), at = new Vector3();
   if (joint >= 0) at.setFromMatrixPosition(new Matrix4().copy(body.skeleton.boneInverses[joint]).invert());
   if (joint >= 0 && mats) at.applyMatrix4(new Matrix4().fromArray(mats as number[], joint * 16));
-  const shoulder = joint >= 0 ? at.y : undefined;
-  const layer = (name: string): number => LAYERS.findIndex((l) => l.test(name)), worn: { at: number; cloth: Skinned }[] = [];
+  const shoulder = joint >= 0 ? at.y : undefined, joints = ['upperarm_l', 'upperarm_r'].map((name) => {
+    const b = names.indexOf(name);
+    return b < 0 ? null : new Vector3().setFromMatrixPosition(new Matrix4().copy(body.skeleton.boneInverses[b]).invert()).toArray();
+  });
+  const layer = (name: string): number => LAYERS.findIndex((l) => l.test(name)), worn: { at: number; cloth: Skinned; geo: BufferGeometry }[] = [];
   for (const [name, geo] of [...garments].sort(([a], [b]) => layer(a) - layer(b))) {
     if (!geo.index || !geo.attributes.skinIndex || !geo.attributes.JOINTS_1) continue;
     const own = skinned(geo), at = layer(name);
     own.sleeve = sleeves.get(geo) ?? (name === 'garment.waistcoat' ? new Float32Array(own.points.length / 3) : undefined);
     if (!FOLLOWS.test(name)) {
-      worn.push({ at, cloth: own });
+      worn.push({ at, cloth: own, geo });
       continue;
     }
     // A waistcoat has no sleeve to follow, so its armhole must not be dragged along by one.
-    const moved = followSkin(own, skin, names, mats, worn.filter((w) => w.at < at).map((w) => w.cloth), name === 'garment.waistcoat' ? 5 : 1, shoulder), { points, bones, weights } = moved;
-    worn.push({ at, cloth: moved });
-    (geo.attributes.position.array as Float32Array).set(points);
-    SKIN.forEach(([ids, shares], set) => {
-      for (let v = 0; v < points.length / 3; v++) for (let j = 0; j < 4; j++) {
-        geo.attributes[ids].setComponent(v, j, bones[v * PER + set * 4 + j]);
-        geo.attributes[shares].setComponent(v, j, weights[v * PER + set * 4 + j]);
-      }
-      geo.attributes[ids].needsUpdate = geo.attributes[shares].needsUpdate = true;
-    });
-    geo.attributes.position.needsUpdate = true;
-    geo.computeVertexNormals();
+    const moved = followSkin(own, skin, names, mats, worn.filter((w) => w.at < at).map((w) => w.cloth), name === 'garment.waistcoat' ? 5 : 1, shoulder);
+    worn.push({ at, cloth: { ...moved, points: moved.points.slice() }, geo });
+    bind(geo, moved);
+  }
+  // The coat was bound over the shirt as it hung. Now that the coat hides them, the shirt and waistcoat can be drawn in.
+  const coat = worn.find((w) => w.at === layer('garment.coat'));
+  if (coat) for (const { at, cloth, geo } of worn) {
+    const lid = at === layer('garment.shirt') ? 0.004 : at === layer('garment.waistcoat') ? 0.009 : 0;
+    if (!lid) continue;
+    const drawn = { ...cloth, points: drawIn(cloth, coat.cloth, skin, names, mats, lid, worn.filter((w) => w.at < layer('garment.shirt')).map((w) => w.cloth)) };
+    bind(geo, drawn);
+    // Only the shirt has sleeves that swing with the arms.
+    if (at !== layer('garment.shirt') || !joints.every((j) => j)) continue;
+    for (const [degrees, side] of [[80, 1], [-45, -1]] as const) coat.cloth = giveWay(coat.cloth, drawn, names, swingArms(names, joints, degrees), side, mats);
+    bind(coat.geo, coat.cloth);
   }
 }
 

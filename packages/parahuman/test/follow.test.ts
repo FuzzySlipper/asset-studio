@@ -2,8 +2,8 @@ import './node-file-reader';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Matrix4, Ray, Vector3, type Mesh, type SkinnedMesh } from 'three';
 import { applyNedoDrape, createHuman, nedoSource, type HumanModel, type HumanParams } from '../src/index';
-import { vertexNormals } from '../src/cloth/geometry';
-import { followSkin, PER, type Skinned } from '../src/cloth/follow';
+import { coincident, SurfaceGrid, vertexNormals } from '../src/cloth/geometry';
+import { drawIn, followSkin, giveWay, PER, swingArms, type Skinned } from '../src/cloth/follow';
 import { encodeWords } from '../src/nedo';
 import { initGnmPackFromDir } from '../src/node';
 
@@ -74,6 +74,65 @@ describe('cloth that has slid', () => {
     };
     const shirt = { ...tube(0.05, 0.55, 0.165, () => [1], -0.2), sleeve: new Float32Array(41 * 24) }, out = followSkin(shirt, body, NAMES, null);
     for (let v = 0; v < 41 * 24; v++) expect(shareOf(out, v, 1)).toBeLessThan(0.01);
+  });
+});
+
+describe('a shirt under a coat', () => {
+  const upper = (): number[] => [0, 1], radius = (p: ArrayLike<number>, v: number): number => Math.hypot(p[v * 3 + 1], p[v * 3 + 2]);
+  const skin = tube(0, 0.6, 0.04, upper), shirt = tube(0.05, 0.55, 0.07, upper), coat = tube(0.05, 0.45, 0.08, upper);
+
+  it('is drawn in to the skin where the coat hides it, and nowhere else', () => {
+    const out = drawIn(shirt, coat, skin, NAMES, null, 0.004);
+    for (let v = 0; v < out.length / 3; v++) {
+      const x = shirt.points[v * 3];
+      if (x > 0.17 && x < 0.33) { expect(radius(out, v)).toBeLessThan(0.05); expect(radius(out, v)).toBeGreaterThan(0.041); }
+      // Close to the end of the coat sleeve, and beyond it.
+      if (x < 0.07 || x > 0.43) expect(radius(out, v)).toBeCloseTo(0.07, 5);
+    }
+  });
+
+  it('stays outside the clothes between it and the skin', () => {
+    const body = (): number[] => [1], trunk = tube(0, 0.6, 0.04, body), hem = tube(0.05, 0.55, 0.07, body), trousers = tube(0, 0.6, 0.055, body), out = drawIn(hem, coat, trunk, NAMES, null, 0.004, [trousers]);
+    for (let v = 0; v < out.length / 3; v++) if (hem.points[v * 3] > 0.17 && hem.points[v * 3] < 0.33) { expect(radius(out, v)).toBeLessThan(0.064); expect(radius(out, v)).toBeGreaterThan(0.057); }
+    // One that is tucked in stays where it is.
+    const tucked = tube(0.05, 0.55, 0.05, body);
+    expect(Array.from(drawIn(tucked, coat, trunk, NAMES, null, 0.004, [trousers]))).toEqual(Array.from(tucked.points));
+  });
+
+  it('keeps its seams closed, and its place in the pose it settled in', () => {
+    const soup = (s: Skinned): Skinned => ({
+      points: Float32Array.from(Array.from(s.tris).flatMap((v) => [...s.points.subarray(v * 3, v * 3 + 3)])), tris: Uint32Array.from(s.tris, (_, k) => k),
+      bones: Uint16Array.from(Array.from(s.tris).flatMap((v) => [...s.bones.subarray(v * PER, (v + 1) * PER)])), weights: Float32Array.from(Array.from(s.tris).flatMap((v) => [...s.weights.subarray(v * PER, (v + 1) * PER)])),
+    });
+    const cut = soup(shirt), id = coincident(cut.points, 2e4), turn = [new Matrix4(), new Matrix4().makeRotationZ(0.6), new Matrix4()].flatMap((m) => m.toArray()), out = drawIn(cut, coat, skin, NAMES, turn, 0.004), first = new Map<number, number>();
+    let open = 0, off = 0;
+    for (let v = 0; v < id.length; v++) {
+      const a = first.get(id[v]) ?? v;
+      first.set(id[v], a);
+      for (let c = 0; c < 3; c++) open = Math.max(open, Math.abs(out[v * 3 + c] - out[a * 3 + c]));
+      if (cut.points[v * 3] < 0.07) for (let c = 0; c < 3; c++) off = Math.max(off, Math.abs(out[v * 3 + c] - cut.points[v * 3 + c]));
+    }
+    expect(open).toBeLessThan(1e-5);
+    expect(off).toBeLessThan(1e-5);
+  });
+
+  it('does not come through the front of the coat when the arm swings forward', () => {
+    // Both hang down from the shoulder at the origin.
+    const hang = (s: Skinned): Skinned => ({ ...s, points: s.points.map((_, k) => (k % 3 === 0 ? -s.points[k + 1] : k % 3 === 1 ? s.points[k - 1] : s.points[k])) });
+    const inner = hang(tube(-0.4, 0, 0.05, upper)), over = hang(tube(-0.4, 0, 0.07, (y) => { const t = Math.min(1, 0.3 - 1.75 * y); return [1 - t, t]; }));
+    const swing = swingArms(NAMES, [[0, 0, 0], null], 80), out = giveWay(over, inner, NAMES, swing, 1, null), after = moved(inner, swing);
+    const through = (s: Skinned): number => {
+      const sheet = new SurfaceGrid(moved(s, swing), s.tris, 0.09);
+      let count = 0;
+      for (let v = 0; v < after.length / 3; v++) if ((sheet.query(after[v * 3], after[v * 3 + 1], after[v * 3 + 2])?.distance ?? 0) > 0.001) count++;
+      return count;
+    };
+    expect(through(over)).toBeGreaterThan(20);
+    expect(through(out)).toBeLessThan(0.1 * through(over));
+    expect(Array.from(out.points)).toEqual(Array.from(over.points));
+    for (let v = 0; v < out.points.length / 3; v++) expect(out.weights.subarray(v * PER, (v + 1) * PER).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 5);
+    // Nothing under it that goes with the arms: nothing to give way to.
+    expect(giveWay(over, hang(tube(-0.4, 0, 0.05, () => [1])), NAMES, swing, 1, null)).toBe(over);
   });
 });
 
