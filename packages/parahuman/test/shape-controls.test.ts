@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { createDefaultParams, PARAMS, type HumanParams } from '../src/index.js';
+import { createDefaultParams, createHuman, PARAMS, type HumanParams } from '../src/index.js';
 import { evaluateMpfbMorph } from '../src/kernel/morph.js';
 import { loadMpfbMesh } from '../src/kernel/pack-reader.js';
 import { headScaleMask } from '../src/kernel/sculpt.js';
@@ -19,7 +19,7 @@ describe('parahuman body-shape sliders', () => {
     await initMpfbPacksFromDir();
   });
 
-  it('moves the mesh at both ends of every frame, body and head slider', () => {
+  it('moves the skin at both ends of every frame, body and head slider that shapes it', () => {
     const base = evaluate().skinPositions;
     const moved = (patch: Partial<HumanParams>): number => {
       const P = evaluate(patch).skinPositions;
@@ -32,6 +32,7 @@ describe('parahuman body-shape sliders', () => {
     const dead: string[] = [];
     for (const def of PARAMS) {
       if (def.kind !== 'range' || !/^(frame|body|head)\./.test(def.id)) continue;
+      if (def.id === 'head.tusks') continue; // Adds teeth of its own and leaves the skin alone: checked below.
       const ends = def.default === def.min ? [def.max] : [def.min, def.max];
       for (const value of ends) {
         // A missing pack target or an unread slider shows up as no movement at all.
@@ -40,6 +41,22 @@ describe('parahuman body-shape sliders', () => {
     }
     expect(dead).toEqual([]);
   });
+
+  it('grows the lower tusks steadily from none to full', () => {
+    const sizes = [0, 0.25, 0.5, 1].map((value) => {
+      const human = createHuman({ params: { 'frame.basis': 'mpfb', 'head.tusks': value }, quality: 'low', textures: false });
+      try {
+        const geometry = human.meshes['head.tusks']?.geometry;
+        if (!geometry) return 0;
+        geometry.computeBoundingBox();
+        return geometry.boundingBox!.max.y - geometry.boundingBox!.min.y;
+      } finally {
+        human.dispose();
+      }
+    });
+    expect(sizes[0]).toBe(0);
+    for (let i = 1; i < sizes.length; i++) expect(sizes[i]).toBeGreaterThan(sizes[i - 1]! + 0.002);
+  }, 60_000);
 
   it('keeps the base mesh when every by-region slider is at its default', () => {
     const applied = [...details().keys()];

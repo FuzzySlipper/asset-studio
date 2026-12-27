@@ -3842,6 +3842,7 @@ export function drapeFullWardrobe(
       skirtTopY: isWaistBodiceOverSkirt && bottomResult
         ? bottomResult.positions.reduce((y, v, i) => (i % 3 === 1 ? Math.max(y, v) : y), -Infinity) : undefined,
       underWaistcoat: req.waistcoat,
+      underCoat: req.cloakStyle === 'coat',
       field,
       runCoverage: req.runCoverage,
     });

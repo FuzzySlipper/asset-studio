@@ -36,6 +36,8 @@ export type PatternBootStyle = 'none' | 'riding-boots' | 'boots' | 'sneakers' | 
 export interface TunicPatternOptions {
   /** End a shirt above the hem of the waistcoat worn over it, as one that is tucked in. */
   underWaistcoat?: boolean;
+  /** Worn under a coat, whose fit was tuned over the sleeves as they are: leave short sleeves where they begin. */
+  underCoat?: boolean;
   style: PatternTunicStyle;
   /** 0 = loose flowing drape, 1 = close tailored fit. */
   fit?: number;
@@ -1647,7 +1649,8 @@ export function placeTunic(
     field: BodyField;
     clear: number;
     ridgeZ: number;
-    sleeve: { half: number; side?: Int8Array; armholeY: number; tip: number; underY: number; arms: Record<1 | -1, ArmAxis> } | null;
+    /** `along` is how far down the arm from the shoulder joint the sleeve begins (0 when left out). */
+    sleeve: { half: number; side?: Int8Array; armholeY: number; tip: number; underY: number; arms: Record<1 | -1, ArmAxis>; along?: number } | null;
   },
 ): Float32Array {
   const { n, uv } = mesh;
@@ -1706,7 +1709,7 @@ export function placeTunic(
         const R = (1.18 * wS) / Math.PI;
         const c = Math.cos(ph) * R;
         const z = Math.sin(ph) * R * sd;
-        const frame = sampleArmAxis(ax, sl);
+        const frame = sampleArmAxis(ax, sl + (sv.along ?? 0));
         const Xs = frame.c[0] + frame.up[0] * c + frame.fw[0] * z;
         const Ys = frame.c[1] + frame.up[1] * c + frame.fw[1] * z;
         const Zs = frame.c[2] + frame.up[2] * c + frame.fw[2] * z;
@@ -2120,6 +2123,46 @@ export function smoothCrumples(field: BodyField, x: Float32Array, T: Uint32Array
     countSelfCrossings(x, T, pairs);
   }
   return pairs.length;
+}
+
+/**
+ * Take the sharp points out of each cuff by smoothing along its edge only, with the cloth just behind it
+ * following. Every smoothing step is undone by a slightly larger step back, so the opening keeps its girth.
+ */
+function evenCuffs(x: Float32Array, T: Uint32Array, side: Int8Array): void {
+  const n = side.length;
+  const uses = new Map<number, number>();
+  const near = new Map<number, Set<number>>();
+  for (let t = 0; t < T.length; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const a = T[t + k], b = T[t + ((k + 1) % 3)];
+      const key = Math.min(a, b) * n + Math.max(a, b);
+      uses.set(key, (uses.get(key) ?? 0) + 1);
+    }
+  }
+  const link = (to: Map<number, Set<number>>, a: number, b: number) => to.set(a, (to.get(a) ?? new Set()).add(b));
+  const edge = new Map<number, Set<number>>();
+  for (const [key, count] of uses) {
+    const a = Math.floor(key / n), b = key % n;
+    if (!side[a] || !side[b]) continue;
+    link(near, a, b); link(near, b, a);
+    if (count === 1) { link(edge, a, b); link(edge, b, a); }
+  }
+  const from = new Map<number, Set<number>>();
+  for (const v of edge.keys()) for (const w of near.get(v)!) from.set(w, near.get(w)!);
+  for (const [v, along] of edge) from.set(v, along);
+  for (let pass = 0; pass < 10; pass++) {
+    for (const step of [0.5, -0.53]) {
+      const was = new Float32Array(x);
+      for (const [v, around] of from) {
+        for (let c = 0; c < 3; c++) {
+          let sum = 0;
+          for (const w of around) sum += was[w * 3 + c];
+          x[v * 3 + c] = was[v * 3 + c] + step * (sum / around.size - was[v * 3 + c]);
+        }
+      }
+    }
+  }
 }
 
 // ── Clean 2D flat-panel UV packer + smooth normals ───────────────────────────
@@ -2950,6 +2993,10 @@ export function drapePatternTunic(
           ? Math.min(wristSleeveLen * 1.06, baseSleeveLen * sleeveLength)
           : baseSleeveLen + ((sleeveLength - 1) / 0.35) * Math.max(0, wristSleeveLen - baseSleeveLen);
   const sleeveTipX = sleeveStart + sleeveLen;
+  // Seen to end above the elbow, so nothing but the shoulder holds the top up. Collars are left out: they are fitted
+  // to the neck landmark, ride up over the chin if the shoulder line is lifted, and gape behind if only the sleeve moves.
+  const collared = neckline === 'mandarin' || neckline === 'folded';
+  const shortSleeve = !isSleeveless && !opts.underCoat && !collared && sleeveLen < elbowDistL;
 
   // Tailored shoulder line: hugs the real clavicle/trapezius/deltoid without rising toward the chin.
   // For full-length robes/day-dresses, slope gently from trapezius to deltoid so Low-LOD shoulders read round, never boxy.
@@ -2961,8 +3008,9 @@ export function drapePatternTunic(
     ? Math.min(shoulderInnerY - 0.012 * H, rawOuterY)
     : Math.min(shoulderInnerY, rawOuterY);
 
-  // On some bodies the shoulder stands higher than the neck landmark suggests. A sleeve hangs from the arm
-  // and copes, but a sleeveless top cut below the shoulder is torn open over it, so lift the line clear.
+  // On some bodies the shoulder stands higher than the neck landmark suggests. A long sleeve hangs from
+  // the arm and copes, but a sleeveless or short-sleeved top cut below the shoulder is torn open over it, so
+  // lift the line clear.
   const clearOfShoulder = (x: number, y: number): number => {
     let top = -Infinity;
     for (let v = 0; v < bodyP.length; v += 3) {
@@ -2977,13 +3025,13 @@ export function drapePatternTunic(
         [neckOpenX + (sleeveStart - neckOpenX) * 0.5, shoulderInnerY * 0.55 + shoulderOuterY * 0.45],
         [sleeveStart, shoulderOuterY],
       ] as Pt2[]).map(([x, y]): Pt2 => [x, clearOfShoulder(x, y)])
-    : [
+    : ([
         [neckOpenX, shoulderInnerY],
         [neckOpenX + (sleeveStart - neckOpenX) * 0.5, shoulderInnerY * (isRobe ? 0.48 : 0.55) + shoulderOuterY * (isRobe ? 0.52 : 0.45)],
         [sleeveStart, shoulderOuterY],
         [sleeveStart + sleeveLen * 0.5, shoulderOuterY - (isRobe ? 0.013 : 0.008)],
         [sleeveTipX, shoulderOuterY - (isRobe ? 0.024 : 0.016)],
-      ];
+      ] as Pt2[]).map(([x, y], k): Pt2 => [x, shortSleeve && k < 2 ? clearOfShoulder(x, y) : y]);
 
   // Armhole closes cleanly below armpit and strictly above waistY;
   // for tapered or full billowing sleeves ensure upper-arm/elbow span stays generous without dipping into the belt band.
@@ -3048,6 +3096,10 @@ export function drapePatternTunic(
         tip: topPts[topPts.length - 1][0],
         underY: topPts[topPts.length - 1][1] - spec.sleeve.width,
         arms,
+        // The panel runs out past the shoulder joint, so its sleeve begins that much further down the arm.
+        // Begun at the joint, a short sleeve starts folded back inside the shoulder and never comes out clean.
+        // Sleeves cut to reach the elbow or beyond are measured from the joint and stay there.
+        along: shortSleeve ? Math.max(0, Math.min(chestHalf - Math.abs(arms[1].o[0]), elbowDistL - sleeveLen)) : 0,
       }
     : null;
 
@@ -3166,6 +3218,7 @@ export function drapePatternTunic(
   if (field.tipsOut(cloth.x, 0.0095, tipR)) {
     field.exactOut(cloth.x, 0.0085);
   }
+  if (sleeveInfo?.along) evenCuffs(cloth.x, mesh.T, sleeveInfo.side);
   fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 3, 0.35, 0.007);
   field.pushOut(cloth.x, 0.009);
   field.exactOut(cloth.x, 0.008);
