@@ -4,7 +4,9 @@ import {
   DoubleSide,
   LinearFilter,
   LinearMipmapLinearFilter,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
+  NoColorSpace,
   RepeatWrapping,
   RGBAFormat,
   SRGBColorSpace,
@@ -213,11 +215,58 @@ export function makeStrandTexture(seed: number, size = 256): DataTexture {
   return texture;
 }
 
+/** Single hairs along v: their colour, with how far each reaches in the alpha, and the relief they give. */
+function makeFineStrands(seed: number, size = 512): { map: DataTexture; normalMap: DataTexture } {
+  const tone = new Float32Array(size * size).fill(0.4), warmth = new Float32Array(size * size), height = new Float32Array(size * size), reach = new Float32Array(size * size).fill(0.1), wrap = (v: number): number => ((v % size) + size) % size;
+  let state = (seed * 48271) % 2147483647 || 1;
+  const rand = (): number => (state = (state * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 2600; i++) {
+    const x = rand() * size, y = Math.floor(rand() * size), length = size * (0.35 + 0.6 * rand()), half = 0.7 + 1.5 * rand() ** 2, bend = (rand() - 0.5) * size * 0.035, value = 0.36 + 0.64 * rand() ** 0.8, warm = rand() - 0.5, far = rand();
+    for (let row = 0; row < length; row++) {
+      const f = row / length, thin = half * Math.min(1, 6 * Math.sin(Math.PI * Math.min(0.999, f + 0.01))), middle = x + bend * 4 * f * (1 - f);
+      for (let c = Math.floor(middle - thin - 1); c <= middle + thin + 1; c++) {
+        const off = (c - middle) / (thin + 0.5), cover = Math.max(0, 1 - off * off), k = wrap(y + row) * size + wrap(c);
+        tone[k] += (value - tone[k]) * 0.8 * cover;
+        warmth[k] += (warm - warmth[k]) * cover;
+        height[k] = Math.max(0.55 * height[k], cover * (0.5 + 0.5 * value));
+        reach[k] += (far - reach[k]) * Math.sqrt(cover);
+      }
+    }
+  }
+  const color = new Uint8Array(size * size * 4), relief = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const k = y * size + x, at = (dx: number, dy: number): number => height[wrap(y + dy) * size + wrap(x + dx)], n = [1.1 * (at(-1, 0) - at(1, 0)), 1.1 * (at(0, -1) - at(0, 1)), 1], l = Math.hypot(...n);
+    for (const [c, tint] of [0.09, 0, -0.12].entries()) color[k * 4 + c] = Math.round(255 * Math.min(1, tone[k] * (1 + tint * warmth[k])));
+    color[k * 4 + 3] = Math.round(255 * (0.5 + 0.5 * reach[k]));
+    for (let c = 0; c < 3; c++) relief[k * 4 + c] = Math.round(127.5 + (127.5 * n[c]) / l);
+    relief[k * 4 + 3] = 255;
+  }
+  const [map, normalMap] = [color, relief].map((data, i) => {
+    const t = new DataTexture(data, size, size, RGBAFormat);
+    t.wrapS = t.wrapT = RepeatWrapping;
+    t.magFilter = LinearFilter;
+    t.minFilter = LinearMipmapLinearFilter;
+    t.generateMipmaps = true;
+    t.anisotropy = 8;
+    t.colorSpace = i ? NoColorSpace : SRGBColorSpace;
+    t.needsUpdate = true;
+    return t;
+  });
+  return { map, normalMap };
+}
+
+/** Gives grown hair single strands, frayed ends and a highlight that runs across it. The mesh carries how much of it is left in its colours. */
+export function fineLocks(locks: MeshPhysicalMaterial, seed: number): void {
+  Object.assign(locks, { ...makeFineStrands(seed), alphaTest: 0.5, roughness: 0.55, anisotropy: 0.7, specularIntensity: 0.5, envMapIntensity: 0.35 });
+  locks.normalScale.set(0.7, 0.7);
+  locks.needsUpdate = true;
+}
+
 export interface HumanMaterials {
   skin: MeshStandardMaterial;
   hair: MeshStandardMaterial;
   /** Hair grown from the scalp, and the thin layer under it that lets the skin show at the hairline. */
-  locks: MeshStandardMaterial;
+  locks: MeshPhysicalMaterial;
   scalp: MeshStandardMaterial;
   hat: MeshStandardMaterial;
   hatBand: MeshStandardMaterial;
@@ -279,7 +328,7 @@ export function makeMaterials(
   hair.side = DoubleSide;
 
   // Without the strokes the plain colour is the right one.
-  const locks = standard(textures ? palette.strands : palette.hair, 0.52), scalp = standard(textures ? palette.strands : palette.hair, 0.8);
+  const locks = new MeshPhysicalMaterial({ color: textures ? palette.strands : palette.hair, roughness: 0.52, metalness: 0, vertexColors: true }), scalp = standard(textures ? palette.strands : palette.hair, 0.8);
   if (textures) locks.map = scalp.map = textures.strands;
   locks.envMapIntensity = scalp.envMapIntensity = 0.3;
   Object.assign(scalp, { transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
@@ -353,6 +402,7 @@ export function makeMaterials(
       textures?.hair.dispose();
       textures?.shoe.dispose();
       textures?.strands.dispose();
+      if (locks.normalMap) { locks.map?.dispose(); locks.normalMap.dispose(); }
     },
   };
 }

@@ -15,6 +15,8 @@ export interface Shoulders {
   ridge: { y: number; z: number };
   /** Bones that move whatever is under a point, with their shares. */
   bones(p: V3): [bone: number, share: number][];
+  /** The same surface as one mesh without inner layers, for a solver to rest hair on. Open at the jaw and at the bottom. */
+  surface(): { points: Float32Array; tris: Uint32Array };
 }
 
 /** Gaps up to twice this wide are bridged, in metres. */
@@ -43,6 +45,36 @@ function spread(near: Float32Array, [nx, ny, nz]: V3, lo: V3, h: number): Float3
     }
   }
   return out.map(Math.sqrt);
+}
+
+/** The mesh where a lattice of heights goes through zero: a point in every cell it crosses, a square across every edge. */
+function skinOf(f: Float32Array, [nx, ny, nz]: V3, lo: V3, h: number): { points: Float32Array; tris: Uint32Array } {
+  const sy = nx, sz = nx * ny, cells = new Map<number, number>(), points: number[] = [], tris: number[] = [];
+  const corners = [0, 1, sy, sy + 1, sz, sz + 1, sz + sy, sz + sy + 1], edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+  for (let k = 0; k + 1 < nz; k++) for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) {
+    const c = k * sz + j * sy + i, v = corners.map((o) => f[c + o]), out = v.filter((x) => x > 0).length;
+    if (!out || out === 8) continue;
+    const sum = [0, 0, 0];
+    let m = 0;
+    for (const [a, b] of edges) if (v[a] > 0 !== v[b] > 0) {
+      const t = v[a] / (v[a] - v[b]);
+      m++;
+      for (let q = 0; q < 3; q++) sum[q] += ((a >> q) & 1) + t * (((b >> q) & 1) - ((a >> q) & 1));
+    }
+    cells.set(c, points.length / 3);
+    points.push(lo[0] + (i + sum[0] / m) * h, lo[1] + (j + sum[1] / m) * h, lo[2] + (k + sum[2] / m) * h);
+  }
+  for (let k = 1; k + 1 < nz; k++) for (let j = 1; j + 1 < ny; j++) for (let i = 1; i + 1 < nx; i++) {
+    const c = k * sz + j * sy + i, here = f[c] > 0;
+    for (const [d, u, w] of [[1, sy, sz], [sy, sz, 1], [sz, 1, sy]]) {
+      if (here === f[c + d] > 0) continue;
+      const q = [c, c - u, c - u - w, c - w].map((x) => cells.get(x));
+      if (q.some((x) => x === undefined)) continue;
+      const [a, b, e, g] = q as number[];
+      tris.push(...(here ? [a, e, b, a, g, e] : [a, b, e, a, e, g]));
+    }
+  }
+  return { points: Float32Array.from(points), tris: Uint32Array.from(tris) };
 }
 
 /** `bottom` is how far down the hair may reach. */
@@ -137,7 +169,7 @@ export function readShoulders(skull: Skull, worn: Iterable<BufferGeometry>, bott
   const even = (f: Float32Array): Float32Array => { for (let i = 0; i < 5; i++) f = blur(f, m); return f; };
   const total = even(held), shares = [...fields].map(([bone, f]) => [bone, even(f)] as const);
   return {
-    over, normal, ridge: crest,
+    over, normal, ridge: crest, surface: () => skinOf(height, n, lo, h),
     bones: (p) => {
       const read = find(m, cell, p), all = read(total);
       return all > 1e-9 ? shares.map(([bone, f]): [number, number] => [bone, read(f) / all]).filter(([, w]) => w > 0.004) : [];

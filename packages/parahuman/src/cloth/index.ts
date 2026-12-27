@@ -13,3 +13,5 @@ export type {
 } from './types';
 export { coverBody } from './tailoring';
 export { SurfaceGrid, weldSurface, splitTriangles, subdivide, subdividePoints, vertexNormals, weldedNormals } from './geometry';
+export type { HairStrips } from '../kernel/scalp-hair';
+export { settleStrips, type HairSettleOptions, type HairSettleResult } from './hair';

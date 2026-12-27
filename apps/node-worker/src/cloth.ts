@@ -4,6 +4,7 @@ import {
   coverBody,
   openClothDevice,
   settleCloth,
+  settleStrips,
   splitTriangles,
   SurfaceGrid,
   weldedNormals,
@@ -12,6 +13,7 @@ import {
   type ClothScene,
   type ClothSettleOptions,
   type ClothSettleResult,
+  type HairStrips,
 } from '@asset-studio/parahuman/cloth';
 import { encodePng } from '@asset-studio/parahuman/skin';
 import { renderProof, type ProofPart } from './cloth-proof';
@@ -33,18 +35,21 @@ async function openDevice() {
   return found;
 }
 
-async function settle(scene: ClothScene, options: ClothSettleOptions): Promise<ClothSettleResult> {
+/** Runs one solve on the graphics card and lets go of it again. */
+async function onCard<T>(solve: (context: { device: GPUDevice; deviceName: string }) => Promise<T>): Promise<T> {
   const { device, name } = await openDevice();
   const faults: string[] = [];
   device.onuncapturederror = (e) => faults.push(e.error.message);
   try {
-    const result = await settleCloth(scene, options, { device, deviceName: name });
+    const result = await solve({ device, deviceName: name });
     if (faults.length) throw new Error(`The graphics card reported a fault: ${faults[0].slice(0, 300)}`);
     return result;
   } finally {
     device.destroy();
   }
 }
+
+const settle = (scene: ClothScene, options: ClothSettleOptions): Promise<ClothSettleResult> => onCard((context) => settleCloth(scene, options, context));
 
 const bytes = (a: Float32Array) => Buffer.from(a.buffer, a.byteOffset, a.byteLength).toString('base64');
 
@@ -56,6 +61,11 @@ function words(value: unknown, name: string): ArrayBuffer {
 
 export async function handleCloth(method: string, params: Record<string, unknown>): Promise<unknown> {
   const options = (params.options ?? {}) as ClothSettleOptions;
+  if (method === 'parahuman.settle_cloth' && params.hair) {
+    const { strips, width, ground } = params.hair as HairStrips & { ground: Record<string, unknown> };
+    const hair = { strips, width, ground: { points: new Float32Array(words(ground.points, 'the ground under the hair')), tris: new Uint32Array(words(ground.tris, 'the ground under the hair')) } };
+    return onCard((context) => settleStrips(hair, {}, context));
+  }
   if (method === 'parahuman.settle_cloth') {
     const { garments, report } = await settle({
       positions: new Float32Array(words(params.positions, 'positions')),

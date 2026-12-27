@@ -38,6 +38,21 @@ export interface ScalpHairOptions {
   headBone?: number;
   /** What long hair lies on. It is not grown without. */
   ground?: Shoulders | null;
+  /** How far a solver moved the strips of `hairStrips`. Loose hair goes along with them. */
+  moved?: HairLay | null;
+  /** Fine strands with frayed ends, for a material that can show them. */
+  fine?: boolean;
+}
+
+/** How far each point of each strip has moved, in metres. */
+export type HairLay = V3[][];
+
+/** Strips of cloth that hang where loose hair hangs, for a solver to lay down. */
+export interface HairStrips {
+  /** `held` is how many points at the start stay with the head. */
+  strips: { path: V3[]; /** Along its width, and away from what it hangs over. */ side: V3[]; out: V3[]; held: number }[];
+  width: number;
+  ground: { points: Float32Array; tris: Uint32Array };
 }
 
 /** Lengths in metres, on a usual adult head. */
@@ -106,7 +121,7 @@ function hairline(skull: Skull, recede: number, nape: number): (p: V3) => number
   };
 }
 
-interface Lock { path: V3[]; up: V3[]; width: number; thick: number; shade: number; /** Share of the width left at the end. */ tip: number; /** 1 where nothing presses on it. */ free?: number[]; /** As wide and as light at its start as further on. */ even?: boolean; /** Keeps its width almost to the end. */ long?: boolean }
+interface Lock { path: V3[]; up: V3[]; width: number; thick: number; shade: number; /** Share of the width left at the end. */ tip: number; /** 1 where nothing presses on it. */ free?: number[]; /** As wide and as light at its start as further on. */ even?: boolean; /** Keeps its width almost to the end. */ long?: boolean; /** The fine short hair along the hairline. */ fringe?: boolean }
 
 /** Vertices and triangles being gathered into one mesh. */
 class Sheet {
@@ -115,6 +130,8 @@ class Sheet {
   readonly uvs: number[] = [];
   readonly colors: number[] = [];
   readonly indices: number[] = [];
+  /** Across the hair, for a highlight that is drawn out that way. Four numbers a vertex. */
+  readonly tangents: number[] = [];
   get count(): number { return this.positions.length / 3; }
   /** The eight strongest bones of every point. */
   private held(hang: (p: V3) => [number, number][]): NonNullable<HairMeshData['bones']> {
@@ -134,15 +151,15 @@ class Sheet {
   }
   done(name: string, materialKind: HairMeshData['materialKind'], hang?: (p: V3) => [number, number][]): HairMeshData {
     return {
-      ...(hang ? { bones: this.held(hang) } : {}),
+      ...(hang ? { bones: this.held(hang) } : {}), ...(this.tangents.length === 4 * this.count ? { tangents: Float32Array.from(this.tangents) } : {}),
       name, materialKind, positions: Float32Array.from(this.positions), normals: Float32Array.from(this.normals), uvs: Float32Array.from(this.uvs), colors: Float32Array.from(this.colors),
       indices: Uint32Array.from(this.indices), torsoBlend: new Float32Array(this.count),
     };
   }
 }
 
-function growLocks(skull: Skull, cut: Cut, opts: ScalpHairOptions, inside: (p: V3) => number, end: number): { locks: Lock[]; knots: V3[] } {
-  const { centre, half: [a, b, c], high, eyeY, size } = skull, { roots: sparse } = DETAIL[opts.quality ?? 'medium'], rnd = dice(7), hat = opts.hat, step = STEP * size;
+function growLocks(skull: Skull, cut: Cut, opts: ScalpHairOptions, inside: (p: V3) => number, end: number, sparse = DETAIL[opts.quality ?? 'medium'].roots): { locks: Lock[]; knots: V3[] } {
+  const { centre, half: [a, b, c], high, eyeY, size } = skull, rnd = dice(7), hat = opts.hat, step = STEP * size;
   const gap = (cut.reach && !cut.braids ? 0.019 : 0.0155) * size * sparse, width = cut.width * size * sparse ** 0.7, ground = isLongHair(opts.style) ? opts.ground : null, fall = opts.fall ?? 'style';
   const aside = cut.braids?.count === 2 ? [-1, 1] : [fall === 'front' ? 0.75 : 0];
   const knots = cut.bun ? [skull.on(unit([0, -cut.bun.drop, -1]), 0.012 * size)] : cut.braids ? aside.map((x) => skull.on(unit([0.95 * x, -0.62, x ? -0.55 : -1]), 0.014 * size)) : [];
@@ -239,7 +256,7 @@ function growLocks(skull: Skull, cut: Cut, opts: ScalpHairOptions, inside: (p: V
     const from = ground && !knot ? path.findIndex((q) => q[1] < eyeY - 0.3 * high) : -1;
     for (let pass = 0; pass < (from > 0 ? 16 : 2); pass++) for (let i = pass < 2 ? 1 : from; i + 1 < path.length; i++) path[i] = add(scale(path[i], 0.5), add(path[i - 1], path[i + 1]), 0.25);
     if (ground) for (let i = 1; i < path.length; i++) path[i] = clear(ground, path[i], 0.8 * (knot ? 0.006 * size : layer) * ease(eyeY - 0.1 * high, eyeY - 0.6 * high, path[i][1]));
-    locks.push({ path, up: ups, width: width * (root.small ? 0.55 : 0.8 + 0.45 * rnd()), thick: root.small ? 0.36 : 0.3, shade: rnd(), tip: knot ? 0.4 : ground ? 0.12 : 0.03, long: !knot && !!ground });
+    locks.push({ path, up: ups, width: width * (root.small ? 0.55 : 0.8 + 0.45 * rnd()), thick: root.small ? 0.36 : 0.3, shade: rnd(), tip: knot ? 0.4 : ground ? 0.12 : 0.03, long: !knot && !!ground, fringe: root.small });
   }
   if (hat) for (const l of locks) l.free = l.path.map((q) => ease(0.02 * size, -0.01 * size, q[1] - bandHeight(skull, hat, q[2])));
   return { locks, knots };
@@ -309,7 +326,7 @@ function braid(sheet: Sheet, ties: Sheet, skull: Skull, ground: Shoulders, knot:
 }
 
 /** A lock swells from its root and runs out to a point. Its underside is flatter than its top. */
-function layLock(sheet: Sheet, lock: Lock, sides: number, rings: number, size: number, dense = 0): void {
+function layLock(sheet: Sheet, lock: Lock, sides: number, rings: number, size: number, dense = 0, fine = false): void {
   const last = lock.path.length - 1, base = sheet.count, start = sides === 3 ? Math.PI / 2 : 0, broad = sides === 3 ? 1.15 : 1;
   const pick = (from: V3[], f: number): V3 => { const i = Math.min(last - 1, Math.floor(f)); return add(scale(from[i], 1 - f + i), from[i + 1], f - i); };
   const along = lock.path.reduce((s, q, i) => (i ? s + Math.hypot(...sub(q, lock.path[i - 1])) : 0), 0) / size;
@@ -323,7 +340,13 @@ function layLock(sheet: Sheet, lock: Lock, sides: number, rings: number, size: n
       const turn = start + ((s % sides) / sides) * 2 * Math.PI, c = Math.cos(turn), q = Math.sin(turn), under = q < -1e-6 ? 0.45 : 1;
       // Dark at the root and in the gaps between locks, lightest on top towards the end.
       const tone = Math.min(1, (lock.even ? 0.88 : lerp(0.46, 0.9, ease(0, lock.long ? 0.2 : 0.4, f))) * lerp(0.6, 1.08, clamp(0.5 + 0.5 * q)) * (0.84 + 0.3 * lock.shade));
-      sheet.put(add(add(p, b, c * g), u, q * under * k), unit(add(scale(b, c * k), u, sides === 3 && q < 0 ? -0.3 * g : (q * g) / under)), lock.shade * 7 + (c * 0.5 + 0.5) * 0.24, lock.shade + (f * along) / 0.2, tone, tone, tone);
+      const n = unit(add(scale(b, c * k), u, sides === 3 && q < 0 ? -0.3 * g : (q * g) / under)), at = lock.shade * 7 + (c * 0.5 + 0.5) * (fine ? Math.max(0.05, 8 * lock.width / size) : 0.24), v = lock.shade + (f * along) / 0.2;
+      // Locks that share some of the way they face catch the light as one head of hair. Their sides and ends thin out into strands.
+      if (fine) {
+        const m = unit(add(n, u, 0.8 * Math.max(0, q))), across = unit(cross(t, m)), way = Math.sign(dot(cross(t, u), b)) * (q < -1e-6 ? -1 : 1) || 1, tangent = scale(across, way);
+        sheet.tangents.push(...tangent, Math.sign(dot(cross(m, tangent), t)) || 1);
+        sheet.put(add(add(p, b, c * g), u, q * under * k), m, at, v, tone, tone, tone, lerp(1, 0.5, Math.max(0.55 * Math.abs(c) ** 3 * ease(0, 0.15, f), ease(Math.max(0.3, 1 - 0.13 / along / size), 1, f))));
+      } else sheet.put(add(add(p, b, c * g), u, q * under * k), n, at, v, tone, tone, tone);
     }
   }
   const row = sides + 1;
@@ -345,6 +368,19 @@ function coil(sheet: Sheet, skull: Skull, knot: V3, r: number, rings: number, si
     }
     layLock(sheet, { path, up, width: r * 0.42, thick: 0.71, shade: 0.3 + 0.2 * strand, tip: 0.6 }, sides, rings, skull.size);
   }
+}
+
+/** Thin single wisps that leave the mass of the hair and break its outline. */
+function strays(locks: Lock[], ground: Shoulders, size: number, count: number): Lock[] {
+  const rnd = dice(23), long = locks.filter((l) => l.long);
+  return Array.from({ length: long.length ? count : 0 }, () => {
+    const from = long[Math.floor(rnd() * long.length)], n = from.path.length, off = (rnd() - 0.5) * 0.03 * size, out = (0.003 + 0.007 * rnd()) * size, turn = 6.28 * rnd(), pace = (0.5 + rnd()) * 2.2;
+    const path = from.path.map((p, i) => {
+      const f = i / n, t = unit(sub(from.path[Math.min(n - 1, i + 1)], from.path[Math.max(0, i - 1)])), side = unit(cross(t, from.up[i])), grow = ease(0.05, 0.9, f);
+      return clear(ground, add(add(p, side, off * grow + 0.006 * size * Math.sin(turn + pace * 6.28 * f) * grow), from.up[i], out * ease(0, 0.2, f)), 0.004 * size);
+    });
+    return { ...from, path, width: (0.004 + 0.004 * rnd()) * size, thick: 0.3, shade: 0.3 + 0.7 * rnd(), tip: 0.1 };
+  });
 }
 
 /** What shows between the locks. Its colours carry how much of it covers the skin. */
@@ -374,20 +410,90 @@ function layScalp(skull: Skull, inside: (p: V3) => number, columns: number, hat?
   return sheet.done('hair.scalp', 'scalp');
 }
 
-/** The hair and the layer under it. */
-export function buildScalpHair(skull: Skull, opts: ScalpHairOptions): HairMeshData[] {
-  const own = CUTS[opts.style], detail = DETAIL[opts.quality ?? 'medium'], chosen = opts.part ?? 'style', inside = hairline(skull, opts.recede ?? 0, own.nape);
-  const cut: Cut = {
+/** Below this height the hair hangs free of the head. */
+const freeBelow = ({ eyeY, high }: Skull): number => eyeY - 0.28 * high;
+/** Distance between the points of a strip, and how much further apart strips are than the finest locks. */
+const ROW = 0.014, APART = 1.45;
+const spaced = (path: V3[], step: number): V3[] => {
+  const out = [path[0]];
+  let left = step;
+  for (let i = 1; i < path.length; i++) {
+    let from = path[i - 1], far = Math.hypot(...sub(path[i], from));
+    while (far >= left) { from = add(from, unit(sub(path[i], from)), left); out.push(from); far -= left; left = step; }
+    left -= far;
+  }
+  return out;
+};
+/** The part of a lock that hangs, in steps of `ROW`, with a little of what is still on the head. */
+const hanging = (skull: Skull, path: V3[]): V3[] => {
+  const i = path.findIndex((p) => p[1] < freeBelow(skull));
+  return i < 0 ? [] : spaced(path.slice(Math.max(0, i - 4)), ROW * skull.size);
+};
+
+function cutFor(opts: ScalpHairOptions): Cut {
+  const own = CUTS[opts.style], chosen = opts.part ?? 'style';
+  return {
     ...own, ...(chosen === 'style' ? {} : { part: { left: PART, center: 0, right: -PART, swept: null }[chosen] }),
     ...(chosen === 'swept' ? { sweep: 0.9, frontSweep: 0.9, front: 1.15 * own.front } : {}),
   };
+}
+
+/** The strips loose hair is laid with. The same at every quality, so a figure keeps its lay when that changes. */
+export function hairStrips(skull: Skull, opts: ScalpHairOptions): HairStrips | null {
+  const { ground } = opts;
+  if (opts.style !== 'loose' || !ground) return null;
+  const inside = hairline(skull, opts.recede ?? 0, CUTS[opts.style].nape), { locks } = growLocks(skull, cutFor(opts), { ...opts, wave: 0 }, inside, hairEnd(skull, opts.style, opts.length), APART);
+  const strips = locks.filter((l) => !l.fringe).map((l) => hanging(skull, l.path)).filter((p) => p.length > 6).map((path) => {
+    const out: V3[] = [], side = path.map((p, i) => {
+      const t = unit(sub(path[Math.min(path.length - 1, i + 1)], path[Math.max(0, i - 1)])), away = p[1] > ground.ridge.y + 0.06 * skull.size ? unit([p[0] - skull.centre[0], 0, p[2] - skull.centre[2] + 0.02]) : ground.normal(p), b = unit(cross(t, away));
+      out.push(cross(b, t));
+      return b;
+    });
+    return { path, side, out, held: 3 };
+  });
+  return { strips, width: 0.018 * skull.size, ground: ground.surface() };
+}
+
+/** Moves locks the way the strips beside them have moved. */
+function goAlong(skull: Skull, locks: Lock[], { strips }: HairStrips, moved: HairLay, ground: Shoulders, layers: number): void {
+  const at = (path: V3[], s: number): V3 => { const i = clamp(s, 0, path.length - 1), k = Math.min(path.length - 2, Math.floor(i)); return add(scale(path[k], 1 - i + k), path[k + 1], i - k); };
+  const row = ROW * skull.size, marks = [0, 5, 10, 18];
+  for (const l of locks) {
+    const own = hanging(skull, l.path);
+    if (own.length < 3) continue;
+    const near = strips.map(({ path }, k) => ({ k, far: marks.reduce((s, m) => s + Math.hypot(...sub(at(path, m), at(own, m))) ** 2, 0) / marks.length })).sort((a, b) => a.far - b.far).slice(0, 4);
+    const shares = near.map(({ far }) => 1 / (far + (0.006 * skull.size) ** 2) ** 1.5), all = shares.reduce((a, b) => a + b, 0);
+    const first = Math.max(0, l.path.findIndex((p) => p[1] < freeBelow(skull)) - 4);
+    let s = 0;
+    l.path = l.path.map((p, i) => {
+      if (i <= first) return p;
+      s += Math.hypot(...sub(p, l.path[i - 1])) / row;
+      let to = p;
+      near.forEach(({ k }, q) => { to = add(to, at(moved[k], s), shares[q] / all); });
+      return to;
+    });
+    for (let pass = 0; pass < 3; pass++) for (let i = first + 1; i + 1 < l.path.length; i++) l.path[i] = add(scale(l.path[i], 0.5), add(l.path[i - 1], l.path[i + 1]), 0.25);
+    l.path = l.path.map((p, i) => (i > first ? clear(ground, p, layers * (0.5 + 0.5 * l.shade) * ease(first, first + 10, i)) : p));
+    l.up = l.up.map((u, i) => (i > first + 8 && l.path[i][1] < ground.ridge.y + 0.05 * skull.size ? unit(add(scale(u, 0.4), ground.normal(l.path[i]), 0.6)) : u));
+  }
+}
+
+/** The hair and the layer under it. */
+export function buildScalpHair(skull: Skull, opts: ScalpHairOptions): HairMeshData[] {
+  const detail = DETAIL[opts.quality ?? 'medium'], cut = cutFor(opts), inside = hairline(skull, opts.recede ?? 0, cut.nape);
   const { eyeY, high, size } = skull, ground = isLongHair(opts.style) ? opts.ground : null, end = hairEnd(skull, opts.style, opts.length);
   if (isLongHair(opts.style) && !ground) return [];
   const { locks, knots } = growLocks(skull, cut, opts, inside, end), sheet = new Sheet(), ties = new Sheet();
+  if (opts.moved && ground) {
+    const made = hairStrips(skull, opts);
+    // A lay for other hair does not fit. Then it hangs as it grew.
+    if (made && made.strips.length === opts.moved.length) goAlong(skull, locks, made, opts.moved, ground, 0.012 * size);
+  }
+  if (opts.fine && ground) locks.push(...strays(locks, ground, size, { low: 0, medium: 40, high: 90 }[opts.quality ?? 'medium']));
   for (const l of locks) {
     const long = (l.path.length - 1) * STEP, piece = 0.0125 * detail.step * (knots.length ? 1.25 : 1);
-    if (l.long && long > 0.2) { const dense = Math.round(0.17 / piece); layLock(sheet, l, Math.min(5, detail.sides), dense + Math.ceil((long - 0.17) / (2.8 * piece)), size, dense); }
-    else layLock(sheet, l, detail.sides, clamp(Math.round(long / piece), 3, 28), size);
+    if (l.long && long > 0.2) { const dense = Math.round(0.17 / piece); layLock(sheet, l, Math.min(5, detail.sides), dense + Math.ceil((long - 0.17) / (2.8 * piece)), size, dense, opts.fine); }
+    else layLock(sheet, l, detail.sides, clamp(Math.round(long / piece), 3, 28), size, 0, opts.fine);
   }
   if (ground && cut.braids) for (const k of knots) braid(sheet, ties, skull, ground, k, opts.fall === 'front' || (knots.length > 1 && opts.fall !== 'behind'), cut.braids.width * size * (0.8 + 0.4 * (opts.volume ?? 0.5)), end, detail);
   const hang = ground ? (p: V3): [number, number][] => { const much = ease(eyeY - 0.75 * high, ground.ridge.y + 0.01 * size, p[1]); return much <= 0 ? [[opts.headBone ?? 0, 1]] : [[opts.headBone ?? 0, 1 - much], ...ground.bones(p).map(([bone, w]): [number, number] => [bone, w * much])]; } : undefined;

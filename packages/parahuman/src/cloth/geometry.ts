@@ -101,6 +101,20 @@ export function triangleArea(points: Points, a: number, b: number, c: number): n
   return 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
 }
 
+/** Leaves out triangles that come twice or would be a third one on an edge, which the solver refuses in cloth.
+ * Only for things that never move: a garment would get a hole there. */
+export function singleSheet(tris: Triangles): Uint32Array {
+  const out: number[] = [], faces = new Set<string>(), sides = new Map<string, number>();
+  for (let t = 0; t < tris.length; t += 3) {
+    const face = [tris[t], tris[t + 1], tris[t + 2]], name = [...face].sort((a, b) => a - b).join(), edges = face.map((v, k) => { const w = face[(k + 1) % 3]; return v < w ? `${v},${w}` : `${w},${v}`; });
+    if (faces.has(name) || edges.some((e) => (sides.get(e) ?? 0) > 1)) continue;
+    faces.add(name);
+    for (const e of edges) sides.set(e, (sides.get(e) ?? 0) + 1);
+    out.push(...face);
+  }
+  return Uint32Array.from(out);
+}
+
 /** Keep triangles the solver can invert. A folded coat can have coincident corners
  * with distinct indices, which has no area to stretch. The render mesh keeps them. */
 export function restTriangles(points: Points, tris: Triangles, minArea = 1e-12): Triangles {

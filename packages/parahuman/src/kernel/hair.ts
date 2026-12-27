@@ -13,7 +13,7 @@ import type { HumanParams } from '../params';
 import type { HumanQuality } from '../surfaces';
 import type { MorphEvaluation } from './types';
 import { buildHat, hatRoom, isHat } from './hatter';
-import { buildScalpHair, hairEnd, isLongHair, isScalpHair } from './scalp-hair';
+import { buildScalpHair, hairEnd, hairStrips, isLongHair, isScalpHair, type HairLay, type HairStrips, type ScalpHairOptions } from './scalp-hair';
 import { readShoulders } from './shoulders';
 import { pressUnder, readSkull } from './skull';
 
@@ -23,6 +23,8 @@ export interface HairMeshData {
   positions: Float32Array;
   normals: Float32Array;
   uvs: Float32Array;
+  /** Along u, with the side v is on. For materials that need to know which way the hair runs. */
+  tangents?: Float32Array;
   /** Three numbers a vertex, or four when some of it lets the skin show. */
   colors: Float32Array;
   indices: Uint32Array;
@@ -37,6 +39,8 @@ export interface HairMeshData {
 }
 
 export interface MpfbHairBundle {
+  /** The strips loose hair can be laid with. */
+  strips?: () => HairStrips | null;
   parts: HairMeshData[];
   stats: {
     style: string;
@@ -1005,7 +1009,7 @@ export function buildMpfbHair(
   quality: HumanQuality,
   _field?: BodyField,
   /** The finished body and clothes, for hair that hangs down on them, and the bone of the head. */
-  worn?: { meshes: Iterable<BufferGeometry>; headBone: number },
+  worn?: { meshes: Iterable<BufferGeometry>; headBone: number; moved?: HairLay | null },
 ): MpfbHairBundle {
   const t0 = performance.now();
   const style = params['style.hairStyle'];
@@ -1036,15 +1040,18 @@ export function buildMpfbHair(
   const rng = makeRng(913);
 
   const headwear = params['outfit.hat'] ?? 'none', hat = isHat(headwear) ? { style: headwear, crown: params['outfit.hatCrown'], brim: params['outfit.hatBrim'], haired: style !== 'bald', quality } : null;
+  let strips: (() => HairStrips | null) | undefined;
   const head = hat || isScalpHair(style) ? readSkull(morph) : null;
   if (head && hat) parts.push(...buildHat(head, hat));
 
   if (head && isScalpHair(style)) {
     const ground = isLongHair(style) && worn ? readShoulders(head, worn.meshes, hairEnd(head, style, params['style.hairLength'])) : null;
-    parts.push(...buildScalpHair(head, {
-      ground, headBone: worn?.headBone, fall: params['style.hairFall'],
+    const grown: ScalpHairOptions = {
+      ground, moved: worn?.moved, fine: style === 'loose', headBone: worn?.headBone, fall: params['style.hairFall'],
       style, part: partMode, length: params['style.hairLength'], volume, wave: params['style.hairWave'], recede: params['style.hairRecede'], quality, hat: hat && hatRoom(head, hat),
-    }));
+    };
+    parts.push(...buildScalpHair(head, grown));
+    if (ground) strips = () => hairStrips(head, grown);
   } else if (style === 'buzz') {
     const b = new HairGeomBuilder();
     b.addScalpCap(skull, {
@@ -1134,7 +1141,7 @@ export function buildMpfbHair(
   }
 
   return {
-    parts,
+    parts, strips,
     stats: {
       style,
       facialHair: facialStyle,

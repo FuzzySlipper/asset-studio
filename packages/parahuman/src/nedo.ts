@@ -7,7 +7,9 @@ import { wearsWaistcoat, type HumanParams, type ParamId } from './params';
 import { extractClothConstraints } from './kernel/cloth-constraints';
 import { isGuard } from './cloth/guards';
 import { isTailoredPiece } from './cloth/pieces';
-import { relayHair } from './kernel/builder';
+import { relayHair, stripsOf } from './kernel/builder';
+import type { HairLay, HairStrips } from './kernel/scalp-hair';
+import type { HairSettleResult } from './cloth/hair';
 import { bindToSkin, holdsNeck, looseSheet, mixSkin, recutPieces, sleeves } from './cloth/tailor';
 import { classifyMeshGarment } from './vdtm-export';
 
@@ -24,9 +26,17 @@ export interface NedoDrape {
   subdivisions?: Record<string, number>;
   /** Bone matrices of the pose the clothes settled in. Missing means the portrait pose. */
   pose?: string;
+  /** How loose hair came to rest on them. */
+  hair?: NedoHair;
 }
 
-export type NedoRunner = (scene: ClothScene, options: ClothSettleOptions, onProgress?: (fraction: number) => void) => Promise<ClothSettleResult>;
+/** How far each strip of hair moved. It fits only hair of the same shape, over the clothes it was laid on. */
+export interface NedoHair { source: string; /** Points in each strip. */ rows: number[]; moved: string }
+
+export interface NedoRunner {
+  (scene: ClothScene, options: ClothSettleOptions, onProgress?: (fraction: number) => void): Promise<ClothSettleResult>;
+  hair?: (strips: HairStrips) => Promise<HairSettleResult>;
+}
 
 const soft = new Set(['top', 'bottom', 'coat', 'waistcoat', 'cloak', 'tabard', 'poncho', 'apron']);
 
@@ -52,6 +62,16 @@ export function nedoSource(human: HumanModel): string {
     && !PIECES.has(id) && !(id === 'outfit.lapels' && value === 'soft') && !(id === 'outfit.waistcoat' && !wearsWaistcoat(human.params)))
     .map(([id, value]) => (id === 'outfit.lapels' || id === 'outfit.waistcoat' ? [id, 'cut'] : [id, value]) as [string, HumanParams[ParamId]]);
   return JSON.stringify([human.quality, human.clothQuality, shape.sort(([a], [b]) => a.localeCompare(b))]);
+}
+
+const hairSource = ({ params }: HumanModel): string => JSON.stringify((['style.hairStyle', 'style.hairPart', 'style.hairLength', 'style.hairVolume', 'style.hairRecede', 'style.hairFall'] as const).map((id) => params[id]));
+
+function readHair(human: HumanModel, hair: NedoHair | undefined): HairLay | null {
+  if (!hair || hair.source !== hairSource(human)) return null;
+  const all = decodePoints(hair.moved);
+  let at = 0;
+  if (all.length !== 3 * hair.rows.reduce((a, b) => a + b, 0) || !all.every(Number.isFinite)) return null;
+  return hair.rows.map((n) => Array.from({ length: n }, () => [all[at++], all[at++], all[at++]]));
 }
 
 /** The geometry each settled mesh was cut with. */
@@ -103,6 +123,36 @@ function portraitBones({ root, skeleton }: HumanModel): Float32Array {
   return mats;
 }
 
+/** Swap in new shapes. What a mesh was made with is kept for a reset. */
+function change(fresh: Map<Mesh, BufferGeometry>): void {
+  for (const [mesh, geo] of fresh) {
+    if (pattern.has(mesh)) mesh.geometry.dispose();
+    else pattern.set(mesh, mesh.geometry);
+    mesh.geometry = geo;
+  }
+}
+
+/** Lay loose hair down once on what the figure wears now, and show it. Returns null for hair that has no strips.
+ * Settle the clothes first, and keep the result with them in `NedoDrape.hair`. */
+export async function settleHair(human: HumanModel, host?: NedoRunner | null): Promise<NedoHair | null> {
+  const source = hairSource(human), strips = stripsOf(human.meshes);
+  if (!strips) return null;
+  const { openClothDevice, settleStrips } = await import('./cloth/index');
+  const local = await openClothDevice();
+  let result: HairSettleResult;
+  if (local) {
+    try { result = await settleStrips(strips, {}, { device: local.device }); } finally { local.device.destroy(); }
+  } else {
+    if (!host?.hair) throw new Error('Laying hair needs WebGPU in this browser or a Studio host that can do it.');
+    result = await host.hair(strips);
+  }
+  const { moved } = result;
+  if (moved.length !== strips.strips.length || moved.some((s, i) => s.length !== strips.strips[i].path.length)) throw new Error('Incomplete hair. It was left as it was.');
+  if (source !== hairSource(human)) return null;
+  change(relayHair(human.meshes, moved));
+  return { source, rows: moved.map((s) => s.length), moved: encodeWords(Float32Array.from(moved.flat(2))) };
+}
+
 /** Apply all layers together. A stale shirt on a different cut could explode even
  * when the two garments happen to have the same number of vertices. */
 export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
@@ -131,16 +181,9 @@ export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
     mesh.geometry = geo;
   }
   // Lapels, cuffs and buttons lie on the cloth, so they are cut again for its new shape.
-  const change = (fresh: Map<Mesh, BufferGeometry>): void => {
-    for (const [mesh, geo] of fresh) {
-      if (pattern.has(mesh)) mesh.geometry.dispose();
-      else pattern.set(mesh, mesh.geometry);
-      mesh.geometry = geo;
-    }
-  };
   change(recutPieces(human.meshes, human.params));
   // Long hair lies on all of that.
-  change(relayHair(human.meshes));
+  change(relayHair(human.meshes, readHair(human, drape.hair)));
   return true;
 }
 
@@ -173,13 +216,15 @@ export async function runNedo(scene: ClothScene, options: ClothSettleOptions, ho
 /** A runner that settles on a Studio host. `post` sends the JSON body and returns the JSON reply of
  * the Node worker's `parahuman.settle_cloth`. */
 export function hostNedoRunner(post: (body: string) => Promise<unknown>): NedoRunner {
-  return async ({ positions, indices, parts }, options) => {
+  const cloth: NedoRunner = async ({ positions, indices, parts }, options) => {
     const reply = await post(JSON.stringify({ positions: encodeWords(positions), indices: encodeWords(indices), parts, options })) as {
       garments: Record<string, { positions: string; subdivisions: number }>; report: ClothSettleReport;
     };
     const garments = Object.entries(reply.garments).map(([name, g]) => [name, { ...g, positions: decodePoints(g.positions) }]);
     return { garments: Object.fromEntries(garments), report: reply.report };
   };
+  cloth.hair = async ({ strips, width, ground }) => await post(JSON.stringify({ hair: { strips, width, ground: { points: encodeWords(ground.points), tris: encodeWords(ground.tris) } } })) as HairSettleResult;
+  return cloth;
 }
 
 /** Freeze the pose of one mesh. The result gives the model-space transform of each vertex of any

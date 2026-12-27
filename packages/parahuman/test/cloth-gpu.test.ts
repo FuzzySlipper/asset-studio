@@ -1,8 +1,12 @@
 /// <reference types="@webgpu/types" />
+import './node-file-reader';
 import { BoxGeometry, PlaneGeometry } from 'three';
 import { expect, it } from 'vitest';
 import { openClothDevice, settleCloth, type ClothPart, type ClothScene } from '../src/cloth/index';
-import { refineGarment } from '../src/nedo';
+import { singleSheet } from '../src/cloth/geometry';
+import { createHuman, type HumanParams } from '../src/index';
+import { refineGarment, settleNedoDrape } from '../src/nedo';
+import { initGnmPackFromDir } from '../src/node';
 
 // Dawn aborts the process if its entry object is collected.
 let gpu: GPU | undefined;
@@ -51,3 +55,21 @@ it('settles a skirt outside the body and returns every garment vertex first', as
   await expect(settleCloth({ ...scene, parts: scene.parts.slice(0, 1) }, {}, { device })).rejects.toThrow('no soft garment');
   device.destroy();
 }, 60_000);
+
+it('leaves out doubled faces and third faces on an edge, and nothing else', () => {
+  expect([...singleSheet([0, 1, 2, 2, 1, 3, 1, 2, 0, 1, 2, 4, 3, 1, 5])]).toEqual([0, 1, 2, 2, 1, 3, 3, 1, 5]);
+});
+
+it('settles a long skirt over boots made of several layers', async ({ skip }) => {
+  const found = await openDevice();
+  if (!found) return skip('no WebGPU adapter');
+  initGnmPackFromDir();
+  // Where their layers meet, the boots have edges with more than two triangles, which the solver refuses in cloth.
+  const params: Partial<HumanParams> = { 'frame.basis': 'gnm', 'outfit.top': 'shirt', 'outfit.bottom': 'long-skirt', 'outfit.shoes': 'laced-boots', 'outfit.belt': 'none', 'style.hairStyle': 'bald' };
+  const h = createHuman({ params, quality: 'low', textures: false }), kept: ClothScene[] = [];
+  await expect(settleNedoDrape(h, async (scene) => { kept.push(scene); throw new Error('kept'); }, { fit: 'loose' })).rejects.toThrow('kept');
+  const { garments } = await settleCloth(kept[0], { steps: 2, fit: 'loose' }, { device: found.device });
+  expect(garments['garment.skirt'].positions.every(Number.isFinite)).toBe(true);
+  h.dispose();
+  found.device.destroy();
+}, 120_000);

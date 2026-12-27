@@ -19,6 +19,8 @@ The solve runs in the browser when it has WebGPU. Browsers turn WebGPU off for p
 
 **Loose cloth · Settle again** (or **Fitted cloth**) indicates a finished settle. The tooltip names the graphics card, fabric and steps. Save the character to keep the settled vertices in `nedoDrape` alongside the recipe parameters. The editor, Motion Studio, GLB and proxy exports then reapply them in bind space with the original UVs, skeleton and weights. A loose garment is stored with its triangles split (`nedoDrape.subdivisions`), because folds need edges of about 1 cm. **Reset drape** restores the pattern. Changing the body or cut can invalidate a settle. Settle again or select **Use pattern** to discard an incompatible result.
 
+Loose hair (`style.hairStyle` set to `loose`) is laid down once more after the clothes, on top of them. The solver moves 60 or so hidden strips that hang where the hair hangs, and the locks go along with them (`cloth/hair.ts`). The result is kept in `nedoDrape.hair`, about 32 KB. Another hair shape makes it stale, and then the hair hangs as it grew until the next settle. If laying the hair fails, the settled clothes are kept.
+
 This is a single posed solve. For continuously animated cloth use the WebGPU Cloth Lab. The command below writes the VDTM proxy directly and is a separate optional step. It refuses a character whose cloth was already settled in Studio, because its proxy was exported with that cloth.
 
 ## Usage

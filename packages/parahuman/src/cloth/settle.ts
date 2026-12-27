@@ -9,6 +9,7 @@ import {
   pieces,
   relaxCreases,
   restTriangles,
+  singleSheet,
   subdivide,
   subdividePoints,
   vertexNormals,
@@ -330,7 +331,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
       const weld = weldPatternMesh(mesh.points, mesh.tris);
       const from = rest.length / 3;
       for (const v of weld.simPositions) rest.push(v);
-      for (const v of restTriangles(weld.simPositions, weld.simTriangles, 1e-9)) tris.push(v + from);
+      for (const v of singleSheet(restTriangles(weld.simPositions, weld.simTriangles, 1e-9))) tris.push(v + from);
       for (let i = 0; i < weld.simPositions.length / 3; i++) pins.push(1);
     }
   }

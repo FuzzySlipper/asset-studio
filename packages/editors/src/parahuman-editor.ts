@@ -12,6 +12,7 @@ import {
   applyNedoDrape,
   runNedo,
   resetNedoDrape,
+  settleHair,
   settleNedoDrape,
   type NedoDrape,
   type NedoRunner,
@@ -534,13 +535,18 @@ export function mountParahumanEditor(
     statusEl.style.display = 'none';
     settling = settleNedoDrape(target, (scene, opts, progress) => runNedo(scene, opts, nedoRunner, progress), { fit }, done => {
       if (current()) settleBtn.textContent = `Settling cloth… ${Math.round(done * 100)}%`;
-    }).then(result => {
+    }).then(async result => {
       if (!current()) return;
       if (!swapDrape(target, () => applyNedoDrape(target, result))) {
         nedoNotice = 'Cut changed · Settle again';
         return;
       }
       state.nedoDrape = result;
+      // Long loose hair comes to rest on the settled clothes. Without that it still hangs as it grew.
+      settleBtn.textContent = 'Laying hair…';
+      const hair = await settleHair(target, nedoRunner).catch(err => { console.warn('[parahuman] The hair was not laid down.', err); return null; });
+      if (!current()) return;
+      if (hair) state.nedoDrape = { ...result, hair };
       // The belt wraps the settled layers, which can differ from the
       // preliminary cut. Keep the live preview in sync with recipe reload.
       if (activePieces.belt) remountWardrobe();
