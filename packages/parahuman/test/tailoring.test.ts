@@ -356,6 +356,35 @@ describe('thick cloth', () => {
   }, 60_000);
 });
 
+describe('trousers and belts', () => {
+  const worn = (basis: 'mpfb' | 'gnm', params: Partial<HumanParams>) => createHuman({ params: { 'frame.basis': basis === 'gnm' ? gnm : 'mpfb', 'outfit.top': 'shirt', 'outfit.bottom': 'trousers', 'outfit.armor': 'none', 'outfit.shoes': 'barefoot', 'outfit.belt': 'none', ...params } });
+  /** Length of the cut through a mesh at one height, on the side of the left leg. */
+  const girth = (mesh: Mesh, y: number) => triangles(mesh).reduce((sum, t) => {
+    const at = [0, 1, 2].flatMap((k) => { const a = t[k], b = t[(k + 1) % 3]; return (a.y - y) * (b.y - y) < 0 ? [a.clone().lerp(b, (y - a.y) / (b.y - a.y))] : []; });
+    return at.length === 2 && at[0].x > 0 ? sum + at[0].distanceTo(at[1]) : sum;
+  }, 0);
+
+  it.each(['mpfb', 'gnm'] as const)('pass between the legs with room for the thighs on %s', (basis) => {
+    const usual = worn(basis, {}), full = worn(basis, { 'outfit.fullness': 1.5 });
+    const fork = (h: HumanModel) => triangles(h.meshes['garment.trousers']).flat().reduce((y, p) => (Math.abs(p.x) < 0.01 ? Math.min(y, p.y) : y), Infinity);
+    const y = fork(usual) - 0.08, skin = girth(usual.meshes['body.skin'], y);
+    expect(girth(usual.meshes['garment.trousers'], y) / skin).toBeGreaterThan(1.05);
+    expect(girth(full.meshes['garment.trousers'], y) / skin).toBeGreaterThan(1.25);
+    // The thighs all but touch there, so the skin is left out rather than let through.
+    for (const h of [usual, full]) {
+      const low = fork(h);
+      expect(triangles(h.meshes['body.skin']).filter((t) => t.every((p) => Math.abs(p.x) < 0.04 && p.y > low - 0.03 && p.y < low + 0.08))).toEqual([]);
+    }
+  }, 60_000);
+
+  it.each(['mpfb', 'gnm'] as const)('a belt lies flat on the shirt on %s', (basis) => {
+    const h = worn(basis, { 'outfit.belt': 'cinched' }), belt = h.meshes['garment.belt'], shirt = triangles(h.meshes['garment.shirt']).flat();
+    const box = belt.geometry.boundingBox ?? (belt.geometry.computeBoundingBox(), belt.geometry.boundingBox!), y = (box.min.y + box.max.y) / 2;
+    const near = shirt.filter((p) => Math.abs(p.y - y) < 0.02 && Math.abs(p.x) < box.max.x + 0.02), side = Math.max(...near.map((p) => p.x));
+    expect(box.max.x - side).toBeLessThan(0.012);
+  }, 60_000);
+});
+
 it.each(['mpfb', 'gnm'] as const)('a sleeveless top on %s goes over the shoulder, not through it', (basis) => {
   if (basis === 'gnm' && gnm !== 'gnm') return;
   for (const top of ['jerkin', 'tank'] as const) {

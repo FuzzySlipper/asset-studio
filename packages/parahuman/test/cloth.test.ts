@@ -7,12 +7,14 @@ import {
   contactSurface,
   coverBody,
   coveredBy,
+  drawUnder,
   easeShoulderGap,
   followCap,
   hemHeights,
   outerFaces,
   relaxCoatFolds,
   seatCoatShoulders,
+  wrapStrap,
 } from '../src/cloth/tailoring';
 import { refineGarment } from '../src/nedo';
 
@@ -94,6 +96,31 @@ describe('tailoring', () => {
     followCap(lining, tri([0, 1, 2], [0, 2, 3]), flat, turned);
     expect(gap(row(lining, 0), [-0.005, 0, 0])).toBeLessThan(1e-5);
     expect(gap(row(lining, 1), [-0.005, 0, -0.1])).toBeLessThan(1e-5);
+  });
+
+  it('draws cloth in under a belt only, and wraps the belt around what it finds', () => {
+    // An upright tube of rings 1 cm apart, 48 points each.
+    const tube = (radius: (y: number, a: number) => number, from: number, rings: number) => {
+      const p: number[] = [], t: number[] = [];
+      for (let r = 0; r < rings; r++) for (let k = 0; k < 48; k++) {
+        const a = (k * Math.PI) / 24, y = from + r * 0.01, q = radius(y, a);
+        p.push(Math.sin(a) * q, y, Math.cos(a) * q);
+        if (r) t.push((r - 1) * 48 + k, (r - 1) * 48 + ((k + 1) % 48), r * 48 + ((k + 1) % 48), (r - 1) * 48 + k, r * 48 + ((k + 1) % 48), r * 48 + k);
+      }
+      return { points: Float32Array.from(p), tris: Uint32Array.from(t) };
+    };
+    const round = (p: Float32Array, i: number) => Math.hypot(p[i * 3], p[i * 3 + 2]);
+    const belt = tube(() => 0.15, 1, 5).points, shirt = tube((_, a) => 0.18 + 0.006 * Math.cos(6 * a), 0.8, 45), was = Float32Array.from(shirt.points);
+    drawUnder(shirt.points, belt);
+    for (let i = 0; i < was.length / 3; i++) {
+      const y = was[i * 3 + 1];
+      expect(shirt.points[i * 3 + 1]).toBe(y);
+      if (y > 0.999 && y < 1.041) expect(round(shirt.points, i)).toBeLessThan(0.1495);
+      else expect(round(shirt.points, i)).toBeGreaterThan(0.14);
+      if (y < 0.92 || y > 1.12) expect(round(shirt.points, i)).toBeCloseTo(round(was, i), 5);
+    }
+    const wide = tube(() => 0.17, 0.8, 45), sleeve = { points: Float32Array.from(wide.points, (v, i) => (i % 3 === 0 ? v * 0.2 + 0.4 : v)), tris: wide.tris }, wrapped = wrapStrap(belt, [wide, sleeve]);
+    for (let i = 0; i < wrapped.length / 3; i++) expect(Math.abs(round(wrapped, i) - 0.1715)).toBeLessThan(0.001);
   });
 
   it('keeps only the outer side of a plate and finds the cloth beneath it', () => {

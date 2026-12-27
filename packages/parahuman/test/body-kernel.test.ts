@@ -257,6 +257,12 @@ function buildSyntheticAltPack(id = 'synthetic-alt'): ExternalBodyPack {
   };
 }
 
+/** A dressed figure has the skin of one level of detail, less the little that trousers hide between the legs. */
+function expectSkin(tris: number, whole: number): void {
+  expect(tris).toBeLessThanOrEqual(whole + 5);
+  expect(tris).toBeGreaterThan(whole * 0.98);
+}
+
 describe('BodyKernel swappable base-body architecture', () => {
   beforeAll(async () => {
     await initMpfbPacksFromDir();
@@ -462,16 +468,16 @@ describe('BodyKernel swappable base-body architecture', () => {
       expect(human.basis).toBe('metahuman');
       expect(human.rigProfile).toMatch(/^parahuman-metahuman-\d+-v1$/);
       const lowTriCount = (human.meshes['body.skin'].geometry.getIndex()?.count ?? 0) / 3;
-      expect(lowTriCount).toBe(9190);
+      expectSkin(lowTriCount, 9190);
 
       // Verify medium (27k tris) and full raw MetaHuman LOD0 high (108.8k tris!) quality switching
       human.setQuality('medium');
       const medTriCount = (human.meshes['body.skin'].geometry.getIndex()?.count ?? 0) / 3;
-      expect(medTriCount).toBe(27146);
+      expectSkin(medTriCount, 27146);
 
       human.setQuality('high');
       const highTriCount = (human.meshes['body.skin'].geometry.getIndex()?.count ?? 0) / 3;
-      expect(highTriCount).toBe(108820);
+      expectSkin(highTriCount, 108820);
 
       // Switch back to low for fast assertions + GLB export
       human.setQuality('low');
@@ -721,7 +727,7 @@ describe('BodyKernel swappable base-body architecture', () => {
     expect(human.basis).toBe('gnm');
     expect(human.rigProfile).toBe(MPFB_RIG_PROFILE);
     const original = human.meshes['body.skin'].geometry;
-    expect(original.index!.count / 3).toBeCloseTo(26756, -1);
+    expectSkin(original.index!.count / 3, 26756);
     const morph = gnmKernel.evaluateMorph(human.params);
     const fitted = gnmKernel.fitSkeleton(morph, human.params);
     for (const [quality, count] of [['low', 3140], ['high', 63496]] as const) {

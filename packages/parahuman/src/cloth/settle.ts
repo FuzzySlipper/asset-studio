@@ -24,6 +24,9 @@ import { SOLVER, solveCloth, type ClothFold, type ClothMaterialSpec, type ClothS
 import {
   clearBootCuffs,
   clearHardware,
+  drawUnder,
+  UNDER_BELT,
+  wrapStrap,
   clearInnerLayers,
   contactSurface,
   countLayerContacts,
@@ -67,7 +70,7 @@ const LOOSE_EDGE_M = 0.013;
 const SKIRT = /skirt|kilt|loincloth/;
 /** Garments whose hem hangs outside the boots. */
 const OVER_BOOTS = /garment\.(coat|skirt|kilt|robe)$/;
-/** Worn over the belt and the armour. */
+/** Worn over the armour. */
 const OUTERWEAR = new Set(['cloak', 'coat', 'poncho']);
 /** A tabard is cut to lie over the pauldrons, though the belt goes around it. */
 const overPlates = (garment: string) => OUTERWEAR.has(garment) || garment === 'tabard';
@@ -82,6 +85,8 @@ interface Garment {
   tris: Triangles;
   subdivisions: number;
   toSim: Uint32Array;
+  /** Solve vertices that belong to a sleeve. */
+  sleeves: Float32Array;
   start: number;
   count: number;
   report: ClothSettleResult['report']['parts'][number];
@@ -126,6 +131,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   const named = (name: string) => scene.parts.filter((p) => p.garmentName === name);
   const boots = joinPoints(scene, named('boots'));
   const beltPoints = joinPoints(scene, named('belt'));
+  // Loose cloth settles as if it wore no belt, which would only make it heap up. Afterwards the strap draws in what is under it.
   const belt = beltPoints && yRange(beltPoints);
   const armour = named('armor').filter((p) => !isGuard(p.name));
   const plates = joinPoints(scene, armour);
@@ -138,7 +144,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   // Bracers and greaves sit inside sleeves and boots, where there is no room to push cloth out.
   const torso = armour.filter((p) => !/bracer|greave/i.test(p.name));
   const torsoPlates = joinPoints(scene, torso);
-  const hardware = joinPoints(scene, [...named('belt'), ...armour.filter((p) => /pauldron/i.test(p.name))]);
+  const hardware = joinPoints(scene, armour.filter((p) => /pauldron/i.test(p.name)));
 
   const garments: Garment[] = [];
   const rest: number[] = [], tris: number[] = [], pins: number[] = [];
@@ -163,7 +169,6 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
       // Contact keeps layers on the side they start on, so sort them out before the solve.
       const inner = posedLayers.filter((l) => l.layer < layer).map((l) => l.surface);
       if (inner.length && garment !== 'top') clearInnerLayers(posed, mesh.tris, mergeSurfaces(inner), 0.005, true);
-      if (beltPoints && OUTERWEAR.has(garment)) liftOver(posed, mesh.tris, beltPoints, 0.01);
       if (torsoPlates && overPlates(garment)) liftOver(posed, mesh.tris, torsoPlates, 0.01);
       if (overBoots) clearBootCuffs(posed, boots, 0.012, 0.12);
       posedLayers.push({ layer, surface: contactSurface(posed, mesh.tris) });
@@ -238,8 +243,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
         const edge = boundaryVertices(count, solid);
         hold((h, v) => Boolean(edge[v]) && h >= yMax - 0.055 * height && Math.abs(points[v * 3]) < 0.078 * height);
       }
-      const inset = loose ? 0.006 : -0.004;
-      if (belt && garment === 'top') hold((h, v) => h >= belt[0] + inset && h <= belt[1] - inset && sleeves[v] < 0.5);
+      if (belt && !loose && garment === 'top') hold((h, v) => h >= belt[0] - 0.004 && h <= belt[1] + 0.004 && sleeves[v] < 0.5);
     } else if (garment === 'poncho' || (loose && garment === 'tabard')) {
       // Pin only the central neckline so the shoulders and upper arms round softly.
       hold((h, v) => h >= yMax - 0.022 && Math.abs(points[v * 3]) <= (garment === 'poncho' ? 0.13 : 0.09));
@@ -308,7 +312,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
     for (const v of pin) pins.push(v);
     for (const f of foldList) folds.push({ ...f, edge: [f.edge[0] + from, f.edge[1] + from], opposite: [f.opposite[0] + from, f.opposite[1] + from] });
     garments.push({
-      part, layer, before, tris: faces, subdivisions, toSim, start: from, count,
+      part, layer, before, tris: faces, subdivisions, toSim, sleeves, start: from, count,
       report: {
         name: part.name, garmentName: garment, layerOrder: layer, verts: part.vertCount, simVerts: count, tris: part.triCount,
         collapsedTriangles: (simFaces.length - solid.length) / 3, weldedSeams: weld.weldedSeams, blockedFoldWelds: weld.blockedFoldWelds,
@@ -320,13 +324,12 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   const clothVerts = rest.length / 3, clothFaces = tris.length / 3;
   const edge = edgeSum / Math.max(1, tris.length);
 
-  // Loose cloth gathers over a belt and swings against the boots, so they join the solve as cloth
-  // that never moves. Armour often starts out touching the cloth and would trap it, so outerwear
+  // Loose cloth swings against the boots, so they join the solve as cloth that never moves. Armour often starts out touching the cloth and would trap it, so outerwear
   // meets it the way it meets the body.
   const bootTop = boots ? yRange(boots)[1] : -Infinity;
   const swings = garments.some((g) => (OVER_BOOTS.test(g.part.name) || g.part.garmentName === 'cloak') && yRange(g.before)[0] < bootTop + 0.12);
   if (loose) {
-    for (const part of [...named('belt'), ...(swings ? named('boots') : [])]) {
+    for (const part of swings ? named('boots') : []) {
       const mesh = partMesh(scene, part);
       const weld = weldPatternMesh(mesh.points, mesh.tris);
       const from = rest.length / 3;
@@ -403,6 +406,10 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
     settled.set(g, points);
   }
 
+  if (loose && beltPoints) for (const g of garments) {
+    if (g.part.garmentName === 'top') drawUnder(settled.get(g)!, beltPoints, Uint8Array.from(g.toSim, (v) => (g.sleeves[v] > 0.2 ? 1 : 0)));
+  }
+
   const clearance = Math.max(0.003, (options.layerClearanceMm ?? 7) / 1000);
   const ordered = [...garments].sort((a, b) => a.layer - b.layer);
   const under = (g: Garment) => ordered.filter((o) => o.layer < g.layer);
@@ -467,6 +474,21 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
       });
     }
     clearInnerLayers(points, g.tris, mergeSurfaces([...surfaces, ...inner.flatMap(laidOn)]), clearance, name === 'coat' || loose, 4 ** g.subdivisions);
+  }
+  if (loose && beltPoints) {
+    // The belt goes on over the settled clothes, and a waistcoat or coat over the belt.
+    const belted = garments.filter((g) => UNDER_BELT.has(g.part.garmentName)).map((g) => ({ points: settled.get(g)!, tris: g.tris }));
+    // A strap can have points along its two rims only, and the coat would dip in between.
+    let wrapped = wrapStrap(beltPoints, belted), faces: Triangles = Uint32Array.from(named('belt').flatMap((p, k, all) => {
+      const from = all.slice(0, k).reduce((n, q) => n + q.vertCount, 0);
+      return [...partMesh(scene, p).tris].map((v) => v + from);
+    }));
+    for (let n = 0; n < 3 && meanEdge(wrapped, faces) > 0.008; n++) {
+      const finer = subdivide(wrapped.length / 3, faces);
+      wrapped = subdividePoints(wrapped, finer.parents);
+      faces = finer.tris;
+    }
+    for (const g of garments) if (OUTERWEAR.has(g.part.garmentName) || g.part.garmentName === 'waistcoat') clearHardware(settled.get(g)!, g.tris, wrapped, 0.004);
   }
   for (const g of guards.length ? garments : []) {
     const points = settled.get(g)!, hold = holds.get(g.part);

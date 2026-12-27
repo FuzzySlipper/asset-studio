@@ -572,12 +572,22 @@ export const shoes = new WeakMap<BufferGeometry, ShoeOnFoot>();
 /** The shoes a figure wears, and what trousers do at their tops. */
 const shod = new WeakMap<Mesh, { legs: 'over' | 'tucked'; worn: { form: ShoeOnFoot['forms'][number]; outside: SurfaceGrid; bones: number[] }[] }>();
 
-/** Leave out the skin inside a shoe. A shoe has a shape of its own, which the foot would come through. */
-function hideFeet(skin: BufferGeometry, { hides }: ShoeOnFoot): void {
-  const p = skin.attributes.position.array, t = skin.index!.array, hidden = Uint8Array.from({ length: p.length / 3 }, (_, v) => Number(hides(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]))), keep: number[] = [];
+/** Leave out skin that no one can see. A shoe has a shape of its own, which the foot would come through, and between
+ * the legs, where the thighs all but touch, there is no room for cloth to pass. */
+function hideSkin(skin: BufferGeometry, hides: ((x: number, y: number, z: number) => boolean)[]): void {
+  if (!hides.length) return;
+  const p = skin.attributes.position.array, t = skin.index!.array, hidden = Uint8Array.from({ length: p.length / 3 }, (_, v) => Number(hides.some((h) => h(p[v * 3], p[v * 3 + 1], p[v * 3 + 2])))), keep: number[] = [];
   for (let i = 0; i < t.length; i += 3) if (!(hidden[t[i]] && hidden[t[i + 1]] && hidden[t[i + 2]])) keep.push(t[i], t[i + 1], t[i + 2]);
   whole.set(skin, Uint32Array.from(t));
   skin.setIndex(new BufferAttribute(Uint32Array.from(keep), 1));
+}
+
+/** The skin between the legs. It follows from the body alone, so another cut or finer cloth leaves the skin as it is. */
+function betweenLegs({ skeleton }: SkinnedMesh, height: number): (x: number, y: number) => boolean {
+  const i = skeleton.bones.findIndex((b) => b.name === 'thigh_l');
+  if (i < 0) return () => false;
+  const hip = new Vector3().setFromMatrixPosition(new Matrix4().copy(skeleton.boneInverses[i]).invert()).y;
+  return (x, y) => Math.abs(x) < 0.03 * height && y > hip - 0.13 * height && y < hip + 0.01 * height;
 }
 
 /** Hang trousers over the shoes or tuck them in, and let them move with the shoes there. */
@@ -633,7 +643,8 @@ export function addTailoredPieces(meshes: Meshes, params: HumanParams, materials
     }
   }
   tuckLayers(meshes, (m) => m.geometry);
-  if (shoe) hideFeet(skin.geometry, shoe);
+  const legwear = Object.keys(meshes).some((name) => LEGWEAR.test(name));
+  hideSkin(skin.geometry, [...(shoe ? [shoe.hides] : []), ...(legwear ? [betweenLegs(skin, params['frame.height'])] : [])]);
 }
 
 /** Cut the pieces again after their garments took a new shape. Returns the geometry each piece now needs. */

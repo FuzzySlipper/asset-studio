@@ -2,6 +2,8 @@ import { Box3, Vector3, type BufferGeometry, type SkinnedMesh } from 'three';
 import { getSkinnedVertex8, type HumanModel } from '@asset-studio/parahuman';
 
 const SAMPLES = 64;
+/** Belt models stand out as far as a finger is thick. Worn, their relief is pressed this much flatter. */
+const FLAT = 0.5;
 const axes = Array.from({ length: SAMPLES }, (_, i) => {
   const a = 2 * Math.PI * i / SAMPLES;
   return { x: Math.sin(a), z: Math.cos(a) };
@@ -9,7 +11,7 @@ const axes = Array.from({ length: SAMPLES }, (_, i) => {
 
 /** Wrap a taut band around cross-sections of the actual dressed waist.
  * Support planes bridge small folds without tracing the belt through them.
- * The front hardware and strap thickness retain their authored relief.
+ * The front hardware and the strap keep the shape of their relief, but lie flatter.
  */
 export function fitBeltContour(human: HumanModel, parts: BufferGeometry[], waistY: number): void {
   const box = new Box3();
@@ -145,7 +147,7 @@ export function fitBeltContour(human: HumanModel, parts: BufferGeometry[], waist
       const radii = planes.map(row => radius(row, x / r, z / r));
       const slope = Math.max(-step * 0.36, Math.min(step * 0.36, (radii[4] - radii[0]) * 0.5));
       const target = Math.max(...radii.map((v, k) => v - offsets[k] * slope)) + slope * h;
-      const dr = target - inner;
+      const dr = target + (r - inner) * FLAT - r;
       pos.setX(i, pos.getX(i) + dr * x / r);
       pos.setZ(i, pos.getZ(i) + dr * z / r);
     }

@@ -11,6 +11,7 @@ import { relayHair, stripsOf } from './kernel/builder';
 import type { HairLay, HairStrips } from './kernel/scalp-hair';
 import type { HairSettleResult } from './cloth/hair';
 import { bindToSkin, holdsNeck, looseSheet, mixSkin, recutPieces, sleeves } from './cloth/tailor';
+import { UNDER_BELT, wrapStrap } from './cloth/tailoring';
 import { classifyMeshGarment } from './vdtm-export';
 
 /** Drapes saved before the browser solver carry only the first group of fields. */
@@ -123,6 +124,18 @@ function portraitBones({ root, skeleton }: HumanModel): Float32Array {
   return mats;
 }
 
+function wrapBelt(meshes: HumanModel['meshes']): Map<Mesh, BufferGeometry> {
+  const belt = meshes['garment.belt'] as Mesh | undefined;
+  const clothes = Object.values(meshes).filter((m) => m.geometry.index && !isTailoredPiece(m.name) && UNDER_BELT.has(classifyMeshGarment(m.name)));
+  if (!belt || !clothes.length) return new Map();
+  const geo = (pattern.get(belt) ?? belt.geometry).clone(), at = geo.attributes.position.array as Float32Array;
+  at.set(wrapStrap(at, clothes.map((m) => ({ points: m.geometry.attributes.position.array as Float32Array, tris: m.geometry.index!.array as Uint32Array }))));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  geo.computeBoundingBox();
+  return new Map([[belt, geo]]);
+}
+
 /** Swap in new shapes. What a mesh was made with is kept for a reset. */
 function change(fresh: Map<Mesh, BufferGeometry>): void {
   for (const [mesh, geo] of fresh) {
@@ -180,6 +193,8 @@ export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
     pattern.set(mesh, mesh.geometry);
     mesh.geometry = geo;
   }
+  // The belt goes around the clothes as they lie now.
+  change(wrapBelt(human.meshes));
   // Lapels, cuffs and buttons lie on the cloth, so they are cut again for its new shape.
   change(recutPieces(human.meshes, human.params));
   // Long hair lies on all of that.

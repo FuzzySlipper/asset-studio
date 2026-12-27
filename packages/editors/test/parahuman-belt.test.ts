@@ -55,7 +55,7 @@ describe('dressed belt contour', () => {
     const p = strap.attributes.position;
     expect(p.getZ(128)).toBeCloseTo(.142, 4);
     expect(p.getZ(0) - p.getZ(256)).toBeCloseTo(.0066, 4);
-    expect(buckle.attributes.position.getZ(0) - p.getZ(128)).toBeCloseTo(.016, 4);
+    expect(buckle.attributes.position.getZ(0) - p.getZ(128)).toBeCloseTo(.008, 4);
   });
 
   it('uses the inner leather edge when outer and inner vertices land in different angular bins', () => {
@@ -65,17 +65,17 @@ describe('dressed belt contour', () => {
     const p = outer.attributes.position;
     for (let i = 48; i < 96; i++) {
       const radius = Math.hypot(p.getX(i), p.getZ(i));
-      expect(radius).toBeGreaterThan(.146);
-      expect(radius).toBeLessThan(.149);
+      expect(radius).toBeGreaterThan(.1445);
+      expect(radius).toBeLessThan(.147);
     }
   });
 
-  it('sits over the shirt, beneath an open coat, preserving the leather thickness', () => {
+  it('sits over the shirt, beneath an open coat, at half the thickness of the model', () => {
     const strap = rings([0.16, 0.166]);
     fitBeltContour(waist(), [strap], 1);
     const p = strap.attributes.position;
     expect(p.getZ(128)).toBeCloseTo(0.142, 4);
-    expect(p.getZ(192) - p.getZ(128)).toBeCloseTo(0.006, 4);
+    expect(p.getZ(192) - p.getZ(128)).toBeCloseTo(0.003, 4);
     expect(p.getX(144)).toBeCloseTo(0.142, 4);
   });
 

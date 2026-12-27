@@ -139,19 +139,20 @@ export interface Cut {
 }
 
 /** Extra cloth along and around the limb at one point of a garment. */
-function allowance({ garment, name, belt, covered }: Cut, y: number, sleeve: number, top: number, bottom: number): [number, number] {
+function allowance({ garment, name, belt, covered }: Cut, y: number, sleeve: number, top: number, bottom: number, fork: number): [number, number] {
   const mix = (a: number, b: number) => a + (b - a) * sleeve;
   // Leave the yoke smooth: cloth cannot gather above the line it hangs from.
   const yoke = clamp((top - 0.1 - y) / 0.08);
   if (garment === 'top') {
     const [length, width] = covered ? [0.04, 0] : [0.22, 0.12];
-    if (!belt) return [mix(0.03 * yoke, length), mix(0.12 * yoke, width)];
-    if (y < belt[1]) return [mix(0, length), mix(0.3, width)];
-    const blouse = Math.min(yoke, clamp((y - belt[1]) / 0.03));
-    return [mix(0.22 * blouse, length), mix(0.2 * Math.max(blouse, 0.15), width)];
+    return [mix(0.03 * yoke, length), mix(0.12 * yoke, width)];
   }
   if (garment === 'bottom') {
-    if (!/skirt|kilt|loincloth/.test(name)) return [0.05, 0.02];
+    if (!/skirt|kilt|loincloth/.test(name)) {
+      // Trousers are loose in the leg. Spare cloth in the seat has nowhere to go and bunches between the legs.
+      const leg = clamp((fork - 0.02 - y) / 0.12);
+      return [0.05 * leg, 0.1 * leg];
+    }
     return [0, 0.2 * clamp((top - y) / 0.12)];
   }
   if (garment === 'cloak' || garment === 'poncho') return [0, 0.1 * clamp((top - y) / 0.06)];
@@ -180,6 +181,9 @@ export function cutSpare(points: Points, tris: Triangles, cut: Cut, amount: numb
     top = Math.max(top, points[v * 3 + 1]);
     bottom = Math.min(bottom, points[v * 3 + 1]);
   }
+  // Trouser legs part at the lowest point of the center seam.
+  let fork = top;
+  if (cut.garment === 'bottom') for (const v of tris) if (Math.abs(points[v * 3]) < 0.01) fork = Math.min(fork, points[v * 3 + 1]);
   const edges = new Float32Array(faces * 4);
   let along: Float32Array = new Float32Array(faces), around: Float32Array = new Float32Array(faces);
   for (let f = 0; f < faces; f++) {
@@ -206,7 +210,7 @@ export function cutSpare(points: Points, tris: Triangles, cut: Cut, amount: numb
     const dot = (u: number[], v: number[]) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
     edges.set([dot(t, a), dot(s, a), dot(t, b), dot(s, b)], f * 4);
     const y = (points[i * 3 + 1] + points[j * 3 + 1] + points[k * 3 + 1]) / 3;
-    const [u, v] = allowance(cut, y, (sleeves[i] + sleeves[j] + sleeves[k]) / 3, top, bottom);
+    const [u, v] = allowance(cut, y, (sleeves[i] + sleeves[j] + sleeves[k]) / 3, top, bottom, fork);
     const free = cut.held ? 1 - (cut.held[i] + cut.held[j] + cut.held[k]) / 3 : 1;
     along[f] = 1 + amount * u * free;
     around[f] = 1 + amount * v * free;

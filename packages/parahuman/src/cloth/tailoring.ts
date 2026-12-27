@@ -171,15 +171,15 @@ export function clearBootCuffs(panel: Points, boots: Points, gap = 0.006, most =
   }
 }
 
-/** Keep outerwear at least 10 mm outside nearby belts and pauldrons, measured from the spine. */
-export function clearHardware(points: Points, tris: Triangles, hardware: Points): void {
+/** Keep outerwear `gap` outside nearby pauldrons or a belt, measured from the spine. */
+export function clearHardware(points: Points, tris: Triangles, hardware: Points, gap = 0.01): void {
   const grid = new PointGrid(hardware);
   const need = new Float32Array(points.length / 3);
   let any = false;
   for (let i = 0; i < need.length; i++) {
     const [hit] = grid.closest(points[i * 3], points[i * 3 + 1], points[i * 3 + 2], 0.03);
     if (!hit) continue;
-    const reach = Math.hypot(hardware[hit.id * 3], hardware[hit.id * 3 + 2]) + 0.01;
+    const reach = Math.hypot(hardware[hit.id * 3], hardware[hit.id * 3 + 2]) + gap;
     need[i] = Math.max(0, reach - Math.hypot(points[i * 3], points[i * 3 + 2]));
     any ||= need[i] > 1e-4;
   }
@@ -189,6 +189,109 @@ export function clearHardware(points: Points, tris: Triangles, hardware: Points)
     points[i * 3] *= 1 + lift / r;
     points[i * 3 + 2] *= 1 + lift / r;
   });
+}
+
+const BINS = 48;
+
+/** Garments a belt goes around. */
+export const UNDER_BELT: ReadonlySet<string> = new Set(['top', 'bottom', 'tabard']);
+
+/** The inner side of a strap that goes around the body: its middle, and its radius all the way round at its lower and
+ * upper edge. A buckle only ever stands further out, so it does not count. */
+function insideOf(strap: Points) {
+  const [low, high] = yRange(strap), middle = (low + high) / 2;
+  const box = [0, 2].map((c) => {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = c; i < strap.length; i += 3) { lo = Math.min(lo, strap[i]); hi = Math.max(hi, strap[i]); }
+    return (lo + hi) / 2;
+  });
+  const turn = (x: number, z: number) => ((Math.atan2(x, z) / (2 * Math.PI) + 1) % 1) * BINS;
+  const edges = [0, 1].map((k) => {
+    const inner = new Float64Array(BINS).fill(Infinity);
+    for (let i = 0; i < strap.length; i += 3) {
+      if (strap[i + 1] > middle !== Boolean(k)) continue;
+      const x = strap[i] - box[0], z = strap[i + 2] - box[1], bin = Math.round(turn(x, z)) % BINS;
+      inner[bin] = Math.min(inner[bin], Math.hypot(x, z));
+    }
+    return inner.map((r, b) => {
+      for (let d = 0; d < BINS / 4; d++) {
+        const near = Math.min(inner[(b + d) % BINS], inner[(b - d + BINS) % BINS]);
+        if (Number.isFinite(near)) return near;
+      }
+      return r;
+    });
+  });
+  /** A value given all the way round at both edges, read at one turn and height. */
+  const read = (rows: ArrayLike<number>[], u: number, y: number) => {
+    const b = Math.floor(u) % BINS, t = u - Math.floor(u), up = clamp((y - low) / Math.max(1e-6, high - low));
+    const at = (k: number) => rows[k][b] * (1 - t) + rows[k][(b + 1) % BINS] * t;
+    return at(0) * (1 - up) + at(1) * up;
+  };
+  return { low, high, middle, box, turn, edges, read };
+}
+
+/** Wrap a strap around the clothes it is worn over, as they are now. Pulled tight, it bridges the hollows. */
+export function wrapStrap(strap: Points, clothes: { points: Points; tris: Triangles }[], gap = 0.0015): Points {
+  const { low, high, box, turn, edges, read } = insideOf(strap), out = Float32Array.from(strap);
+  // Sleeves hang beside the waist, further out than any cloth under the strap.
+  const beyond = Math.max(...edges.flatMap((e) => [...e])) + 0.05;
+  const move = edges.map((edge, k) => {
+    const y = low + (high - low) * (k ? 0.8 : 0.2), reach = new Float64Array(BINS * 2).fill(-Infinity);
+    for (const { points: p, tris } of clothes) for (let f = 0; f < tris.length; f++) {
+      const a = tris[f] * 3, b = tris[f % 3 === 2 ? f - 2 : f + 1] * 3, da = p[a + 1] - y, db = p[b + 1] - y;
+      if (da * db > 0 || da === db) continue;
+      const at = da / (da - db), x = p[a] + (p[b] - p[a]) * at - box[0], z = p[a + 2] + (p[b + 2] - p[a + 2]) * at - box[1];
+      if (Math.hypot(x, z) > beyond) continue;
+      for (let q = 0; q < reach.length; q++) reach[q] = Math.max(reach[q], x * Math.sin((q * Math.PI) / BINS) + z * Math.cos((q * Math.PI) / BINS));
+    }
+    return edge.map((r, b) => {
+      let to = Infinity;
+      for (let q = 0; q < reach.length; q++) {
+        const facing = Math.cos((q * Math.PI) / BINS - (b * 2 * Math.PI) / BINS);
+        if (facing > 0.2) to = Math.min(to, reach[q] / facing);
+      }
+      return Number.isFinite(to) && to > 0.03 ? to + gap - r : 0;
+    });
+  });
+  for (let i = 0; i < out.length; i += 3) {
+    const x = strap[i] - box[0], z = strap[i + 2] - box[1], k = 1 + read(move, turn(x, z), strap[i + 1]) / Math.max(1e-6, Math.hypot(x, z));
+    out[i] = box[0] + x * k;
+    out[i + 2] = box[1] + z * k;
+  }
+  return out;
+}
+
+/** Draw cloth in under a strap that goes around the body, and let the pull fade out over `reach` above and below it.
+ * Cloth that already lies inside the strap stays where it is. Points marked in `skip`, such as sleeves, are left alone. */
+export function drawUnder(points: Points, strap: Points, skip?: Uint8Array, reach = 0.07): void {
+  const { low, high, middle, box, turn, edges, read } = insideOf(strap);
+  const count = points.length / 3, pull = new Float32Array(count), excess = new Float32Array(count), at = new Float32Array(count);
+  const sum = [0, 1].map(() => new Float64Array(BINS)), n = [0, 1].map(() => new Float64Array(BINS));
+  for (let v = 0; v < count; v++) {
+    const y = points[v * 3 + 1];
+    if (skip?.[v] || y < low - reach || y > high + reach) continue;
+    const x = points[v * 3] - box[0], z = points[v * 3 + 2] - box[1], b = Math.floor((at[v] = turn(x, z))) % BINS;
+    excess[v] = Math.max(0, Math.hypot(x, z) - read(edges, at[v], y) + 0.001);
+    for (const k of [0, 1]) if (Math.abs(y - (k ? high : low)) < 0.008) for (let d = -2; d <= 2; d++) {
+      sum[k][(b + d + BINS) % BINS] += excess[v];
+      n[k][(b + d + BINS) % BINS]++;
+    }
+  }
+  for (let v = 0; v < count; v++) {
+    const y = points[v * 3 + 1], off = Math.max(low - y, y - high);
+    if (skip?.[v] || off > reach) continue;
+    if (off <= 0) { pull[v] = excess[v]; continue; }
+    // Beyond the strap the cloth moves by what its edge moved, so it keeps its folds and the shape of the hips.
+    const k = y > middle ? 1 : 0, b = Math.floor(at[v]) % BINS, t = at[v] - Math.floor(at[v]), mean = (q: number) => sum[k][q] / Math.max(1, n[k][q]);
+    const far = clamp(off / 0.012), f = off / reach;
+    pull[v] = (excess[v] * (1 - far) + (mean(b) * (1 - t) + mean((b + 1) % BINS) * t) * far) * (1 - f * f * (3 - 2 * f));
+  }
+  for (let v = 0; v < pull.length; v++) {
+    if (!(pull[v] > 0)) continue;
+    const x = points[v * 3] - box[0], z = points[v * 3 + 2] - box[1], k = 1 - pull[v] / Math.hypot(x, z);
+    points[v * 3] = box[0] + x * k;
+    points[v * 3 + 2] = box[1] + z * k;
+  }
 }
 
 /** Which points of a garment lie just under a plate or strap. */
