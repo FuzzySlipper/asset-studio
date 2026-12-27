@@ -14,6 +14,10 @@
       "types": "./dist/cloth/index.d.ts",
       "import": "./dist/cloth/index.js"
     },
+    "./light": {
+      "types": "./dist/light/index.d.ts",
+      "import": "./dist/light/index.js"
+    },
     "./paint": {
       "types": "./dist/paint/index.d.ts",
       "import": "./dist/paint/index.js"

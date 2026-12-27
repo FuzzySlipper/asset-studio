@@ -36,6 +36,7 @@ import {
   listReferenceWigs,
   loadReferenceWig,
 } from '@asset-studio/parahuman/node';
+import { makeLightCopy } from '@asset-studio/parahuman/light';
 import {
   blendArtOverSkin,
   decodeLineSet,
@@ -55,6 +56,7 @@ import {
   skinPlacement,
   toRgb,
   validateSkinStyle,
+  type RasterImage,
   type ExportPartRange,
   type SkinLineSet,
   type SkinStyle,
@@ -381,6 +383,25 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         onlyVisible,
         maxWeights: maxWeights ?? null,
       };
+    }
+
+    case 'parahuman.light_copy': {
+      const { in: figure, out: outPath } = params as { in?: string; out?: string };
+      if (!figure || !outPath) throw new Error('parahuman.light_copy requires params.in and params.out');
+      const pictures = new Map<number, RasterImage>();
+      for (const p of (params.pictures ?? []) as { index: number; width: number; height: number; path: string }[]) {
+        const data = new Uint8Array(fs.readFileSync(p.path));
+        if (data.length !== 4 * p.width * p.height) throw new Error(`Picture ${p.index} is not ${p.width} by ${p.height} RGBA pixels`);
+        pictures.set(p.index, { width: p.width, height: p.height, channels: 4, data });
+      }
+      const { glb, report } = await makeLightCopy(new Uint8Array(fs.readFileSync(figure)), {
+        triangles: Number(params.triangles) || undefined,
+        picture: Number(params.picture) || undefined,
+        cleanFace: params.cleanFace !== false,
+        pictures,
+      });
+      fs.writeFileSync(outPath, glb);
+      return report;
     }
 
     case 'parahuman.export_vdtm': {

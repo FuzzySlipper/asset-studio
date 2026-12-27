@@ -497,7 +497,7 @@ func runFeed(args []string) error {
 }
 
 func runParahuman(args []string) error {
-	const usage = "usage: studio parahuman <bodies|presets|inspect|export-glb|export-vdtm|fit-ref> [flags]\n  bodies   Select, save and export project-approved bodies (studio parahuman bodies --help)"
+	const usage = "usage: studio parahuman <bodies|presets|inspect|export-glb|export-vdtm|light-copy|fit-ref> [flags]\n  bodies   Select, save and export project-approved bodies (studio parahuman bodies --help)"
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -506,6 +506,9 @@ func runParahuman(args []string) error {
 	subArgs := args[1:]
 	if sub == "bodies" {
 		return runBodies(subArgs)
+	}
+	if sub == "light-copy" {
+		return runLightCopy(subArgs)
 	}
 	repoRoot := findRepoRoot()
 	worker := nodeworker.New(repoRoot)
@@ -835,7 +838,7 @@ func runParahuman(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown parahuman subcommand %q (expected bodies|presets|inspect|export-glb|export-vdtm|fit-ref)", sub)
+		return fmt.Errorf("unknown parahuman subcommand %q (expected bodies|presets|inspect|export-glb|export-vdtm|light-copy|fit-ref)", sub)
 	}
 }
 
