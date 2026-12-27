@@ -15,6 +15,7 @@ import {
   relaxCoatFolds,
   seatCoatShoulders,
   wrapStrap,
+  partLegs,
 } from '../src/cloth/tailoring';
 import { refineGarment } from '../src/nedo';
 
@@ -96,6 +97,28 @@ describe('tailoring', () => {
     followCap(lining, tri([0, 1, 2], [0, 2, 3]), flat, turned);
     expect(gap(row(lining, 0), [-0.005, 0, 0])).toBeLessThan(1e-5);
     expect(gap(row(lining, 1), [-0.005, 0, -0.1])).toBeLessThan(1e-5);
+  });
+
+  it('parts trouser legs in a wedge below the seam, and leaves the seam alone', () => {
+    // Two legs, 1 cm squares. They share the middle column above the fork at y = 0 and are apart below it.
+    const p: number[] = [], t: number[] = [], id = new Map<string, number>();
+    const at = (leg: number, i: number, j: number) => {
+      const key = i === 0 && j >= 0 ? `seam ${j}` : `${leg} ${i} ${j}`;
+      if (!id.has(key)) { id.set(key, p.length / 3); p.push(leg * (i * 0.01 + (j < 0 && i === 0 ? 0.004 : 0)), j * 0.01, 0); }
+      return id.get(key)!;
+    };
+    for (const leg of [1, -1]) for (let i = 0; i < 12; i++) for (let j = -20; j < 10; j++) {
+      const [a, b, c, d] = [at(leg, i, j), at(leg, i + 1, j), at(leg, i, j + 1), at(leg, i + 1, j + 1)];
+      t.push(a, b, c, b, d, c);
+    }
+    const rest = Float32Array.from(p), points = Float32Array.from(p);
+    // Let the legs touch below the fork.
+    for (const [key, v] of id) if (/^-?1 0 /.test(key)) points[v * 3] = 0;
+    const before = Float32Array.from(points);
+    partLegs(points, Uint32Array.from(t), rest, 0, 1.75, new Uint8Array(rest.length / 3));
+    for (let j = 0; j < 10; j++) expect([...points.subarray(id.get(`seam ${j}`)! * 3, id.get(`seam ${j}`)! * 3 + 3)]).toEqual([...before.subarray(id.get(`seam ${j}`)! * 3, id.get(`seam ${j}`)! * 3 + 3)]);
+    const gap = [-1, -2, -3, -4].map((j) => points[id.get(`1 0 ${j}`)! * 3] - points[id.get(`-1 0 ${j}`)! * 3]);
+    gap.forEach((g, k) => expect(g).toBeGreaterThan(k ? gap[k - 1] - 1e-4 : 0.004));
   });
 
   it('draws cloth in under a belt only, and wraps the belt around what it finds', () => {

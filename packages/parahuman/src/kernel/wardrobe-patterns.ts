@@ -13,6 +13,7 @@
 
 import { clearInnerLayers, contactSurface, mergeSurfaces } from '../cloth/tailoring';
 import { BodyField, Cloth } from './drape';
+import { tailorsForm } from './tailors-form';
 import { inspectGarmentCoverage, type GarmentCoverageReport } from './cover';
 import { DEFAULT_PARAMS, type HumanParams } from '../params';
 import {
@@ -244,7 +245,8 @@ export function drapePatternTrousers(
   // front to back, which pulls the cloth tight and lets the body through at the seam.
   const hipGirth = trunkGirth(hipY);
   const fork = clampRange(rawUpperThighHalf - crotchHalf, 0.055 * hipGirth, 0.095 * hipGirth);
-  const forkY = crotchY - (0.009 + 0.006 * fullness) * H;
+  // Jeans sit close. Other trousers have a low seat, which hangs clear of the body.
+  const forkY = crotchY - (isJeans ? 0.009 + 0.006 * fullness : 0.02 + 0.01 * fullness) * H;
   /** How far a panel reaches past the center line at one height. */
   const reach = (y: number): number => {
     if (y >= hipY) return 0;
@@ -541,7 +543,9 @@ export function drapePatternTrousers(
   }
 
   // Push any starting points cleanly outside body SDF before draping
-  field.exactOut(P0, 0.012);
+  // Jeans show the body. Other trousers hang over a smooth form of it.
+  const form = isJeans ? field : new BodyField(tailorsForm(bodyP, bodyTris, forkY, H), bodyTris, 0.018, 0.14);
+  form.exactOut(P0, 0.012);
 
   const cloth = new Cloth(
     { P: P0, tris: Tsim },
@@ -580,7 +584,7 @@ export function drapePatternTrousers(
     for (let s = 0; s < substeps; s++) {
       cloth.step(1 / (60 * substeps), {
         gravity: [0, -9.8 * k, 0],
-        sdf: field,
+        sdf: form,
         floorY: 0.004,
         steps: 1,
         selfHit: t > 0.25 && s === substeps - 1,
@@ -589,13 +593,13 @@ export function drapePatternTrousers(
   }
 
   const tipR = Math.max(0.036, h * 1.5);
-  field.exactOut(cloth.x, 0.0075);
-  for (let k = 0; k < 4 && field.tipsOut(cloth.x, 0.0085, tipR); k++) {
-    field.exactOut(cloth.x, 0.0075);
+  form.exactOut(cloth.x, 0.0075);
+  for (let k = 0; k < 4 && form.tipsOut(cloth.x, 0.0085, tipR); k++) {
+    form.exactOut(cloth.x, 0.0075);
   }
-  const crossings = smoothCrumples(field, cloth.x, Tsim, 0.0075);
-  if (field.tipsOut(cloth.x, 0.0085, tipR)) {
-    field.exactOut(cloth.x, 0.0075);
+  const crossings = smoothCrumples(form, cloth.x, Tsim, 0.0075);
+  if (form.tipsOut(cloth.x, 0.0085, tipR)) {
+    form.exactOut(cloth.x, 0.0075);
   }
 
   // Pack 4 flat sewing panels [LF | LB | RF | RB] into [0, 1]^2. The fork is squeezed into the width the

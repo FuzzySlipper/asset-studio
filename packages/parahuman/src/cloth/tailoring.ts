@@ -14,6 +14,42 @@ export function yRange(points: Points): [number, number] {
   return [lo, hi];
 }
 
+/**
+ * Tidy where trouser legs part. Four panels meet there, so the cloth pinches, and where the legs touch a little below
+ * the seam the gap above looks like a hole. Iron the cloth beside the seam and part the legs in a plain wedge under it.
+ */
+export function partLegs(points: Points, tris: Triangles, rest: Points, fork: number, height: number, fixed: ArrayLike<number>): void {
+  const n = points.length / 3, legs = new Uint8Array(n), edges = new Map<number, number[]>();
+  let leg = Uint8Array.from({ length: tris.length / 3 }, (_, t) => (rest[tris[t * 3] * 3] + rest[tris[t * 3 + 1] * 3] + rest[tris[t * 3 + 2] * 3] > 0 ? 1 : 2));
+  tris.forEach((a, i) => {
+    const b = tris[i % 3 === 2 ? i - 2 : i + 1], key = Math.min(a, b) * n + Math.max(a, b);
+    edges.set(key, [...(edges.get(key) ?? []), Math.floor(i / 3)]);
+  });
+  // A crumpled triangle can lie across the middle. It belongs to the leg around it.
+  for (let pass = 0; pass < 4; pass++) {
+    const votes = new Int8Array(leg.length);
+    for (const [a, b] of edges.values()) if (b !== undefined) { votes[a] += leg[b] === 1 ? 1 : -1; votes[b] += leg[a] === 1 ? 1 : -1; }
+    leg = leg.map((l, t) => (votes[t] > 0 ? 1 : votes[t] < 0 ? 2 : l));
+  }
+  tris.forEach((v, i) => { legs[v] |= leg[Math.floor(i / 3)]; });
+  const near = (v: number): boolean => Math.abs(points[v * 3]) < 0.06 * height && Math.abs(points[v * 3 + 1] - fork) < 0.06 * height && !fixed[v];
+  relaxCreases(points, tris, Uint8Array.from(legs, (leg, v) => (leg !== 3 && near(v) ? 1 : 0)), 30);
+  const seam = Array.from(legs.keys()).filter((v) => legs[v] === 3 && near(v)).map((v) => [points[v * 3 + 2], points[v * 3 + 1]]).sort((a, b) => a[0] - b[0]);
+  if (seam.length < 2) return;
+  const low = Math.min(...seam.map((s) => s[1]));
+  for (let v = 0; v < n; v++) {
+    if (legs[v] === 3 || !legs[v] || fixed[v] || Math.abs(points[v * 3]) > 0.06 * height || points[v * 3 + 1] < low - 0.08 * height) continue;
+    const z = Math.max(seam[0][0], Math.min(seam[seam.length - 1][0], points[v * 3 + 2]));
+    const k = Math.max(1, seam.findIndex((s) => s[0] >= z)), [z0, y0] = seam[k - 1], [z1, y1] = seam[k];
+    const below = y0 + ((y1 - y0) * (z - z0)) / Math.max(1e-6, z1 - z0) - points[v * 3 + 1];
+    if (below <= 0) continue;
+    // The wedge closes again further down, where the legs find their own distance.
+    const gap = Math.min(0.4 * below, 0.018) * Math.max(0, Math.min(1, (points[v * 3 + 1] - low + 0.08 * height) / (0.05 * height)));
+    const side = legs[v] === 1 ? 1 : -1;
+    if (side * points[v * 3] < gap) points[v * 3] = side * gap;
+  }
+}
+
 /** Untangle locally stretched collar edges before rest lengths are recorded.
  *
  * When both ends of a short lapel edge land on opposite sides of the shoulder the

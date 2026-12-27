@@ -7,6 +7,7 @@ import { encodeWords } from '../src/nedo';
 import { traceEdges } from '../src/paint/edges';
 import { figureScene } from '../src/paint/figure';
 import { readRelief } from '../src/paint/relief';
+import { tailorsForm } from '../src/kernel/tailors-form';
 import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
 
 const coat: Partial<HumanParams> = {
@@ -376,6 +377,38 @@ describe('trousers and belts', () => {
       expect(triangles(h.meshes['body.skin']).filter((t) => t.every((p) => Math.abs(p.x) < 0.04 && p.y > low - 0.03 && p.y < low + 0.08))).toEqual([]);
     }
   }, 60_000);
+
+  it.each(['mpfb', 'gnm'] as const)('hang over a smooth form of the hips on %s', (basis) => {
+    // A skirt leaves the skin between the legs in place.
+    const h = worn(basis, { 'outfit.bottom': 'skirt' }), skin = h.meshes['body.skin'].geometry, tris = skin.index!.array;
+    const body = Float32Array.from(skin.attributes.position.array), t = worn(basis, {});
+    const fork = triangles(t.meshes['garment.trousers']).flat().reduce((y, p) => (Math.abs(p.x) < 0.01 ? Math.min(y, p.y) : y), Infinity);
+    const form = tailorsForm(body, tris, fork, h.params['frame.height']);
+    /** How far the front dips behind a straight line from side to side, at most, over the seat. */
+    const dip = (points: Float32Array) => {
+      let most = 0;
+      for (let y = fork + 0.03; y < fork + 0.12; y += 0.01) {
+        const front = new Float64Array(11).fill(-Infinity);
+        for (let i = 0; i < tris.length; i += 3) {
+          const [a, b, c] = [tris[i] * 3, tris[i + 1] * 3, tris[i + 2] * 3], [ax, ay, bx, by, cx, cy] = [a, b, c].flatMap((v) => [points[v], points[v + 1]]);
+          if (Math.min(ay, by, cy) > y || Math.max(ay, by, cy) < y) continue;
+          const area = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+          for (let q = 0; q <= 10; q++) {
+            const x = (q - 5) * 0.02 + 1e-5, u = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / area, w = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / area;
+            if (u >= 0 && w >= 0 && u + w <= 1) front[q] = Math.max(front[q], u * points[a + 2] + w * points[b + 2] + (1 - u - w) * points[c + 2]);
+          }
+        }
+        const at = [...front.keys()].filter((q) => front[q] > -1);
+        for (const l of at) for (const r of at) for (const m of at) if (l < m && m < r) most = Math.max(most, front[l] + ((front[r] - front[l]) * (m - l)) / (r - l) - front[m]);
+      }
+      return most;
+    };
+    expect(dip(form)).toBeLessThan(0.6 * dip(body));
+    // It fills out the hips and nothing else.
+    const moved = Array.from({ length: body.length / 3 }, (_, v) => v).filter((v) => Math.hypot(form[v * 3] - body[v * 3], form[v * 3 + 1] - body[v * 3 + 1], form[v * 3 + 2] - body[v * 3 + 2]) > 1e-6);
+    expect(moved.length).toBeGreaterThan(50);
+    expect(moved.every((v) => Math.abs(body[v * 3 + 1] - fork) < 0.35 && Math.abs(body[v * 3]) < 0.13 * h.params['frame.height'] + 0.01)).toBe(true);
+  }, 120_000);
 
   it.each(['mpfb', 'gnm'] as const)('a belt lies flat on the shirt on %s', (basis) => {
     const h = worn(basis, { 'outfit.belt': 'cinched' }), belt = h.meshes['garment.belt'], shirt = triangles(h.meshes['garment.shirt']).flat();
