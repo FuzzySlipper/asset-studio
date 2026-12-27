@@ -124,6 +124,13 @@ func (v *voxelImage) png(flip bool) ([]byte, error) {
 // voxelReferences are the pictures to show beside the views of a proof sheet: those that are given, over those that the file has kept.
 func voxelReferences(doc *voxelkit.Document, given map[string]*string, kept bool, model, kit, piece string) (map[string][]byte, error) {
 	out := map[string][]byte{}
+	asked := kept
+	for _, path := range given {
+		asked = asked || *path != ""
+	}
+	if asked && model == "" && piece == "" {
+		return nil, fmt.Errorf("render: reference art goes with --model or --piece")
+	}
 	if kept {
 		if piece != "" {
 			if kit == "" && len(doc.Kits) > 0 {
@@ -150,12 +157,10 @@ func voxelReferences(doc *voxelkit.Document, given map[string]*string, kept bool
 			}
 		}
 	}
-	asked := false
 	for view, path := range given {
 		if *path == "" {
 			continue
 		}
-		asked = true
 		img, err := readVoxelImage("render", *path)
 		if err != nil {
 			return nil, err
@@ -163,9 +168,6 @@ func voxelReferences(doc *voxelkit.Document, given map[string]*string, kept bool
 		if out[view], err = img.png(false); err != nil {
 			return nil, err
 		}
-	}
-	if asked && model == "" && piece == "" && len(doc.Models) == 0 {
-		return nil, fmt.Errorf("render: reference art goes with --model or --piece")
 	}
 	return out, nil
 }

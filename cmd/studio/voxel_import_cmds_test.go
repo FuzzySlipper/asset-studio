@@ -196,6 +196,9 @@ func TestVoxelRenderTakesReferences(t *testing.T) {
 	if out, err := run("--model", "drum", "--refs", "--out", "none.png"); err == nil || !strings.Contains(out, "no references") {
 		t.Errorf("%v %s", err, out)
 	}
+	if out, err := run("--ref", "sprite.png", "--out", "none.png"); err == nil || !strings.Contains(out, "--model or --piece") {
+		t.Errorf("%v %s", err, out)
+	}
 	height := func(name string, args ...string) int {
 		t.Helper()
 		if out, err := run(append([]string{"--model", "drum", "--out", name}, args...)...); err != nil {
