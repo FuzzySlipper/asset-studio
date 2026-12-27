@@ -20,6 +20,31 @@ const make = (params: Partial<HumanParams>): HumanModel => createHuman({
   params: { 'frame.basis': 'gnm', 'outfit.top': 'none', 'outfit.bottom': 'none', 'outfit.shoes': 'barefoot', 'outfit.belt': 'none', ...params }, quality: 'low', textures: false,
 });
 const headOf = (basis: string, params: Partial<HumanParams> = {}): Skull => readSkull(getBodyKernel(basis).evaluateMorph({ ...DEFAULT_PARAMS, ...params, 'frame.basis': basis as HumanParams['frame.basis'] }));
+/** Average width in millimetres of the strip along the parting that no lock covers. */
+const bareParting = (skull: Skull, [locks, scalp]: HairMeshData[], part: number): number => {
+  const { centre, half: [a, b, c] } = skull;
+  const top = ({ positions: q, indices }: HairMeshData, u: number[]): number => {
+    let far = 0;
+    for (let i = 0; i < indices.length; i += 3) {
+      const [o, e, f] = [0, 1, 2].map((k) => [0, 1, 2].map((d) => q[indices[i + k] * 3 + d] - (k ? q[indices[i] * 3 + d] : centre[d])));
+      const h = [u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]], det = e[0] * h[0] + e[1] * h[1] + e[2] * h[2];
+      if (Math.abs(det) < 1e-14) continue;
+      const v = -(o[0] * h[0] + o[1] * h[1] + o[2] * h[2]) / det, g = [-(o[1] * e[2] - o[2] * e[1]), -(o[2] * e[0] - o[0] * e[2]), -(o[0] * e[1] - o[1] * e[0])], w = (u[0] * g[0] + u[1] * g[1] + u[2] * g[2]) / det;
+      if (v >= 0 && w >= 0 && v + w <= 1) far = Math.max(far, (f[0] * g[0] + f[1] * g[1] + f[2] * g[2]) / det);
+    }
+    return far;
+  };
+  const places = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7];
+  return places.reduce((sum, z) => {
+    let wide = 1;
+    for (const s of [-1, 1]) for (let mm = 1; mm < 30; mm++) {
+      const x = part * a * 0.95 * (0.85 + 0.15 * z) + (s * mm) / 1000, d = [x, b * Math.sqrt(1 - (x / a) ** 2 - z * z), z * c], l = Math.hypot(...d), u = d.map((v) => v / l);
+      if (top(locks, u) > top(scalp, u)) break;
+      wide++;
+    }
+    return sum + wide / places.length;
+  }, 0) / skull.size;
+};
 const tris = (parts: HairMeshData[]): number => parts.reduce((n, p) => n + p.indices.length / 3, 0);
 
 describe('hair grown from the scalp and hats formed on the head', () => {
@@ -72,6 +97,15 @@ describe('hair grown from the scalp and hats formed on the head', () => {
         if (z > centre[2] + 0.75 * skull.half[2] && y < eyeY + 0.1 * high && Math.abs(x) < 0.45 * skull.half[0]) face++;
       }
       expect(face, name).toBe(0);
+    }
+  });
+
+  it.each(BODIES)('starts the locks close to the parting on the %s head', (basis) => {
+    const skull = headOf(basis);
+    for (const [style, part] of [['short', 0.42], ['side-parted', 0.42], ['low-bun', 0]] as const) {
+      const bare = bareParting(skull, buildScalpHair(skull, { style, quality: 'medium' }), part);
+      if (process.env.HAIR_REPORT) console.log('PART', basis, style, bare.toFixed(1), 'mm');
+      expect(bare, style).toBeLessThan(9);
     }
   });
 
