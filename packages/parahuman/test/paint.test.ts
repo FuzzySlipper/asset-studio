@@ -8,6 +8,7 @@ import {
   type PaintedSurface, type PaintFrame, type PaintScene, type PaintSurface, type Vec3,
 } from '../src/paint/index';
 import { hexToSrgb, srgbToLab } from '../src/paint/color';
+import { behindRim } from '../src/paint/hairline';
 import { paintLocks } from '../src/paint/locks';
 
 const SMALL = { skinSize: 512, wearSize: 256, sliceMs: 1e9 };
@@ -202,6 +203,30 @@ describe('painted figures', () => {
     expect(own.map).toBe(strands);
     human.dispose();
   });
+
+  it.each([['short', {}], ['side-parted', { 'style.hairPart': 'swept' }], ['low-bun', {}]])('paints the scalp up to where %s hair grows and no further', async (style, more) => {
+    const human = createHuman({ quality: 'medium', textures: false, params: { 'frame.basis': figures.gnm ? 'gnm' : 'mpfb', 'style.hairStyle': style, 'style.hairColor': '#2a1a10', 'outfit.top': 'tunic', ...more } });
+    const scene = figureScene(human), skin = scene.surfaces.find((s) => s.kind === 'skin')!, { eyeL, crownY, hairline } = scene.frame, behind = behindRim(hairline!);
+    const cap = human.meshes['hair.scalp'].geometry.getAttribute('position').array;
+    for (let i = 0; i < cap.length; i += 3) expect(behind(cap.subarray(i, i + 3) as Float32Array)).toBeGreaterThan(-0.001);
+    const { surfaces: [{ rgba, size }] } = (await paintFigure((await readFigure(scene))!, defaultPaint(), { ...SMALL, skinSize: 1024, only: (s) => s.kind === 'skin' }))!;
+    // How many of these spots have the lightness of hair instead of skin.
+    const dark = (test: (d: number, y: number, z: number) => boolean): number => {
+      let hair = 0, n = 0;
+      for (let t = 0; t < skin.index.length; t += 3) {
+        const corner = skin.index.subarray(t, t + 3), mid = [0, 1, 2].map((d) => corner.reduce((m, i) => m + skin.positions[i * 3 + d] / 3, 0));
+        if (mid[1] < eyeL[1] || !test(behind(mid), mid[1], mid[2])) continue;
+        const [u, v] = [0, 1].map((d) => Math.floor(corner.reduce((m, i) => m + skin.uv[i * 2 + d] / 3, 0) * size)), o = (v * size + u) * 4;
+        if (srgbToLab([rgba[o] / 255, rgba[o + 1] / 255, rgba[o + 2] / 255])[0] < 0.5) hair++;
+        n++;
+      }
+      expect(n).toBeGreaterThan(20);
+      return hair / n;
+    };
+    expect(dark((d) => d > 0.008)).toBeGreaterThan(0.97);
+    expect(dark((d, y, z) => d < -0.012 && y > eyeL[1] + 0.35 * (crownY - eyeL[1]) && z > eyeL[2] - 0.05)).toBeLessThan(0.02);
+    human.dispose();
+  }, 60000);
 
   it('leaves no holes or black specks in the strokes of hair', () => {
     for (const { id, dry } of PAINT_STYLES) for (const size of [0.6, 1, 2.5]) {

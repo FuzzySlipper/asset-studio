@@ -3,6 +3,7 @@
  * with nose, mouth, chin and crown always at the same height whoever the sitter is. Lids and lips
  * are found on the model itself, so drawn lines sit on this face's own edges.
  */
+import { behindRim } from './hairline';
 import type { PaintDialId } from './style';
 import type { PaintFrame, PaintSurface, Vec3 } from './types';
 import type { Relief } from './relief';
@@ -77,6 +78,8 @@ export class FaceSheet {
   private readonly tri: Int32Array;
   private readonly wa: Float32Array;
   private readonly wb: Float32Array;
+  /** Metres behind the hairline of the hair that grows here, negative below it. */
+  private readonly behind: ((p: ArrayLike<number>) => number) | null;
   readonly lidTop: Record<'L' | 'R', [number, number][]>;
   readonly lidBottom: Record<'L' | 'R', [number, number][]>;
   /** The line between the lips, corner to corner. */
@@ -89,6 +92,7 @@ export class FaceSheet {
     this.s = surface;
     this.r = relief;
     this.f = frame;
+    this.behind = frame.hairline ? behindRim(frame.hairline) : null;
     const { eyeL, eyeR } = frame;
     this.eye = [(eyeL[0] + eyeR[0]) / 2, (eyeL[1] + eyeR[1]) / 2, (eyeL[2] + eyeR[2]) / 2];
     this.ipd = Math.max(0.02, Math.hypot(eyeL[0] - eyeR[0], eyeL[1] - eyeR[1], eyeL[2] - eyeR[2]));
@@ -332,8 +336,8 @@ export class FaceSheet {
     const flush = front * off * (0.7 * bone + 0.6 * bump(a, v, 0, -0.54, 0.2, 0.17) + 0.2 * bump(a, v, 0, -1.85, 0.3, 0.16)) + 0.6 * ear;
     // Hairline: a low front, receding temples, down past the ear to the nape.
     const temple = 0.16 * bump(a, 0, 0.62, 0, 0.2, 1);
-    const scalp = Math.max(
-      // Grown hair brings a hairline of its own. The painted one stays behind it.
+    // Hair that grows here has a hairline already. A painted one of its own would leave bare skin over the fringe.
+    const scalp = this.behind ? ease(-0.008, 0.004, this.behind(p) + 0.0015 * wobble) * (1 - ear) * head : Math.max(
       ease(0.98, 1.16, v - temple + 0.045 * wobble - (this.f.haired ? 0.06 : 0)) * ease(1.02, 0.9, a),
       ease(-0.35, -0.6, w + 0.09 * wobble + 0.62 * (1 - Math.min(1, Math.max(-0.4, v)))) * ease(-0.95, -0.55, v + 0.1 * wobble) * (1 - ear) * ease(0.6, 0.9, a),
       ease(-1.3, -1.6, w) * ease(-1.3, -0.95, v + 0.1 * wobble),
@@ -348,7 +352,7 @@ export class FaceSheet {
       beard: beard * (1 - 0.65 * bump(a, v, 0.62, -0.95, 0.14, 0.14)),
       lips,
       scalp,
-      freckles: front * off * Math.min(1, bump(a, v, 0.55, -0.42, 0.42, 0.24) + 0.8 * bump(a, v, 0, -0.35, 0.3, 0.25) + 0.25 * bump(a, v, 0, 0.6, 0.8, 0.35)),
+      freckles: front * off * (1 - scalp) * Math.min(1, bump(a, v, 0.55, -0.42, 0.42, 0.24) + 0.8 * bump(a, v, 0, -0.35, 0.3, 0.25) + 0.25 * bump(a, v, 0, 0.6, 0.8, 0.35)),
     };
   }
 

@@ -4,6 +4,7 @@ import type { HumanModel } from '../human';
 import { measureFaceAnchors } from '../kernel/expressions';
 import { isLasted } from '../kernel/lasted-shoes';
 import { hexToSrgb } from './color';
+import { rimOf } from './hairline';
 import { classifyMeshGarment } from '../vdtm-export';
 import type { PaintFrame, PaintImage, PaintKind, PaintScene, PaintSurface, Vec3 } from './types';
 
@@ -71,10 +72,16 @@ function buttoned(g: BufferGeometry): Float32Array {
     .flatMap(([a]) => [p[a * 3], p[a * 3 + 1], p[a * 3 + 2]]));
 }
 
+function hairlineOf(human: HumanModel): Vec3[] | null {
+  const cap = human.meshes['hair.scalp'], index = cap?.geometry.getIndex();
+  return cap?.visible && index ? rimOf(cap.geometry.getAttribute('position').array, index.array) : null;
+}
+
 export function paintFrame(human: HumanModel): PaintFrame {
   const m = human.kernel.evaluateMorph(human.params);
   const face = measureFaceAnchors(m.renderPositions, m);
   const at = (id: string): Vec3 | null => (m.landmarks[id] ? [...m.landmarks[id]] : null);
+  const hairline = hairlineOf(human);
   const limbs: PaintFrame['limbs'] = [];
   for (const side of ['L', 'R']) {
     const arm = ['shoulder', 'elbow', 'wrist'].map((j) => at(j + side)).filter((p): p is Vec3 => p !== null);
@@ -109,6 +116,7 @@ export function paintFrame(human: HumanModel): PaintFrame {
     masculine: Math.min(1, Math.max(0, Number(human.params['body.gender'] ?? 0.5))),
     hair: hexToSrgb(String(human.params['style.hairColor'] ?? '#3a2a22')),
     haired: Boolean(human.wig) || !['none', 'bald'].includes(String(human.params['style.hairStyle'] ?? 'bald')),
+    ...(hairline ? { hairline } : {}),
   };
 }
 

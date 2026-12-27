@@ -58,6 +58,8 @@ export interface PaintFrame {
   hair: Vec3;
   /** The figure wears modelled hair, so the scalp under it is painted to match. */
   haired: boolean;
+  /** The lower rim of the hair that grows on this head, as points in order all the way round. */
+  hairline?: Vec3[];
 }
 
 export interface PaintScene {
