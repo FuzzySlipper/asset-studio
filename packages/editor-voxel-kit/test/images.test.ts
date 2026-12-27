@@ -6,7 +6,7 @@ import { effectiveColor, muddySurfaces, samplePalette } from '../src/palette.js'
 import { pictureFromReference, shownOf } from '../src/picture-cut.js';
 import { importPiece } from '../src/piece-import.js';
 import { bled, drawnIn, frameOf, withoutBackdrop } from '../src/pixels.js';
-import { BLANK_REFERENCES, placeIn, soundReferences } from '../src/references.js';
+import { BLANK_REFERENCES, pieceViews, placeIn, soundReferences } from '../src/references.js';
 import { importViews, lotsOf } from '../src/view-import.js';
 import { bakeModel, modelGlb, modelOfBody, readModel, type PictureSpec, type VoxelModelSpec } from '../src/models.js';
 
@@ -36,6 +36,19 @@ describe('models of pictures', () => {
   it('mirror a side that is drawn from the west', () => {
     const { body } = importViews({ front: { picture: front }, side: { picture: side, flip: true } }, 'chair', set, {}, { size: [4, 3, 4] });
     expect([body.grid.get(1, 3, 2), body.grid.get(1, 3, 0) > 0]).toEqual([0, true]);
+  });
+
+  it('leave out what only the back has cut away', () => {
+    const cubes = (...back: string[]) => {
+      const { body } = importViews({ front: { picture: picture('rrr', 'rrr') }, back: { picture: picture(...back) } }, 'a', set, {}, { size: [3, 2, 2] });
+      return { grid: body.grid, count: body.grid.cells.filter(Boolean).length };
+    };
+    expect(cubes('bbb', 'bbb').count).toBe(12);
+    expect(cubes('b.b', 'bbb').count).toBe(10);
+    // The left of the back is the east.
+    const { grid, count } = cubes('.bb', 'bbb');
+    expect([count, grid.get(2, 1, 0), grid.get(2, 1, 1), grid.get(0, 1, 0) > 0]).toEqual([10, 0, 0, true]);
+    expect(lotsOf(grid)).toHaveLength(1);
   });
 
   it('are round when they are turned', () => {
@@ -140,6 +153,20 @@ describe('references', () => {
     expect(placeIn([10, 20], [10, 10], 'bounds')).toEqual([0, 0, 10, 20]);
     expect(placeIn([10, 20], [10, 10], 'aspect')).toEqual([0, 10, 10, 10]);
     expect(placeIn([10, 20], [10, 10], 'aspect', false)).toEqual([0, 5, 10, 10]);
+  });
+});
+
+describe('proof sheets of pieces', () => {
+  const seen = (...names: Parameters<typeof pieceViews>[0]) => {
+    const { beside, usual } = pieceViews(names);
+    return [beside.map(({ azimuthDeg, pitchDeg }) => [azimuthDeg, pitchDeg]), usual.map(({ caption }) => caption)];
+  };
+
+  it('look straight at each side that has a reference, and only there', () => {
+    const others = ['From the right', 'Along the wall', 'From above'];
+    expect(seen()).toEqual([[], ['Front', ...others]]);
+    expect(seen('side')).toEqual([[[90, 0]], ['Front', ...others]]);
+    expect(seen('front', 'side', 'back', 'top')).toEqual([[[0, 0], [90, 0], [180, 0], [0, 89]], others]);
   });
 });
 

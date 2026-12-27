@@ -292,7 +292,7 @@ An image on the command line is a path, `PATH#2/4` for the second of four frames
   turns the front about its middle. A side is seen from the east; `--flip side` mirrors one that is drawn from the west. If a chair comes out with its back to the front, that is why.
   `--size` is east, south, up in cubes, with 0 for what the pictures' shapes give (32 along the longest by default). With no side and no top, it is half as deep as it is wide.
   Each cube is of the surface nearest to its colour, out of `--only` these, and of `--most` so many in all (8). `--ignore '#000000'` clears a colour from the outside in, such as the shadow
-  under a sprite. Specks are left out and loose parts tied to the rest, so that it packs as one body; `--loose` leaves them. `--pictures` lays the art itself over the cubes, as images in `pictures/` beside
+  under a sprite. It takes black things at the edge with it, such as an ink bottle, so use it only where there is such a shadow. Specks are left out and loose parts tied to the rest, so that it packs as one body; `--loose` leaves them. `--pictures` lays the art itself over the cubes, as images in `pictures/` beside
   the model. The model keeps the images as its reference art.
 - `cut-pictures` writes every picture that shows a part of an image as an image of its own, and has the model name that.
 - `export-glb` writes a static mesh, or with `--rigged` one with a skin and the model's clips. `--scale` is metres across a

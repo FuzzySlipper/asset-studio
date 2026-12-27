@@ -7,6 +7,37 @@ import type { Region } from './pixels.js';
 export type ViewName = 'front' | 'side' | 'back' | 'top';
 export const VIEW_NAMES: readonly ViewName[] = ['front', 'side', 'back', 'top'];
 
+/** From where a proof sheet looks at what a reference shows. */
+export interface StraightView {
+  azimuthDeg: number;
+  pitchDeg: number;
+  caption: string;
+}
+
+export const STRAIGHT_VIEWS: Readonly<Record<ViewName, StraightView>> = {
+  front: { azimuthDeg: 0, pitchDeg: 0, caption: 'From the south' },
+  side: { azimuthDeg: 90, pitchDeg: 0, caption: 'From the east' },
+  back: { azimuthDeg: 180, pitchDeg: 0, caption: 'From the north' },
+  top: { azimuthDeg: 0, pitchDeg: 89, caption: 'From above' },
+};
+
+const PIECE_FRONT: StraightView = { ...STRAIGHT_VIEWS.front, caption: 'Front' };
+const PIECE_VIEWS: readonly StraightView[] = [
+  PIECE_FRONT,
+  { azimuthDeg: 38, pitchDeg: 16, caption: 'From the right' },
+  { azimuthDeg: -62, pitchDeg: 8, caption: 'Along the wall' },
+  { azimuthDeg: 0, pitchDeg: 58, caption: 'From above' },
+];
+
+/** How a proof sheet shows a piece: straight at each side that has a reference, to go beside it, and then the usual views. */
+export function pieceViews(references: readonly ViewName[]): { beside: StraightView[]; usual: StraightView[] } {
+  const captions: Partial<Record<ViewName, string>> = { front: PIECE_FRONT.caption, top: 'Straight from above' };
+  return {
+    beside: references.map((name) => ({ ...STRAIGHT_VIEWS[name], caption: captions[name] ?? STRAIGHT_VIEWS[name].caption })),
+    usual: references.includes('front') ? PIECE_VIEWS.slice(1) : [...PIECE_VIEWS],
+  };
+}
+
 export interface ReferenceSpec {
   /** An image, from the folder of the file that the model or the kit is in. */
   image: string;

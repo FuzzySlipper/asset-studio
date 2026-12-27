@@ -186,8 +186,15 @@ func TestVoxelRenderTakesReferences(t *testing.T) {
 	}
 	writeTestPNG(t, filepath.Join(dir, "wall.png"), []string{"dd", "dd"})
 	writeTestPNG(t, filepath.Join(dir, "sprite.png"), []string{"rrgg", "rrgg"})
+	kit := `[{"type": "surface_set", "id": "set", "surfaces": {"red": {"color": "#c81e1e"}}},
+  {"type": "voxel_kit", "id": "kit", "surfaces": "set", "styles": {},
+   "pieces": {"box": {"rows": ["bb", "bb"], "legend": {"b": [{"from": 0, "to": 2, "surface": "red"}]}}}}]`
+	if err := os.WriteFile(filepath.Join(dir, "kit.json"), []byte(kit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	from := "drum.json"
 	run := func(args ...string) (string, error) {
-		cmd := exec.Command(bin, append([]string{"voxel", "render", "drum.json"}, args...)...)
+		cmd := exec.Command(bin, append([]string{"voxel", "render", from}, args...)...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
 		out, err := cmd.CombinedOutput()
@@ -201,7 +208,7 @@ func TestVoxelRenderTakesReferences(t *testing.T) {
 	}
 	height := func(name string, args ...string) int {
 		t.Helper()
-		if out, err := run(append([]string{"--model", "drum", "--out", name}, args...)...); err != nil {
+		if out, err := run(append([]string{"--out", name}, args...)...); err != nil {
 			if strings.Contains(strings.ToLower(out), "chrom") {
 				t.Skip("no browser here: ", out)
 			}
@@ -218,7 +225,13 @@ func TestVoxelRenderTakesReferences(t *testing.T) {
 		}
 		return size.Height
 	}
-	if plain, paired := height("plain.png"), height("paired.png", "--ref", "sprite.png#1/2"); paired <= plain {
+	if plain, paired := height("plain.png", "--model", "drum"), height("paired.png", "--model", "drum", "--ref", "sprite.png#1/2"); paired <= plain {
 		t.Errorf("the sheet with a reference is %d high, and %d without", paired, plain)
+	}
+	// A side by itself has a row of its own over the usual four views, and a front takes the place of one of these.
+	from = "kit.json"
+	plain, side, front := height("box.png", "--piece", "box"), height("side.png", "--piece", "box", "--ref-side", "sprite.png"), height("front.png", "--piece", "box", "--ref", "sprite.png")
+	if side <= plain || side != front {
+		t.Errorf("the sheets of a piece are %d high, %d with a side and %d with a front", plain, side, front)
 	}
 }

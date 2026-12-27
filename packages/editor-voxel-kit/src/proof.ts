@@ -17,7 +17,7 @@ import { imagesOf, picturesOf, pixelReader } from './colors.js';
 import { modelGlb, type ModelGlb } from './model-glb.js';
 import { RELIEF_WALLS, bayScene, modelScene, pieceScene, reliefWall, type VoxelScene } from './scenes.js';
 import { pieceReferences } from './edits.js';
-import { VIEW_NAMES, type ViewName } from './references.js';
+import { STRAIGHT_VIEWS, VIEW_NAMES, pieceViews, type ViewName } from './references.js';
 import { DEFAULT_LIGHT, FREE_VIEW, VoxelStage, texturesFromUrls, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
 import { findSubject, subjectKeys, type Subject } from './subject.js';
 import { writeBoxes } from './voxel-model.js';
@@ -189,10 +189,19 @@ async function referenceTile(url: string, name: ViewName, edge: number): Promise
   return { image: canvas, caption: `Reference: ${name}` };
 }
 
-/** The references of a job, the front first. */
-async function referenceTiles(job: ProofJob, edge: number): Promise<Tile[]> {
-  const given = VIEW_NAMES.flatMap((name) => (job.references?.[name] ? [referenceTile(job.references[name], name, edge)] : []));
-  return Promise.all(given);
+/** The sides that a job has a reference of, the front first. */
+function referencesOf(job: ProofJob): ViewName[] {
+  return VIEW_NAMES.filter((name) => job.references?.[name]);
+}
+
+/** Each reference, and after it what the sheet shows from the same side. */
+async function pairs(job: ProofJob, names: readonly ViewName[], shown: readonly Tile[], edge: number): Promise<Tile[]> {
+  const references = await Promise.all(names.map((name) => referenceTile(job.references![name]!, name, edge)));
+  return references.flatMap((tile, at) => [tile, shown[at]]);
+}
+
+function inRows(tiles: readonly Tile[], across: number): Tile[][] {
+  return Array.from({ length: Math.ceil(tiles.length / across) }, (_, row) => tiles.slice(row * across, (row + 1) * across));
 }
 
 function pixelsOf(image: HTMLImageElement): ImageData {
@@ -349,20 +358,17 @@ async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
   const { height } = pieceReferences(document_, kit.id, id);
   const scene = pieceScene(kit, set, id, { style, main: surface, worn: job.worn, foot: height });
   if (!scene) throw new Error(`piece "${id}" has no rows`);
-  const views: (View & { caption: string })[] = [
-    { azimuthDeg: 0, pitchDeg: 0, caption: 'Front' },
-    { azimuthDeg: 38, pitchDeg: 16, caption: 'From the right' },
-    { azimuthDeg: -62, pitchDeg: 8, caption: 'Along the wall' },
-    { azimuthDeg: 0, pitchDeg: 58, caption: 'From above' },
-  ];
+  const names = referencesOf(job);
+  const { beside, usual } = pieceViews(names);
+  const views = [...beside, ...usual];
   const images = await photographer.take(scene, 460, 460, 'on', views);
   const tiles = images.map((image, at) => ({ image, caption: views[at].caption }));
-  const references = await referenceTiles(job, 460);
+  const paired = await pairs(job, names, tiles, 460);
   const used = [...new Set(Object.values(spec.legend).flatMap((layers) => layers.map((layer) => layer.surface ?? '(cut away)')))];
   const canvas = layout(
     job.title ?? `${id} of ${kit.id}`,
     [`${spec.rows[0].length} × ${spec.rows.length} cubes${spec.repeat ? ', repeats' : ''}. Made of ${used.join(', ')}; "main" is ${surface}.`],
-    references.length ? [[references[0], tiles[0]], [tiles[1], tiles[2]], [tiles[3], ...references.slice(1, 2)], references.slice(2)].filter((row) => row.length) : [tiles.slice(0, 2), tiles.slice(2)],
+    [...inRows(paired, 2), ...inRows(tiles.slice(names.length), 2)],
   );
   return { canvas, kind: 'piece', subject: id, surface, notes: [] };
 }
@@ -403,12 +409,9 @@ async function modelSheet(photographer: Photographer, subject: Subject, job: Pro
   const scene = modelScene(body, set, { worn: !model && job.worn !== false, uncut: model !== null, file: model ? job.files[model.file].path : undefined });
   const edge = 380;
   const round = [0, 90, 180, 270].map((turn) => ({ azimuthDeg: FREE_VIEW.azimuthDeg + turn, pitchDeg: FREE_VIEW.pitchDeg }));
-  const flat = [
-    { azimuthDeg: 0, pitchDeg: 0, caption: 'From the south' },
-    { azimuthDeg: 90, pitchDeg: 0, caption: 'From the east' },
-    { azimuthDeg: 0, pitchDeg: 89, caption: 'From above' },
-    ...(job.references?.back ? [{ azimuthDeg: 180, pitchDeg: 0, caption: 'From the north' }] : []),
-  ];
+  const names = referencesOf(job);
+  const sides: ViewName[] = ['front', 'side', 'top', ...(names.includes('back') ? (['back'] as const) : [])];
+  const flat = sides.map((name) => STRAIGHT_VIEWS[name]);
   const images = await photographer.take(scene, edge, edge, 'auto', [...round, ...flat]);
   const captions = ['From the south-east', 'From the north-east', 'From the north-west', 'From the south-west', ...flat.map(({ caption }) => caption)];
   const tiles = images.map((image, at) => ({ image, caption: captions[at] }));
@@ -420,12 +423,9 @@ async function modelSheet(photographer: Photographer, subject: Subject, job: Pro
   const [still] = await photographer.takeGlb(glb, edge, edge, []);
   tiles.push({ image: still, caption: 'The GLB it exports to' });
   // Each reference with the view of the same side, and the rest after them.
-  const references = await referenceTiles(job, edge);
-  const beside: Record<ViewName, string> = { front: 'From the south', side: 'From the east', back: 'From the north', top: 'From above' };
-  const views = VIEW_NAMES.filter((name) => job.references?.[name]);
-  const pairs = references.flatMap((tile, at) => [tile, tiles.find(({ caption }) => caption === beside[views[at]])!]);
-  const rest = tiles.slice(4).filter((tile) => !pairs.includes(tile));
-  const rows: Tile[][] = [pairs.slice(0, 4), pairs.slice(4), tiles.slice(0, 4), rest].filter((row) => row.length);
+  const paired = await pairs(job, names, names.map((name) => tiles[round.length + sides.indexOf(name)]), edge);
+  const rest = tiles.slice(round.length).filter((tile) => !paired.includes(tile));
+  const rows: Tile[][] = [...inRows(paired, 4), tiles.slice(0, round.length), rest].filter((row) => row.length);
   const small = 188;
   for (const { name, seconds } of glb.clips) {
     const shares = [0, 0.12, 0.25, 0.4, 0.55, 0.7, 0.85, 1];

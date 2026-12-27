@@ -183,7 +183,7 @@ export function importViews(sources: Partial<Record<ViewName, ViewSource>>, id: 
   const row = (y: number) => height - 1 - y;
   const inside = (x: number, y: number, z: number): boolean => {
     if (top && top[z * width + x] < 0) return false;
-    if (!lathe) return front![row(y) * width + x] >= 0 && (!side || side[row(y) * depth + depth - 1 - z] >= 0);
+    if (!lathe) return front![row(y) * width + x] >= 0 && (!back || back[row(y) * width + width - 1 - x] >= 0) && (!side || side[row(y) * depth + depth - 1 - z] >= 0);
     // As far from the middle as the front is there, on the same half of it.
     const [dx, dz] = [((x + 0.5) * 2) / width - 1, ((z + 0.5) * 2) / depth - 1];
     const out = Math.hypot(dx, dz);
