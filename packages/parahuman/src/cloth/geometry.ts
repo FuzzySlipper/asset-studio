@@ -92,6 +92,34 @@ export function weldSurface(points: Points, tris: Triangles): { points: Points; 
   return { points: Float32Array.from(xyz), tris: Uint32Array.from(out) };
 }
 
+/**
+ * Where trouser legs part, on a sewn mesh: go up from both hems until the cloth meets. The lowest cloth on the middle
+ * of the figure will not do, as the legs of a slim figure touch further down. `leg` is 1 on the left leg below the
+ * fork, 2 on the right one and 0 above it.
+ */
+export function findFork(points: Points, tris: Triangles): { y: number; leg: Uint8Array } | null {
+  const n = points.length / 3, near: number[][] = Array.from({ length: n }, () => []), up = Int32Array.from({ length: n }, (_, v) => v);
+  for (let t = 0; t < tris.length; t += 3) for (let k = 0; k < 3; k++) {
+    const a = tris[t + k], b = tris[t + ((k + 1) % 3)];
+    near[a].push(b);
+    near[b].push(a);
+  }
+  const find = (v: number): number => { while (up[v] !== v) v = up[v] = up[up[v]]; return v; };
+  const order = Array.from(up).filter((v) => near[v].length).sort((a, b) => points[a * 3 + 1] - points[b * 3 + 1]);
+  const left = order.find((v) => points[v * 3] > 0.02), right = order.find((v) => points[v * 3] < -0.02);
+  if (left === undefined || right === undefined) return null;
+  const seen = new Uint8Array(n);
+  for (const v of order) {
+    const joined = new Set(near[v].filter((o) => seen[o]).map(find));
+    if (joined.has(find(left)) && joined.has(find(right))) {
+      return { y: points[v * 3 + 1], leg: Uint8Array.from(up, (_, o) => (!seen[o] ? 0 : find(o) === find(left) ? 1 : find(o) === find(right) ? 2 : 0)) };
+    }
+    seen[v] = 1;
+    for (const o of joined) up[o] = v;
+  }
+  return null;
+}
+
 export function triangleArea(points: Points, a: number, b: number, c: number): number {
   a *= 3;
   b *= 3;

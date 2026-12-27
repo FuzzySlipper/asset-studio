@@ -1,6 +1,6 @@
 /** Spare cloth. A drape can only fold where the cloth is larger than the space it hangs in, so a
  * loose fit cuts each triangle's rest shape longer along the limb and wider around it. */
-import { boundaryLoops, neighbours, type Points, type Triangles } from './geometry';
+import { boundaryLoops, findFork, neighbours, type Points, type Triangles } from './geometry';
 
 const clamp = (v: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 
@@ -181,9 +181,7 @@ export function cutSpare(points: Points, tris: Triangles, cut: Cut, amount: numb
     top = Math.max(top, points[v * 3 + 1]);
     bottom = Math.min(bottom, points[v * 3 + 1]);
   }
-  // Trouser legs part at the lowest point of the center seam.
-  let fork = top;
-  if (cut.garment === 'bottom') for (const v of tris) if (Math.abs(points[v * 3]) < 0.01) fork = Math.min(fork, points[v * 3 + 1]);
+  const fork = (cut.garment === 'bottom' ? findFork(points, tris)?.y : undefined) ?? top;
   const edges = new Float32Array(faces * 4);
   let along: Float32Array = new Float32Array(faces), around: Float32Array = new Float32Array(faces);
   for (let f = 0; f < faces; f++) {

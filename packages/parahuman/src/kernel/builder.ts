@@ -1483,7 +1483,7 @@ export function buildMpfbSurfaces(
       materials.skin.needsUpdate = true;
     }
   }
-  for (const m of [materials.skin, materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent]) {
+  for (const m of [materials.skin, materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent, materials.button, materials.waistcoatButton, materials.velvet]) {
     m.vertexColors = false;
   }
   for (const m of [materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.guard, materials.bottom, materials.shoe, materials.accent, materials.hair, materials.brow, materials.facialHair]) {

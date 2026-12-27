@@ -148,6 +148,10 @@ describe('tailored pieces', () => {
   it('do not make a saved drape stale', () => {
     const h = createHuman({ params: { ...tailored, 'frame.basis': 'mpfb' }, quality: 'low', textures: false });
     const source = nedoSource(h);
+    // A material that asks for vertex colours its mesh lacks is drawn black.
+    for (const [name, mesh] of Object.entries(h.meshes)) for (const m of [(mesh as Mesh).material ?? []].flat()) {
+      if ((m as MeshStandardMaterial).vertexColors) expect((mesh as Mesh).geometry.attributes.color, name).toBeDefined();
+    }
     h.update({ 'outfit.buttons': 'brass', 'outfit.facing': 'accent', 'outfit.lapels': 'peak', 'outfit.pockets': 'none' });
     expect(nedoSource(h)).toBe(source);
     h.update({ 'outfit.lapels': 'soft' });

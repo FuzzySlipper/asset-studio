@@ -1,6 +1,6 @@
 import { BoxGeometry, BufferAttribute, PlaneGeometry } from 'three';
 import { describe, expect, it } from 'vitest';
-import { compact, pieces, restTriangles, SurfaceGrid, splitTriangles, subdivide, subdividePoints } from '../src/cloth/geometry';
+import { compact, findFork, pieces, restTriangles, SurfaceGrid, splitTriangles, subdivide, subdividePoints } from '../src/cloth/geometry';
 import { solveCloth, type ClothProblem } from '../src/cloth/solver';
 import {
   clearBootCuffs,
@@ -115,10 +115,29 @@ describe('tailoring', () => {
     // Let the legs touch below the fork.
     for (const [key, v] of id) if (/^-?1 0 /.test(key)) points[v * 3] = 0;
     const before = Float32Array.from(points);
-    partLegs(points, Uint32Array.from(t), rest, 0, 1.75, new Uint8Array(rest.length / 3));
+    partLegs(points, Uint32Array.from(t), rest, 1.75, new Uint8Array(rest.length / 3));
     for (let j = 0; j < 10; j++) expect([...points.subarray(id.get(`seam ${j}`)! * 3, id.get(`seam ${j}`)! * 3 + 3)]).toEqual([...before.subarray(id.get(`seam ${j}`)! * 3, id.get(`seam ${j}`)! * 3 + 3)]);
     const gap = [-1, -2, -3, -4].map((j) => points[id.get(`1 0 ${j}`)! * 3] - points[id.get(`-1 0 ${j}`)! * 3]);
     gap.forEach((g, k) => expect(g).toBeGreaterThan(k ? gap[k - 1] - 1e-4 : 0.004));
+  });
+
+  it('finds the fork where the legs are sewn together, not where they touch', () => {
+    // Two flat legs of 2 cm squares, joined above y = 0. Their inner edges meet again 10 cm further down.
+    const p: number[] = [], t: number[] = [], id = new Map<string, number>();
+    const at = (leg: number, i: number, j: number) => {
+      const key = i === 0 && j >= 0 ? `seam ${j}` : `${leg} ${i} ${j}`;
+      if (!id.has(key)) { id.set(key, p.length / 3); p.push(leg * (i * 0.02 + (i === 0 && j < 0 && j !== -5 ? 0.012 : 0)), j * 0.02, 0); }
+      return id.get(key)!;
+    };
+    for (const leg of [1, -1]) for (let i = 0; i < 5; i++) for (let j = -20; j < 5; j++) {
+      const [a, b, c, d] = [at(leg, i, j), at(leg, i + 1, j), at(leg, i, j + 1), at(leg, i + 1, j + 1)];
+      t.push(a, b, c, b, d, c);
+    }
+    const fork = findFork(Float32Array.from(p), Uint32Array.from(t))!;
+    expect(fork.y).toBeCloseTo(0, 5);
+    expect([fork.leg[id.get('1 0 -5')!], fork.leg[id.get('-1 0 -5')!], fork.leg[id.get('seam 2')!]]).toEqual([1, 2, 0]);
+    // A tube has no legs to part.
+    expect(findFork(Float32Array.from([0, 0, 0, 0.1, 0, 0, 0, 0.1, 0]), Uint32Array.from([0, 1, 2]))).toBeNull();
   });
 
   it('draws cloth in under a belt only, and wraps the belt around what it finds', () => {

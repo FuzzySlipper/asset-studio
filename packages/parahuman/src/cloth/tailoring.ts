@@ -1,7 +1,7 @@
 /** Garment fitting rules around the solve: seat layers in order before pinning, then
  * keep them clear of hardware, boots and each other afterwards. Every function edits
  * `points` in place. */
-import { PointGrid, type SurfaceGrid, coincident, relaxCreases, spreadLift, vertexNormals, weldedNormals, type Points, type Triangles } from './geometry';
+import { PointGrid, type SurfaceGrid, coincident, findFork, relaxCreases, spreadLift, vertexNormals, weldedNormals, type Points, type Triangles } from './geometry';
 
 const clamp = (v: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 
@@ -18,13 +18,20 @@ export function yRange(points: Points): [number, number] {
  * Tidy where trouser legs part. Four panels meet there, so the cloth pinches, and where the legs touch a little below
  * the seam the gap above looks like a hole. Iron the cloth beside the seam and part the legs in a plain wedge under it.
  */
-export function partLegs(points: Points, tris: Triangles, rest: Points, fork: number, height: number, fixed: ArrayLike<number>): void {
+export function partLegs(points: Points, tris: Triangles, rest: Points, height: number, fixed: ArrayLike<number>): void {
+  const parting = findFork(rest, tris);
+  if (!parting) return;
   const n = points.length / 3, legs = new Uint8Array(n), edges = new Map<number, number[]>();
-  let leg = Uint8Array.from({ length: tris.length / 3 }, (_, t) => (rest[tris[t * 3] * 3] + rest[tris[t * 3 + 1] * 3] + rest[tris[t * 3 + 2] * 3] > 0 ? 1 : 2));
+  let leg = Uint8Array.from({ length: tris.length / 3 }, (_, t) => {
+    const [a, b, c] = [tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]];
+    return parting.leg[a] || parting.leg[b] || parting.leg[c] || (rest[a * 3] + rest[b * 3] + rest[c * 3] > 0 ? 1 : 2);
+  });
   tris.forEach((a, i) => {
     const b = tris[i % 3 === 2 ? i - 2 : i + 1], key = Math.min(a, b) * n + Math.max(a, b);
     edges.set(key, [...(edges.get(key) ?? []), Math.floor(i / 3)]);
   });
+  // The settled fork can lie lower than it was cut.
+  let fork = Infinity;
   // A crumpled triangle can lie across the middle. It belongs to the leg around it.
   for (let pass = 0; pass < 4; pass++) {
     const votes = new Int8Array(leg.length);
@@ -32,22 +39,25 @@ export function partLegs(points: Points, tris: Triangles, rest: Points, fork: nu
     leg = leg.map((l, t) => (votes[t] > 0 ? 1 : votes[t] < 0 ? 2 : l));
   }
   tris.forEach((v, i) => { legs[v] |= leg[Math.floor(i / 3)]; });
+  legs.forEach((l, v) => { if (l === 3) fork = Math.min(fork, points[v * 3 + 1]); });
   const near = (v: number): boolean => Math.abs(points[v * 3]) < 0.06 * height && Math.abs(points[v * 3 + 1] - fork) < 0.06 * height && !fixed[v];
-  relaxCreases(points, tris, Uint8Array.from(legs, (leg, v) => (leg !== 3 && near(v) ? 1 : 0)), 30);
+  const loose = Uint8Array.from(legs, (leg, v) => (leg && leg !== 3 && near(v) ? 1 : 0));
+  relaxCreases(points, tris, loose, 30);
   const seam = Array.from(legs.keys()).filter((v) => legs[v] === 3 && near(v)).map((v) => [points[v * 3 + 2], points[v * 3 + 1]]).sort((a, b) => a[0] - b[0]);
   if (seam.length < 2) return;
   const low = Math.min(...seam.map((s) => s[1]));
   for (let v = 0; v < n; v++) {
-    if (legs[v] === 3 || !legs[v] || fixed[v] || Math.abs(points[v * 3]) > 0.06 * height || points[v * 3 + 1] < low - 0.08 * height) continue;
+    if (legs[v] === 3 || !legs[v] || fixed[v] || Math.abs(points[v * 3]) > 0.06 * height || points[v * 3 + 1] < low - 0.22 * height) continue;
     const z = Math.max(seam[0][0], Math.min(seam[seam.length - 1][0], points[v * 3 + 2]));
     const k = Math.max(1, seam.findIndex((s) => s[0] >= z)), [z0, y0] = seam[k - 1], [z1, y1] = seam[k];
     const below = y0 + ((y1 - y0) * (z - z0)) / Math.max(1e-6, z1 - z0) - points[v * 3 + 1];
     if (below <= 0) continue;
-    // The wedge closes again further down, where the legs find their own distance.
-    const gap = Math.min(0.4 * below, 0.018) * Math.max(0, Math.min(1, (points[v * 3 + 1] - low + 0.08 * height) / (0.05 * height)));
+    // The wedge fades out slowly towards the knee. Closing sooner leaves a hole between legs that touch.
+    const gap = Math.min(0.4 * below, 0.018) * Math.max(0, Math.min(1, (points[v * 3 + 1] - low + 0.22 * height) / (0.16 * height)));
     const side = legs[v] === 1 ? 1 : -1;
     if (side * points[v * 3] < gap) points[v * 3] = side * gap;
   }
+  relaxCreases(points, tris, loose, 6);
 }
 
 /** Untangle locally stretched collar edges before rest lengths are recorded.

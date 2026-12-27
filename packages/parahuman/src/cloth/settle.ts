@@ -13,6 +13,7 @@ import {
   subdivide,
   subdividePoints,
   vertexNormals,
+  findFork,
   weldSurface,
   type Points,
   type Triangles,
@@ -132,11 +133,9 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   const height = high - low;
   // Trousers hang over a smooth form of the body, as they did when they were cut. Jeans show the body.
   const legwear = worn.find((p) => /^garment\.(trousers|breeches|shorts)$/.test(p.name));
-  let fork = Infinity;
   if (loose && legwear) {
-    const { points } = partMesh(scene, legwear);
-    for (let i = 0; i < points.length; i += 3) if (Math.abs(points[i]) < 0.01) fork = Math.min(fork, points[i + 1]);
-    if (Number.isFinite(fork)) body.points = tailorsForm(body.points, body.tris, fork, height);
+    const { points, tris } = partMesh(scene, legwear), sewn = weldSurface(points, tris), fork = findFork(sewn.points, sewn.tris);
+    if (fork) body.points = tailorsForm(body.points, body.tris, fork.y, height);
   }
   const named = (name: string) => scene.parts.filter((p) => p.garmentName === name);
   const boots = joinPoints(scene, named('boots'));
@@ -402,9 +401,9 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   }
 
   const cut = garments.find((g) => g.part === legwear);
-  if (cut && Number.isFinite(fork)) {
+  if (loose && cut) {
     const [from, to] = [cut.start, cut.start + cut.count];
-    partLegs(solved.points.subarray(from * 3, to * 3), cut.tris.map((v) => cut.toSim[v]), problem.rest.subarray(from * 3, to * 3), fork, height, pins.slice(from, to));
+    partLegs(solved.points.subarray(from * 3, to * 3), cut.tris.map((v) => cut.toSim[v]), problem.rest.subarray(from * 3, to * 3), height, pins.slice(from, to));
   }
 
   const settled = new Map<Garment, Points>();
