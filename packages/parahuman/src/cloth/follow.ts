@@ -341,12 +341,24 @@ export function tuckUnder(cloth: Skinned, over: Skinned, poses: readonly (ArrayL
     now = { ...now, points: to };
   }
   const to = now.points;
-  if (skin && now !== cloth) for (let v = 0; v < to.length; v += 3) {
-    if (to[v] === cloth.points[v] && to[v + 1] === cloth.points[v + 1] && to[v + 2] === cloth.points[v + 2]) continue;
-    const hit = skin.grid.query(to[v], to[v + 1], to[v + 2]);
-    if (hit && hit.distance < 0.5 * CLEAR) for (let c = 0; c < 3; c++) to[v + c] += (0.5 * CLEAR - hit.distance) * hit.normal[c];
+  if (skin && now !== cloth) {
+    // Each point may come back out about as far as it, or one beside it, was tucked. A collar round the neck stays as it was cut.
+    const far = (v: number, from: Points): number => Math.hypot(to[v * 3] - from[v * 3], to[v * 3 + 1] - from[v * 3 + 1], to[v * 3 + 2] - from[v * 3 + 2]);
+    const was = to.slice(), room = new Float32Array(n);
+    for (let t = 0; t < cloth.tris.length; t += 3) {
+      const f = cloth.tris.slice(t, t + 3), most = Math.max(...Array.from(f, (v) => far(v, cloth.points)));
+      if (most > 0.0005) for (const v of f) room[id[v]] = Math.max(room[id[v]], most + 0.5 * UNDER);
+    }
+    for (let v = 0; v < n; v++) {
+      const hit = far(v, cloth.points) > 0.0005 ? skin.grid.query(to[v * 3], to[v * 3 + 1], to[v * 3 + 2]) : null;
+      if (hit && hit.distance < 0.5 * CLEAR) for (let c = 0; c < 3; c++) to[v * 3 + c] += (0.5 * CLEAR - hit.distance) * hit.normal[c];
+    }
+    coverSkin(to, cloth.tris, skin.grid.points, skin.tris);
+    for (let v = 0; v < n; v++) {
+      const by = far(v, was), most = room[id[v]];
+      if (by > most) for (let c = 0; c < 3; c++) to[v * 3 + c] = was[v * 3 + c] + (most / by) * (to[v * 3 + c] - was[v * 3 + c]);
+    }
   }
-  if (skin && now !== cloth) coverSkin(to, cloth.tris, skin.grid.points, skin.tris);
   return to;
 }
 

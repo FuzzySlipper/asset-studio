@@ -262,6 +262,20 @@ describe('layers over a shoulder', () => {
     }
   });
 
+  it('keeps what it tucks off the skin, and leaves cloth that is not tucked alone', () => {
+    // Skin that comes through the shirt everywhere, and far through where the coat does not reach.
+    const skin = tube(0, 0.6, 0.0605, body), chin = skin.points.map((p, k) => (k % 3 && skin.points[k - (k % 3)] < 0.05 ? p * 1.15 : p)), grid = new SurfaceGrid(chin, skin.tris, 0.03);
+    // The second pose brings rounding with it.
+    const out = tuckUnder(shirt, coat, [null, swingArms(NAMES, [[0, 0, 0], null], 20)], -Infinity, { grid, tris: skin.tris });
+    let under = 0;
+    for (let v = 0; v < out.length / 3; v++) {
+      const x = shirt.points[v * 3];
+      if (x > 0.28 && x < 0.32 && radius(out, v) > 0.0605) under++;
+      if (x < 0.06 || x > 0.54) expect(radius(out, v)).toBeCloseTo(0.06, 4);
+    }
+    expect(under).toBeGreaterThan(40);
+  });
+
   it('raises both arms to the sides, with their collar bones', () => {
     const mats = raiseArms(['upperarm_l', 'upperarm_r', 'clavicle_l', 'spine_03'], [[0.2, 1.4, 0], [-0.2, 1.4, 0]], [null, null], 90);
     const at = (b: number, p: [number, number, number]): number[] => new Vector3(...p).applyMatrix4(new Matrix4().fromArray(Array.from(mats), b * 16)).toArray();
