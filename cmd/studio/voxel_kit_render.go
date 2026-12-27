@@ -34,7 +34,11 @@ type voxelKitProofJob struct {
 	Worn     bool               `json:"worn"`
 	Light    map[string]float64 `json:"light,omitempty"`
 
+	// Where the reference art of each view is served.
+	References map[string]string `json:"references,omitempty"`
+
 	azimuth, elevation *float64
+	references         map[string][]byte // PNGs
 }
 
 type voxelKitJobFile struct {
@@ -93,6 +97,12 @@ func renderVoxelKitProof(doc *voxelkit.Document, job voxelKitProofJob, timeout t
 	for name := range images {
 		job.Images[name] = "/images?name=" + url.QueryEscape(name)
 	}
+	if len(job.references) > 0 {
+		job.References = map[string]string{}
+		for view := range job.references {
+			job.References[view] = "/references/" + view
+		}
+	}
 	if job.azimuth != nil && job.elevation != nil {
 		job.Light = map[string]float64{"azimuthDeg": *job.azimuth, "elevationDeg": *job.elevation}
 	}
@@ -122,6 +132,15 @@ func renderVoxelKitProof(doc *voxelkit.Document, job voxelKitProofJob, timeout t
 			return
 		}
 		http.ServeFile(w, r, texture.Path)
+	})
+	mux.HandleFunc("GET /references/{view}", func(w http.ResponseWriter, r *http.Request) {
+		picture, ok := job.references[r.PathValue("view")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(picture)
 	})
 	mux.HandleFunc("GET /images", func(w http.ResponseWriter, r *http.Request) {
 		path, ok := images[r.URL.Query().Get("name")]

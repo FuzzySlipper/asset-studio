@@ -260,7 +260,7 @@ export class MotionPanel {
 }
 
 export interface ExportEvents {
-  glb: (options: { rigged: boolean; texels: number }) => Promise<ModelGlb>;
+  glb: (options: { rigged: boolean; texels?: number }) => Promise<ModelGlb>;
   /** The boxes, with the cells they are in and the cubes of those that they need. */
   boxes: () => { boxes: BoxSpec[]; resolution: number; cellMetres: number; notes: string[] };
   tell: (message: string) => void;
@@ -270,7 +270,8 @@ export interface ExportEvents {
 export class ExportPanel {
   readonly element = h('details', { class: 'as-vk-panel', open: true });
   rigged = false;
-  texels = 4;
+  /** As many as its pictures need where it is not said. */
+  texels: number | undefined;
   private id = '';
   private readonly told = h('p', { class: 'as-vk-quiet', role: 'status' });
   private readonly entry = h('textarea', { class: 'as-vk-text', readOnly: true, rows: 4, 'aria-label': 'Asset entry', hidden: true });
@@ -282,8 +283,8 @@ export class ExportPanel {
     onChange: () => void,
   ) {
     this.rig = check('With a skin and clips', 'For media "model" with figure.kind "rigged_glb"; a static mesh without', false, (on) => ((this.rigged = on), onChange()));
-    const texels = h('select', { class: 'as-vk-select', title: 'Pixels of the picture across a cube', onchange: () => ((this.texels = Number(texels.value)), onChange()) });
-    options(texels, ['1', '2', '4', '8', '16'], '4');
+    const texels = h('select', { class: 'as-vk-select', title: 'Pixels of the picture across a cube', onchange: () => ((this.texels = Number(texels.value) || undefined), onChange()) });
+    options(texels, ['auto', '1', '2', '4', '8', '16'], 'auto');
     this.element.append(
       h('summary', {}, 'Export'),
       h('div', { class: 'as-vk-row' }, button('Download GLB', 'A binary glTF with its picture inside', () => void this.saveGlb(), 'primary'), this.rig, h('label', { class: 'as-vk-field' }, 'Pixels a cube', texels)),

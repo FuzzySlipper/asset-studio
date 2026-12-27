@@ -156,6 +156,7 @@ func (c checker) checkModel(d *Document, model Definition) {
 	}
 	lit := c.checkLamps(spec, legend, used)
 	c.checkPictures(spec, legend, used)
+	c.checkReferences(spec)
 	for mark := range used {
 		drawn[partOf[mark]] = true
 	}
@@ -377,6 +378,10 @@ func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool
 			flat[side] = append(flat[side], laid{name, turn, firstCubes(spec, marks, side == "top")})
 		}
 		c.text(picture, "shows", at, false)
+		c.checkRegion(picture, at)
+		if _, part := picture["region"]; part || picture["flip"] == true {
+			c.warn(at, "Meshes show just this part of its image, and cubes that break the whole file the game gives them. `studio voxel cut-pictures` makes it a file of its own.")
+		}
 		if image, _ := c.text(picture, "image", at, false); image != "" {
 			if path := filepath.Join(filepath.Dir(c.file), filepath.FromSlash(image)); filepath.IsAbs(image) || !isFile(path) {
 				c.warn(at+".image", "The lab has no image at %s.", path)
@@ -391,6 +396,43 @@ func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool
 					c.problem(".pictures."+under.name+".turn", "It is under cubes that show '%s' on top, and across it: their two turns have to add up to an even number.", top.name)
 					break
 				}
+			}
+		}
+	}
+}
+
+// checkRegion checks the part of an image that is meant.
+func (c checker) checkRegion(of map[string]any, path string) {
+	region, there := c.list(of, "region", path, false)
+	if !there {
+		return
+	}
+	sound := len(region) == 4
+	for i, edge := range region {
+		number, ok := edge.(json.Number)
+		pixels, err := number.Float64()
+		sound = sound && ok && err == nil && pixels >= 0 && (i < 2 || pixels > 0)
+	}
+	if !sound {
+		c.problem(path+".region", "A region is left, top, width and height in pixels, and the last two are more than 0.")
+	}
+}
+
+// checkReferences checks what a model is drawn after. It is the lab's only, so little of it can be wrong for the game.
+func (c checker) checkReferences(spec map[string]any) {
+	references, _ := c.object(spec, "references", "", false)
+	views, _ := c.object(references, "views", ".references", false)
+	for _, name := range names(views) {
+		at := ".references.views." + name
+		view, ok := views[name].(map[string]any)
+		if !ok || (name != "front" && name != "side" && name != "back" && name != "top") {
+			c.warn(at, "The lab shows a front, a side, a back and a top, each an object with an \"image\".")
+			continue
+		}
+		c.checkRegion(view, at)
+		if image, _ := c.text(view, "image", at, true); image != "" {
+			if path := filepath.Join(filepath.Dir(c.file), filepath.FromSlash(image)); filepath.IsAbs(image) || !isFile(path) {
+				c.warn(at+".image", "The lab has no image at %s.", path)
 			}
 		}
 	}
@@ -432,21 +474,89 @@ func isFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// Images are the files that the models of a document show in their places for pictures and that there are, by what they are called
-// from the folder of the model's file.
+// Images are the files that the models of a document show in their places for pictures, and those that models and pieces are
+// drawn after, as far as they are there, by what they are called from the folder of the main file.
 func (d *Document) Images() map[string]string {
+	images := d.PictureImages()
+	views := func(references any) {
+		of, _ := references.(map[string]any)
+		all, _ := of["views"].(map[string]any)
+		d.addImages(images, all)
+	}
+	for _, model := range d.Models {
+		views(model.JSON["references"])
+	}
+	for _, references := range d.pieceReferences {
+		views(references)
+	}
+	return images
+}
+
+// PictureImages are those of Images that lie over the cubes of models.
+func (d *Document) PictureImages() map[string]string {
 	images := map[string]string{}
 	for _, model := range d.Models {
 		pictures, _ := model.JSON["pictures"].(map[string]any)
-		for _, value := range pictures {
-			picture, _ := value.(map[string]any)
-			image := text(picture["image"])
-			if path := filepath.Join(filepath.Dir(d.Files[model.File].Path), filepath.FromSlash(image)); image != "" && isFile(path) {
-				images[filepath.ToSlash(filepath.Clean(filepath.FromSlash(image)))] = path
+		d.addImages(images, pictures)
+	}
+	return images
+}
+
+func (d *Document) addImages(images map[string]string, of map[string]any) {
+	for _, value := range of {
+		one, _ := value.(map[string]any)
+		image := text(one["image"])
+		if path := filepath.Join(filepath.Dir(d.Files[0].Path), filepath.FromSlash(image)); image != "" && !filepath.IsAbs(image) && isFile(path) {
+			images[filepath.ToSlash(filepath.Clean(filepath.FromSlash(image)))] = path
+		}
+	}
+}
+
+// Reference is a view of what something is drawn after.
+type Reference struct {
+	Path   string // absolute
+	Region []int  // left, top, width and height in pixels, or nil for all of it
+	Flip   bool
+}
+
+// ReferencesOf are the views that a model, or a piece as "<kit>/<piece>", is drawn after, by their names. One without an
+// image is left out.
+func (d *Document) ReferencesOf(model, piece string) map[string]Reference {
+	var kept any
+	if piece != "" {
+		kept = d.pieceReferences[piece]
+	} else {
+		for i := range d.Models {
+			if model == "" || d.Models[i].ID == model {
+				kept = d.Models[i].JSON["references"]
+				break
 			}
 		}
 	}
-	return images
+	of, _ := kept.(map[string]any)
+	views, _ := of["views"].(map[string]any)
+	out := map[string]Reference{}
+	for name, value := range views {
+		view, _ := value.(map[string]any)
+		image := text(view["image"])
+		if image == "" || filepath.IsAbs(image) {
+			continue
+		}
+		one := Reference{Path: filepath.Join(filepath.Dir(d.Files[0].Path), filepath.FromSlash(image))}
+		if !isFile(one.Path) {
+			continue
+		}
+		if region, _ := view["region"].([]any); len(region) == 4 {
+			for _, edge := range region {
+				number, _ := edge.(json.Number)
+				pixels, _ := number.Float64()
+				one.Region = append(one.Region, int(math.Round(pixels)))
+			}
+		}
+		one.Flip, _ = view["flip"].(bool)
+		out[name] = one
+	}
+	return out
 }
 
 func listedSet(set map[string]bool) string {

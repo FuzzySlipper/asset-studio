@@ -1,32 +1,60 @@
 /** Models and props of cubes for `studio voxel`: the lab's own exporters, run without a page. */
 import fs from 'node:fs';
 import {
+  BLANK_REFERENCES,
   DEFAULT_CUBE,
   assetEntry,
+  besideFile,
+  cropped,
+  cutPicture,
+  encodeRgbaPng,
   findSubject,
+  importPiece,
+  importViews,
   importVox,
   modelGlb,
   modelOfBody,
   onCubes,
+  printJson,
   propSetFiles,
+  putField,
+  putPiece,
+  putPieceReferences,
+  putTexturedSurface,
   readBoxes,
   readKitDocument,
   readModel,
   setNamed,
   resolutionFor,
+  samplePalette,
+  shownOf,
   trimmed,
+  withoutBackdrop,
   writeBoxes,
   type BoxSpec,
   type KitDocument,
   type ModelBody,
+  type PictureSpec,
   type PixelPicture,
+  type ReferencesSpec,
   type SurfaceSetSpec,
+  type ViewName,
+  type VoxelModelSpec,
 } from '@asset-studio/editor-voxel-kit/models';
 
+/** Pixels, RGBA in base64. */
+interface Sent {
+  width: number;
+  height: number;
+  rgba: string;
+}
+
 interface Job {
-  files: { path: string; text: string; module?: string }[];
-  /** Pixels of the textures, RGBA in base64. */
-  pictures?: Record<string, { width: number; height: number; rgba: string }>;
+  files: { path: string; text: string; module?: string; readonly?: boolean }[];
+  /** The textures, by their ids. */
+  pictures?: Record<string, Sent>;
+  /** What the models' pictures show, by their paths from the folder of the file. */
+  images?: Record<string, Sent>;
   subject?: string;
   /** Metres across a cube. */
   cube?: number;
@@ -35,8 +63,33 @@ interface Job {
 
 const documentOf = (job: Job): KitDocument => readKitDocument(job.files);
 
+const received = ({ width, height, rgba }: Sent): PixelPicture => ({ width, height, data: Buffer.from(rgba, 'base64') });
+
 function picturesOf(job: Job): Record<string, PixelPicture> {
-  return Object.fromEntries(Object.entries(job.pictures ?? {}).map(([id, { width, height, rgba }]) => [id, { width, height, data: Buffer.from(rgba, 'base64') }]));
+  return Object.fromEntries(Object.entries(job.pictures ?? {}).map(([id, sent]) => [id, received(sent)]));
+}
+
+const imageOf = (job: Job, { image }: PictureSpec): PixelPicture | null => {
+  const sent = image === undefined ? undefined : job.images?.[besideFile('', image)];
+  return sent ? received(sent) : null;
+};
+
+/** What the pictures of a model show, by their names. */
+function shownIn(job: Job, body: ModelBody): Record<string, PixelPicture> {
+  return Object.fromEntries(
+    Object.entries(body.pictures ?? {}).flatMap(([name, spec]) => {
+      const image = imageOf(job, spec);
+      return image ? [[name, shownOf(spec, image)]] : [];
+    }),
+  );
+}
+
+const png = async ({ width, height, data }: PixelPicture): Promise<string> => Buffer.from(await encodeRgbaPng(width, height, data)).toString('base64');
+
+function setOf(job: Job, id: string): SurfaceSetSpec {
+  const set = documentOf(job).sets.find((one) => one.spec.id === id)?.spec;
+  if (!set) throw new Error(`no surface set "${id}"`);
+  return set;
 }
 
 const told = (body: ModelBody) => ({
@@ -48,10 +101,11 @@ const told = (body: ModelBody) => ({
 async function exportGlb(job: Job & { rigged?: boolean; texels?: number; file?: string }) {
   const subject = findSubject(documentOf(job), job.subject, job.cube);
   const { body, set, key } = subject;
-  const glb = await modelGlb(body, set, picturesOf(job), { rigged: job.rigged, texels: job.texels });
+  const glb = await modelGlb(body, set, picturesOf(job), { rigged: job.rigged, texels: job.texels, images: shownIn(job, body) });
   const { bytes, ...rest } = glb;
   if (job.out) fs.writeFileSync(job.out, bytes);
   const notes: string[] = [];
+  for (const [name, spec] of Object.entries(body.pictures ?? {})) if (!imageOf(job, spec)) notes.push(`Its picture ${name} has no image here, so the mesh is without it.`);
   if (!set) notes.push('Its surface set was not found, so every cube is magenta.');
   if (!job.rigged && Object.keys(body.clips).length) notes.push('It has clips, which a static mesh leaves out; --rigged keeps them.');
   return { subject: key, bytes: bytes.length, ...told(body), ...rest, asset: assetEntry(body.id, glb, job.file), notes };
@@ -75,7 +129,8 @@ async function exportPropSet(job: Job & { set?: string; module?: string }) {
   const pictures = picturesOf(job);
   const baked = [];
   for (const { asset, file, model } of meshes) {
-    const { bytes } = await modelGlb(readModel(model), setNamed(document, model.surfaces), pictures, {});
+    const body = readModel(model);
+    const { bytes } = await modelGlb(body, setNamed(document, model.surfaces), pictures, { images: shownIn(job, body) });
     baked.push({ asset, file, model: model.id, base64: Buffer.from(bytes).toString('base64') });
   }
   return { ...rest, objects: objects.map(({ asset, file, model }) => ({ asset, file, model: model.id })), source: JSON.stringify(objects.map(({ model }) => model)), meshes: baked };
@@ -90,13 +145,109 @@ function importProps(job: Job & { resolution?: number; id?: string; surfaces: st
 }
 
 function importVoxFile(job: Job & { vox: string; id: string; index?: number; surfaces: string }) {
-  const set: SurfaceSetSpec | undefined = documentOf(job).sets.find((one) => one.spec.id === job.surfaces)?.spec;
-  if (!set) throw new Error(`no surface set "${job.surfaces}"`);
+  const set = setOf(job, job.surfaces);
   const { body, colors } = importVox(new Uint8Array(Buffer.from(job.vox, 'base64')), job.id, set, picturesOf(job), { cube: job.cube ?? DEFAULT_CUBE, index: job.index });
   return { ...told(body), colors, model: modelOfBody(body, job.surfaces) };
 }
 
-export const VOXEL_METHODS = new Set(['voxel.exportGlb', 'voxel.exportProps', 'voxel.exportPropSet', 'voxel.importProps', 'voxel.importVox']);
+/** A picture on a command line: its pixels, the part that is meant, and how the new file calls it. */
+interface Given extends Sent {
+  region?: [number, number, number, number];
+  flip?: boolean;
+  image: string;
+}
+
+const source = (given: Given) => ({ picture: received(given), region: given.region, flip: given.flip });
+
+interface ImportOptions {
+  only?: string[];
+  most?: number;
+  ignore?: string[];
+  solid?: number;
+}
+
+/** `laid` is what the paths of the pictures that go over the cubes begin with; none are where it is not given. */
+async function importViewPictures(job: Job & { views: Partial<Record<ViewName, Given>>; id: string; surfaces: string; surfacesFile?: string; laid?: string; options: ImportOptions & { size?: [number, number, number]; lathe?: boolean; loose?: boolean } }) {
+  const views = Object.entries(job.views) as [ViewName, Given][];
+  const made = importViews(Object.fromEntries(views.map(([name, given]) => [name, source(given)])), job.id, setOf(job, job.surfaces), picturesOf(job), { ...job.options, cube: job.cube });
+  const references: ReferencesSpec = { views: Object.fromEntries(Object.entries(made.views).map(([name, view]) => [name, { image: job.views[name as ViewName]!.image, ...view }])) };
+  const files: { path: string; base64: string }[] = [];
+  const { body } = made;
+  if (job.laid !== undefined) {
+    body.pictures = {};
+    for (const { name, spec, picture } of made.pictures) {
+      const image = `${job.laid}${name}.png`;
+      body.pictures[name] = { ...spec, image };
+      files.push({ path: image, base64: await png(picture) });
+    }
+  }
+  const model = { ...modelOfBody(body, job.surfaces, job.surfacesFile ? { surfaces_file: job.surfacesFile } : {}), references };
+  const { colors, dropped, bridged, notes } = made;
+  return { ...told(body), colors, dropped, bridged, notes, model, text: `${printJson([model], '')}\n`, files };
+}
+
+/** Into the kit of the job's file where `into` is said, and as a file of its own otherwise. */
+async function importPiecePicture(job: Job & { source: Given; mask?: Sent; id: string; kit?: string; into?: boolean; surfaces: string; options: ImportOptions & { size?: [number, number]; resolution?: number; depth: number }; texture?: { surface: string; asset: string; file: string; height: number; cell: number } }) {
+  const document = readKitDocument(job.files);
+  const kit = job.into ? (job.kit ? document.kits.find((one) => one.spec.id === job.kit) : document.kits[0]) : undefined;
+  if (job.into && !kit) throw new Error(job.kit ? `no voxel_kit "${job.kit}" in this file` : 'the file has no voxel_kit to add it to');
+  const set = document.sets.find((one) => one.spec.id === job.surfaces);
+  if (!set) throw new Error(`no surface set "${job.surfaces}"`);
+  if (kit?.spec.pieces[job.id]) throw new Error(`${kit.spec.id} has a piece "${job.id}" already; give another --id`);
+  const { texture } = job;
+  if (texture && (set.spec.surfaces[texture.surface] || document.textures.has(texture.asset))) throw new Error(`there is a surface or a texture "${texture.surface}" already; give another --id`);
+  const resolution = kit?.spec.resolution ?? job.options.resolution ?? 16;
+  const { piece, colors, region, size, notes, texture: laid } = importPiece(received(job.source), set.spec, picturesOf(job), {
+    ...job.options, resolution, region: job.source.region, mask: job.mask && received(job.mask), texture,
+  });
+  const references: ReferencesSpec = { views: { front: { image: job.source.image, region } }, ...(texture?.height ? { height: texture.height } : {}) };
+  const asset = texture && { type: 'asset', id: texture.asset, media: 'image', file: texture.file, sampling: 'nearest', meta: { slot: 'surface' } };
+  const result = { id: job.id, size, colors, notes, texture: laid && { base64: await png(laid.picture), width: laid.picture.width, height: laid.picture.height } };
+  if (!kit) {
+    const own = `${job.id}_surfaces`;
+    const definitions = [
+      ...(asset && laid ? [asset, { type: 'surface_set', id: own, extends: job.surfaces, surfaces: { [texture.surface]: laid.surface } }] : []),
+      { type: 'voxel_kit', id: `${job.id}_kit`, surfaces: asset ? own : job.surfaces, resolution, pieces: { [job.id]: piece }, styles: {} },
+    ];
+    const blank = readKitDocument([{ path: '', text: BLANK_REFERENCES }]);
+    return { ...result, kit: `${job.id}_kit`, text: `${printJson(definitions, '')}\n`, references: putPieceReferences(blank, `${job.id}_kit`, job.id, references)[0].text };
+  }
+  let files = putPiece(document, kit, job.id, piece);
+  if (asset && laid) files = putTexturedSurface({ ...document, files }, set, texture.surface, laid.surface, asset);
+  files = putPieceReferences({ ...document, files }, kit.spec.id, job.id, references);
+  return { ...result, kit: kit.spec.id, files: files.filter((file, at) => file.text !== job.files[at].text).map(({ path, text }) => ({ path, text })) };
+}
+
+/** Gives the pictures of a model that show a part of an image an image each, as the game needs them. */
+async function cutPictures(job: Job & { folder: string }) {
+  let document = documentOf(job);
+  const model = document.models.find((one) => !job.subject || one.spec.id === job.subject);
+  if (!model) throw new Error(job.subject ? `no voxel_model "${job.subject}"` : 'the file has no voxel_model');
+  const pictures = { ...(readModel(model.spec).pictures ?? {}) };
+  const files: { path: string; base64: string }[] = [];
+  const cut: string[] = [];
+  for (const [name, spec] of Object.entries(pictures)) {
+    if (!spec.region && !spec.flip) continue;
+    const image = imageOf(job, spec);
+    if (!image) throw new Error(`the image of its picture ${name} is not there`);
+    const { region: _region, flip: _flip, ...rest } = spec;
+    const path = `${job.folder ? `${job.folder}/` : ''}${model.spec.id}_${name}.png`;
+    files.push({ path, base64: await png(cutPicture(spec, image)) });
+    pictures[name] = { ...rest, image: path };
+    cut.push(name);
+  }
+  if (cut.length) document = { ...document, files: putField(document, model, 'pictures', pictures as VoxelModelSpec['pictures']) };
+  return { id: model.spec.id, cut, files, text: document.files[model.file].text };
+}
+
+function palette(job: Job & { source: Given; colors: number; ignore?: string[]; texture?: { id: string; size?: [number, number]; picture?: Sent } }) {
+  const picture = withoutBackdrop(cropped(received(job.source), job.source.region), job.ignore ?? []);
+  return { colors: samplePalette(picture, job.colors, job.texture && { ...job.texture, picture: job.texture.picture && received(job.texture.picture) }) };
+}
+
+export const VOXEL_METHODS = new Set([
+  'voxel.exportGlb', 'voxel.exportProps', 'voxel.exportPropSet', 'voxel.importProps', 'voxel.importVox', 'voxel.importViews', 'voxel.importPiece', 'voxel.cutPictures', 'voxel.palette',
+]);
 
 export async function handleVoxel(method: string, params: Record<string, unknown>): Promise<unknown> {
   const job = params as unknown as Job;
@@ -111,6 +262,14 @@ export async function handleVoxel(method: string, params: Record<string, unknown
       return importProps(job as Parameters<typeof importProps>[0]);
     case 'voxel.importVox':
       return importVoxFile(job as Parameters<typeof importVoxFile>[0]);
+    case 'voxel.importViews':
+      return importViewPictures(job as Parameters<typeof importViewPictures>[0]);
+    case 'voxel.importPiece':
+      return importPiecePicture(job as Parameters<typeof importPiecePicture>[0]);
+    case 'voxel.cutPictures':
+      return cutPictures(job as Parameters<typeof cutPictures>[0]);
+    case 'voxel.palette':
+      return palette(job as Parameters<typeof palette>[0]);
     default:
       throw new Error(`Unknown voxel method: ${method}`);
   }

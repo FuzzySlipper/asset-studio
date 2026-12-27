@@ -11,10 +11,13 @@ import {
   type SurfaceSetSpec,
   type VoxelKitSpec,
 } from './model.js';
+import { drawnIn } from './pixels.js';
 import { effectiveBorder, readPicture, sameRelief } from './picture.js';
-import { picturesOf, pixelReader } from './colors.js';
+import { imagesOf, picturesOf, pixelReader } from './colors.js';
 import { modelGlb, type ModelGlb } from './model-glb.js';
 import { RELIEF_WALLS, bayScene, modelScene, pieceScene, reliefWall, type VoxelScene } from './scenes.js';
+import { pieceReferences } from './edits.js';
+import { VIEW_NAMES, type ViewName } from './references.js';
 import { DEFAULT_LIGHT, FREE_VIEW, VoxelStage, texturesFromUrls, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
 import { findSubject, subjectKeys, type Subject } from './subject.js';
 import { writeBoxes } from './voxel-model.js';
@@ -25,6 +28,8 @@ export interface ProofJob {
   textures: Record<string, string>;
   /** And the images that models show, by their paths from the folder of the files. */
   images?: Record<string, string>;
+  /** And reference art to put beside the views of a model or a piece. */
+  references?: Partial<Record<ViewName, string>>;
   /** Ids, where the files have several. */
   kit?: string;
   set?: string;
@@ -164,6 +169,40 @@ function layout(title: string, lines: string[], rows: Tile[][]): HTMLCanvasEleme
   return page;
 }
 
+/** A reference on a panel as large as a view, its pixels kept sharp. */
+async function referenceTile(url: string, name: ViewName, edge: number): Promise<Tile> {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = edge;
+  const ink = canvas.getContext('2d')!;
+  ink.fillStyle = PANEL;
+  ink.fillRect(0, 0, edge, edge);
+  // What is drawn of it, as large as a view shows a model.
+  const drawn = drawnIn(pixelsOf(image)) ?? [0, 0, image.width, image.height];
+  const room = edge * 0.84;
+  const scale = Math.min(room / drawn[2], room / drawn[3]);
+  const [wide, high] = [drawn[2] * scale, drawn[3] * scale];
+  ink.imageSmoothingEnabled = scale < 1;
+  ink.drawImage(image, ...drawn, (edge - wide) / 2, (edge - high) / 2, wide, high);
+  return { image: canvas, caption: `Reference: ${name}` };
+}
+
+/** The references of a job, the front first. */
+async function referenceTiles(job: ProofJob, edge: number): Promise<Tile[]> {
+  const given = VIEW_NAMES.flatMap((name) => (job.references?.[name] ? [referenceTile(job.references[name], name, edge)] : []));
+  return Promise.all(given);
+}
+
+function pixelsOf(image: HTMLImageElement): ImageData {
+  const canvas = document.createElement('canvas');
+  [canvas.width, canvas.height] = [image.width, image.height];
+  const ink = canvas.getContext('2d', { willReadFrequently: true })!;
+  ink.drawImage(image, 0, 0);
+  return ink.getImageData(0, 0, image.width, image.height);
+}
+
 /** The picture drawn flat, its border told apart from the middle that repeats. */
 export function drawPicture(relief: ReliefSpec, width: number, height: number, margin = GAP): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
@@ -240,7 +279,7 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
       if (job.piece !== undefined || job.style !== undefined) throw new Error('the file has no voxel_kit');
       return await overviewSheet(photographer, null, set, job, document_);
     }
-    if (job.piece !== undefined) return await pieceSheet(photographer, kit, set, job, job.piece);
+    if (job.piece !== undefined) return await pieceSheet(photographer, kit, set, job, job.piece, document_);
     if (job.style !== undefined) return await styleSheet(photographer, kit, set, job, job.style);
     return await overviewSheet(photographer, kit, set, job, document_);
   } finally {
@@ -301,13 +340,14 @@ async function reliefSheet(photographer: Photographer, set: SurfaceSetSpec, job:
   return { canvas, kind: 'relief', subject: id, surface, notes };
 }
 
-async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: SurfaceSetSpec, job: ProofJob, id: string): Promise<ProofSheet> {
+async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: SurfaceSetSpec, job: ProofJob, id: string, document_: KitDocument): Promise<ProofSheet> {
   const spec = kit.pieces[id];
   if (!spec) throw known('piece', id, Object.keys(kit.pieces));
   const style = job.style !== undefined ? kit.styles[job.style] : firstStyleOf(kit, id);
   if (job.style !== undefined && !style) throw known('style', job.style, Object.keys(kit.styles));
   const surface = job.surface ?? firstSurface(set);
-  const scene = pieceScene(kit, set, id, { style, main: surface, worn: job.worn });
+  const { height } = pieceReferences(document_, kit.id, id);
+  const scene = pieceScene(kit, set, id, { style, main: surface, worn: job.worn, foot: height });
   if (!scene) throw new Error(`piece "${id}" has no rows`);
   const views: (View & { caption: string })[] = [
     { azimuthDeg: 0, pitchDeg: 0, caption: 'Front' },
@@ -317,11 +357,12 @@ async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
   ];
   const images = await photographer.take(scene, 460, 460, 'on', views);
   const tiles = images.map((image, at) => ({ image, caption: views[at].caption }));
+  const references = await referenceTiles(job, 460);
   const used = [...new Set(Object.values(spec.legend).flatMap((layers) => layers.map((layer) => layer.surface ?? '(cut away)')))];
   const canvas = layout(
     job.title ?? `${id} of ${kit.id}`,
     [`${spec.rows[0].length} × ${spec.rows.length} cubes${spec.repeat ? ', repeats' : ''}. Made of ${used.join(', ')}; "main" is ${surface}.`],
-    [tiles.slice(0, 2), tiles.slice(2)],
+    references.length ? [[references[0], tiles[0]], [tiles[1], tiles[2]], [tiles[3], ...references.slice(1, 2)], references.slice(2)].filter((row) => row.length) : [tiles.slice(0, 2), tiles.slice(2)],
   );
   return { canvas, kind: 'piece', subject: id, surface, notes: [] };
 }
@@ -366,6 +407,7 @@ async function modelSheet(photographer: Photographer, subject: Subject, job: Pro
     { azimuthDeg: 0, pitchDeg: 0, caption: 'From the south' },
     { azimuthDeg: 90, pitchDeg: 0, caption: 'From the east' },
     { azimuthDeg: 0, pitchDeg: 89, caption: 'From above' },
+    ...(job.references?.back ? [{ azimuthDeg: 180, pitchDeg: 0, caption: 'From the north' }] : []),
   ];
   const images = await photographer.take(scene, edge, edge, 'auto', [...round, ...flat]);
   const captions = ['From the south-east', 'From the north-east', 'From the north-west', 'From the south-west', ...flat.map(({ caption }) => caption)];
@@ -373,10 +415,17 @@ async function modelSheet(photographer: Photographer, subject: Subject, job: Pro
   const used = [...new Set(body.marks.map(({ surface }) => surface))];
   const pictures = await picturesOf(set, used, pixelReader(photographer.textures));
   const clips = Object.keys(body.clips);
-  const glb = await modelGlb(body, set, pictures, { rigged: clips.length > 0 });
+  const images_ = await imagesOf(body, model ? job.files[model.file].path : '', pixelReader(photographer.textures, 'image'));
+  const glb = await modelGlb(body, set, pictures, { rigged: clips.length > 0, images: images_ });
   const [still] = await photographer.takeGlb(glb, edge, edge, []);
   tiles.push({ image: still, caption: 'The GLB it exports to' });
-  const rows: Tile[][] = [tiles.slice(0, 4), tiles.slice(4)];
+  // Each reference with the view of the same side, and the rest after them.
+  const references = await referenceTiles(job, edge);
+  const beside: Record<ViewName, string> = { front: 'From the south', side: 'From the east', back: 'From the north', top: 'From above' };
+  const views = VIEW_NAMES.filter((name) => job.references?.[name]);
+  const pairs = references.flatMap((tile, at) => [tile, tiles.find(({ caption }) => caption === beside[views[at]])!]);
+  const rest = tiles.slice(4).filter((tile) => !pairs.includes(tile));
+  const rows: Tile[][] = [pairs.slice(0, 4), pairs.slice(4), tiles.slice(0, 4), rest].filter((row) => row.length);
   const small = 188;
   for (const { name, seconds } of glb.clips) {
     const shares = [0, 0.12, 0.25, 0.4, 0.55, 0.7, 0.85, 1];

@@ -1,9 +1,10 @@
 /** Models and props: cubes sculpted in 3D or drawn layer by layer, seen on the ground and as the GLB they export to. */
 import type { PixelPicture } from './bake.js';
-import { SurfaceColors, picturesOf, pixelReader } from './colors.js';
+import { SurfaceColors, imagesOf, picturesOf, pixelReader } from './colors.js';
 import { button, check, coalesced, download, fill, h, options, rebuilt, segmented } from './dom.js';
 import { freeName, isId } from './edits.js';
 import { GamePanel } from './game-panel.js';
+import { imageList } from './image-list.js';
 import type { Size3, VoxelGrid } from './grid.js';
 import { printJson } from './json-text.js';
 import type { LabContext, LabTab } from './lab.js';
@@ -12,6 +13,11 @@ import { addModel, addShape, modelFile, putBody, putBoxes, putCubes, putField, p
 import { modelGlb, type ModelGlb } from './model-glb.js';
 import { BoxPanel, ExportPanel, MotionPanel, toldOf, type ExportEvents } from './model-panels.js';
 import { fittings } from './motions.js';
+import { effectiveColor, muddied } from './palette.js';
+import { meanOf } from './matcher.js';
+import { pictureFromReference, referenceFor } from './picture-cut.js';
+import { ReferencePanel } from './reference-panel.js';
+import { soundReferences } from './references.js';
 import { GridPainter } from './painter.js';
 import type { Symmetry } from './picture.js';
 import { modelScene } from './scenes.js';
@@ -26,6 +32,7 @@ import {
   DEFAULT_CUBE,
   HALF_CUBE,
   MAX_MODEL,
+  besideFile,
   boundsOf,
   boxesForChange,
   cubesOfBox,
@@ -79,6 +86,7 @@ const SYMMETRIES: { id: ModelSymmetry; label: string; title: string }[] = [
   { id: 'xz', label: 'Both', title: 'Mirror both ways' },
   { id: 'radial', label: '4 turns', title: 'Four quarter turns about the middle' },
 ];
+const WHY = { dark: 'Its texture is too dark for the tint', colored: 'Its texture is of too strong a colour for the tint' };
 const COLORS: Record<SculptAction, string> = { add: '#5eead4', remove: '#ff8f7d', paint: '#ffd27a', select: '#7cc4ff' };
 const FITTINGS = { hinge: '#5fd3a8', lamp: '#ffd166' };
 
@@ -114,11 +122,13 @@ export class ModelTab implements LabTab {
   private readonly motion: MotionPanel;
   private readonly game: GamePanel;
   private readonly exporter: ExportPanel;
+  private readonly references: ReferencePanel;
   private readonly preview = coalesced(() => this.showWork());
   private readonly export_ = coalesced(() => this.showGlb());
   private readonly recolor = coalesced(() => (this.thumbs.clear(), this.refresh()));
   private readonly thumbs = new Map<string, HTMLCanvasElement>();
   private readonly pixels: (texture: string) => Promise<PixelPicture | null>;
+  private readonly images: (path: string) => Promise<PixelPicture | null>;
 
   private work: Work | null = null;
   private tool: SculptTool = { action: 'add', reach: 'cube', depth: 1, symmetry: 'none' };
@@ -144,6 +154,10 @@ export class ModelTab implements LabTab {
   private readonly told = h('p', { class: 'as-vk-quiet' });
   private readonly own = h('div', { class: 'as-vk-row' });
   private readonly palette = h('div', { class: 'as-vk-legend' });
+  private readonly surfaces = h('details', { class: 'as-vk-panel', ontoggle: () => void this.learnSurfaces() });
+  /** What surfaces come out as, texture and tint together, and why one is not what its tint says. */
+  private truth = new Map<string, { color: string; under: string; why: 'dark' | 'colored' | null }>();
+  private truthOf: string | null = null;
   private readonly swatches = h('div', { class: 'as-vk-swatches' });
   private readonly sought = h('input', { type: 'search', class: 'as-vk-input', placeholder: 'Find a surface', 'aria-label': 'Find a surface', oninput: () => this.listSurfaces() });
   private readonly surfaceNames = h('datalist', { id: `as-vk-model-surfaces-${Math.random().toString(36).slice(2)}` });
@@ -166,10 +180,22 @@ export class ModelTab implements LabTab {
 
   constructor(private readonly lab: LabContext) {
     this.pixels = pixelReader(lab.textures);
+    this.images = pixelReader(lab.textures, 'image');
     this.colors = new SurfaceColors(lab.textures, () => this.recolor.ask());
+    const choices = imageList(lab, () => (this.work?.model ?? this.work?.shape)?.file ?? 0);
+    this.references = new ReferencePanel({
+      onReferences: (spec) => {
+        if (!this.work?.model || !this.editable()) return this.refresh();
+        lab.apply(putField(lab.document, this.work.model, 'references', Object.keys(spec.views).length ? spec : undefined), this.work.key);
+      },
+      onLook: () => this.painter.draw(),
+      image: (path) => (this.work ? this.images(besideFile(this.fileOf(this.work).path, path)) : Promise.resolve(null)),
+      images: choices.id,
+      refuse: (message) => lab.refuse(message),
+    });
     this.painter = new GridPainter(
       'A slice of the model, in cubes',
-      { colorOf: (mark, column, row) => this.sliceColor(mark, column, row), labelOf: (mark) => (mark === '.' ? '' : mark) },
+      { colorOf: (mark, column, row) => this.sliceColor(mark, column, row), labelOf: (mark) => (mark === '.' ? '' : mark), over: (ink, cell, columns, rows) => this.drawReference(ink, columns * cell, rows * cell) },
       {
         onDraft: (rows) => ((this.sketch = rows && this.withSlice(rows)), this.preview.ask()),
         onCommit: (rows) => ((this.sketch = null), this.commit(this.withSlice(rows))),
@@ -202,6 +228,10 @@ export class ModelTab implements LabTab {
       onMark: (mark) => this.work?.model && this.editable() && lab.apply(putMark(lab.document, this.work.model, mark.mark, mark), this.work.key),
       onPart: (part, spec) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'parts', part, spec), this.work.key),
       onLamp: (name, lamp) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'lamps', name, lamp), this.work.key),
+      onOwn: (name) => this.ownCubes(name),
+      onReference: (name) => this.takeReference(name),
+      references: () => soundReferences(this.work?.model?.spec.references).views,
+      images: choices.id,
       onPicture: (name, picture) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'pictures', name, picture), this.work.key),
       colorOf: (surface) => this.colorOf(surface),
     });
@@ -215,6 +245,7 @@ export class ModelTab implements LabTab {
       h('div', { class: 'as-vk-row' }, button('New', 'Another one, a block to carve from', () => this.create()), this.start),
       h('div', { class: 'as-vk-row' }, button('Import .vox', 'A MagicaVoxel file, each colour as the surface nearest to it', () => this.voxFile.click()), this.voxFile),
     );
+    this.surfaces.append(h('summary', {}, 'Surfaces'), h('div', { class: 'as-vk-row' }, this.sought), this.swatches);
     const slices = segmented('Slice', SLICE_AXES, (id) => {
       this.axis = id;
       this.level = -1;
@@ -225,11 +256,13 @@ export class ModelTab implements LabTab {
       h('div', { class: 'as-vk-row' }, this.title, this.own),
       this.told,
       this.palette,
-      h('details', { class: 'as-vk-panel' }, h('summary', {}, 'Surfaces'), h('div', { class: 'as-vk-row' }, this.sought), this.swatches),
+      this.surfaces,
       this.surfaceNames,
+      choices.element,
       h('div', { class: 'as-vk-row' }, slices.element, this.levels, this.levelTold),
       h('div', { class: 'as-vk-row' }, this.tools.element, check('Cut away', 'Hide what lies before the slice', false, (on) => ((this.cut = on), this.preview.ask()))),
       this.painter.element,
+      this.references.element,
       this.size,
       this.boxes.element,
       this.game.element,
@@ -238,7 +271,8 @@ export class ModelTab implements LabTab {
     );
     this.row = new StageRow([{ label: 'As it stands', note: 'Left draws on the model and turns the view beside it; right always turns it, middle moves it' }], lab.textures, lab.view);
     this.row.onStage = (stage) => this.attach(stage);
-    this.game.element.addEventListener('toggle', () => this.outline());
+    this.game.element.addEventListener('toggle', () => (this.outline(), choices.fill()));
+    this.references.element.addEventListener('toggle', () => choices.fill());
     const depth = h('select', { class: 'as-vk-select', title: 'How many cubes out or in', onchange: () => this.setTool({ depth: Number(depth.value) }) });
     options(depth, ['1', '2', '3', '4', '6', '8', '16'], '1');
     this.stages = h(
@@ -261,7 +295,7 @@ export class ModelTab implements LabTab {
         check('Scale', 'The ground with cells of 1 m and cubes of 6.25 cm, and a ruler', true, (on) => this.stage?.setGround(on)),
         this.glbTold,
       ),
-      this.row.element,
+      h('div', { class: 'as-vk-beside' }, this.row.element, this.references.card),
     );
     this.setTool({});
     this.looks.set('cubes');
@@ -401,9 +435,12 @@ export class ModelTab implements LabTab {
     fill(this.surfaceNames, Object.keys(work.set?.surfaces ?? {}).map((name) => h('option', { value: name })));
     rebuilt(this.palette, () => this.buildPalette(work));
     this.listSurfaces();
+    void this.learnSurfaces();
     this.size.hidden = !model;
     this.motion.element.hidden = !model;
     this.game.element.hidden = !model;
+    this.references.element.hidden = !model;
+    this.references.show(work.key, model ? soundReferences(model.spec.references) : { views: {} });
     this.boxes.element.hidden = !shape;
     if (model) {
       rebuilt(this.size, () => this.buildSize(model));
@@ -496,10 +533,37 @@ export class ModelTab implements LabTab {
       this.swatches,
       Object.keys(work?.set?.surfaces ?? {})
         .filter((name) => name.toLowerCase().includes(sought))
-        .map((name) =>
-          h('button', { type: 'button', class: 'as-vk-chip', title: `Draw with ${name}`, onclick: () => this.takeSurface(name) }, h('span', { class: 'as-vk-swatch', style: `background: ${this.colorOf(name)}` }), name),
-        ),
+        .map((name) => {
+          const known = this.truth.get(name);
+          const tint = work!.set!.surfaces[name].color;
+          const told = [`Draw with ${name}`, known && `${known.color} as a whole${tint ? `: ${tint} over a texture of ${known.under}` : ''}`, known?.why && WHY[known.why]].filter(Boolean).join('. ');
+          return h(
+            'button',
+            { type: 'button', class: `as-vk-chip${known?.why ? ' warn' : ''}`, title: told, onclick: () => this.takeSurface(name) },
+            h('span', { class: 'as-vk-swatch', style: `background: ${known?.color ?? this.colorOf(name)}` }, known?.why ? '!' : ''),
+            name,
+          );
+        }),
     );
+  }
+
+  /** Works out what the surfaces come out as, once for each set as it is, while their list is open. */
+  private async learnSurfaces(): Promise<void> {
+    const set = this.work?.set;
+    if (!set || !this.surfaces.open) return;
+    const key = JSON.stringify(set);
+    if (key === this.truthOf) return;
+    this.truthOf = key;
+    const pictures = await picturesOf(set, Object.keys(set.surfaces), this.pixels);
+    if (key !== this.truthOf) return;
+    const means = new Map(Object.entries(pictures).map(([id, picture]) => [id, meanOf(picture)]));
+    this.truth = new Map(
+      Object.entries(set.surfaces).map(([name, spec]) => {
+        const id = spec.texture ?? '';
+        return [name, { color: effectiveColor(spec, pictures[id]), under: effectiveColor({}, pictures[id]), why: muddied(spec, means.get(id) ?? null) }];
+      }),
+    );
+    this.listSurfaces();
   }
 
   private buildSize(model: Placed<VoxelModelSpec>): void {
@@ -635,6 +699,11 @@ export class ModelTab implements LabTab {
     return symmetryFor(this.tool.symmetry, this.work?.body.stands);
   }
 
+  /** The reference of the side a slice is seen from. The one from the side is seen from the west, and its picture is drawn from the east. */
+  private drawReference(ink: CanvasRenderingContext2D, wide: number, high: number): void {
+    if (this.work?.model) this.references.over(ink, wide, high, this.axis === 'up' ? 'top' : this.axis === 'south' ? 'front' : 'side', this.axis === 'east');
+  }
+
   private sliceSymmetry(): Symmetry {
     const { symmetry } = this;
     const [across, up] = this.axis === 'up' ? ['x', 'z'] : this.axis === 'south' ? ['x', ''] : ['z', ''];
@@ -695,6 +764,35 @@ export class ModelTab implements LabTab {
     if (!work?.model || !this.editable()) return;
     this.slot = work.body.marks.length + 1;
     this.lab.apply(putMark(this.lab.document, work.model, freeMark(entry.surface, work.body.marks.map(({ mark }) => mark)), entry), work.key);
+  }
+
+  /** A mark for a picture alone, so that it shows just on the cubes that are painted with it. */
+  private ownCubes(name: string): void {
+    const { work } = this;
+    const picture = work?.body.pictures?.[name];
+    if (!work?.model || !picture || !this.editable()) return;
+    const like = work.body.marks.find(({ mark }) => picture.marks.includes(mark)) ?? work.body.marks[0];
+    const mark = freeMark(like.surface, work.body.marks.map((one) => one.mark));
+    this.slot = work.body.marks.length + 1;
+    this.setTool({ action: 'paint' });
+    const { document } = this.lab;
+    const files = putMark(document, work.model, mark, like);
+    this.lab.apply(putNamed({ ...document, files }, work.model, 'pictures', name, { ...picture, marks: [mark] }), work.key);
+    this.lab.refuse(`Paint the cubes that show ${name} with ${mark}.`);
+  }
+
+  /** The part of a reference that lies over a picture's cubes, as its image. */
+  private takeReference(name: string): void {
+    const { work } = this;
+    const picture = work?.body.pictures?.[name];
+    if (!work?.model || !picture || !this.editable()) return;
+    const { views } = soundReferences(work.model.spec.references);
+    const found = referenceFor(picture.side, views);
+    const whole = found && this.references.whole(found.view);
+    if (!found || !whole) return this.lab.refuse('No reference shows that side, or its image is not there.');
+    const taken = pictureFromReference(readModel(work.model.spec), picture, views, whole);
+    if (!taken) return this.lab.refuse('No cube shows the picture yet.');
+    this.lab.apply(putNamed(this.lab.document, work.model, 'pictures', name, taken), work.key);
   }
 
   private setLook(asGlb: boolean): void {
@@ -1022,10 +1120,10 @@ export class ModelTab implements LabTab {
 
   // ---- exports ----
 
-  private async makeGlb(how: { rigged: boolean; texels: number }): Promise<ModelGlb> {
+  private async makeGlb(how: { rigged: boolean; texels?: number }): Promise<ModelGlb> {
     const { work } = this;
     if (!work) throw new Error('There is nothing to export.');
-    return modelGlb(work.body, work.set, await picturesOf(work.set, work.body.marks.map(({ surface }) => surface), this.pixels), how);
+    return modelGlb(work.body, work.set, await picturesOf(work.set, work.body.marks.map(({ surface }) => surface), this.pixels), { ...how, images: await imagesOf(work.body, this.fileOf(work).path, this.images) });
   }
 
   private boxesOf(): ReturnType<ExportEvents['boxes']> {

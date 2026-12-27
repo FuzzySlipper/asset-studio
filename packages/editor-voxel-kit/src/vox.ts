@@ -2,7 +2,8 @@
 import { VoxelGrid, type Size3 } from './grid.js';
 import type { SurfaceSetSpec } from './model.js';
 import type { PixelPicture } from './bake.js';
-import { LINEAR, linearHex, type Rgb } from './tones.js';
+import { SurfaceMatcher, hexOf, type MatchedColor } from './matcher.js';
+import type { Rgb } from './tones.js';
 import { BODY, DEFAULT_CUBE, MAX_MODEL, defaultMin, freeMark, trimmed, type Mark, type ModelBody } from './voxel-model.js';
 
 export interface VoxFile {
@@ -50,47 +51,10 @@ export function readVox(bytes: Uint8Array): VoxFile {
   return file;
 }
 
-/** The mean colour of a surface, in light. */
-export function meanColor(set: SurfaceSetSpec, name: string, pictures: Readonly<Record<string, PixelPicture>>): Rgb {
-  const spec = set.surfaces[name];
-  const tint = linearHex(spec.glow ?? spec.color, '#ffffff');
-  const picture = spec.glow === undefined ? pictures[spec.texture ?? ''] : undefined;
-  if (!picture) return tint;
-  const sum: Rgb = [0, 0, 0];
-  const count = picture.width * picture.height;
-  for (let at = 0; at < count; at += 1) for (let part = 0; part < 3; part += 1) sum[part] += LINEAR[picture.data[at * 4 + part]];
-  return sum.map((part, at) => (part / count) * tint[at]) as Rgb;
-}
-
-/** How far apart two colours look, by Oklab. */
-export function apart(one: Rgb, other: Rgb): number {
-  const lab = ([r, g, b]: Rgb) => {
-    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
-  };
-  const [a, b] = [lab(one), lab(other)];
-  // Surfaces are darker than the colours people pick, so hue and how strong it is for its light say more than the light.
-  const strong = ([light, x, y]: number[]) => [x / (light + 0.12), y / (light + 0.12)];
-  const [p, q] = [strong(a), strong(b)];
-  return 0.1 * (a[0] - b[0]) ** 2 + (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2;
-}
-
-/** What a colour may become: neither the worn nor the burnt out or broken state of another surface. */
-export function pickable(set: SurfaceSetSpec): string[] {
-  const names = Object.keys(set.surfaces);
-  const states = new Set(names.map((name) => set.surfaces[name].worn));
-  const fine = names.filter((name) => !states.has(name) && !/(^|_)(worn|spent|char|scorch|broken|inside)(_|$)/.test(name));
-  return fine.length ? fine : names;
-}
-
-const isGlowing = (set: SurfaceSetSpec, name: string): boolean => set.surfaces[name].glow !== undefined || set.surfaces[name].glow_picture === true;
-
 export interface VoxImport {
   body: ModelBody;
   /** What each colour became. */
-  colors: { color: string; surface: string; cubes: number }[];
+  colors: MatchedColor[];
 }
 
 export function importVox(bytes: Uint8Array, id: string, set: SurfaceSetSpec, pictures: Readonly<Record<string, PixelPicture>>, options: { cube?: number; index?: number } = {}): VoxImport {
@@ -102,18 +66,11 @@ export function importVox(bytes: Uint8Array, id: string, set: SurfaceSetSpec, pi
   if (!file.colors.length) throw new Error('the file has no colours of its own; save it once in MagicaVoxel');
   const counts = new Map<number, number>();
   for (let at = 3; at < model.cubes.length; at += 4) counts.set(model.cubes[at], (counts.get(model.cubes[at]) ?? 0) + 1);
-  const names = pickable(set);
-  const means = names.map((name) => meanColor(set, name, pictures));
+  const matcher = new SurfaceMatcher(set, pictures);
   const used = [...counts].sort((a, b) => b[1] - a[1]);
   const colors = used.map(([index, cubes]) => {
     const bytesOf = file.colors[index - 1] ?? [255, 0, 255];
-    const color = bytesOf.map((byte) => LINEAR[byte]) as Rgb;
-    const glows = file.glowing.has(index) && names.some((name) => isGlowing(set, name));
-    let best = -1;
-    names.forEach((name, at) => {
-      if (isGlowing(set, name) === glows && (best < 0 || apart(color, means[at]) < apart(color, means[best]))) best = at;
-    });
-    return { index, cubes, color: `#${bytesOf.map((byte) => byte.toString(16).padStart(2, '0')).join('')}`, surface: names[Math.max(0, best)] };
+    return { index, cubes, color: hexOf(bytesOf), surface: matcher.names[matcher.nearest(...bytesOf, file.glowing.has(index))] };
   });
   // A mark for each colour, so that any can be given another surface; for very many, one for each surface.
   const each = colors.length <= 40;

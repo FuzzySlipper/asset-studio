@@ -1,14 +1,17 @@
 /** Pieces: rows of marks to draw, the legend that gives each mark its depth, and the piece on a wall. */
-import { SurfaceColors } from './colors.js';
+import { SurfaceColors, pixelReader } from './colors.js';
 import { button, coalesced, fill, h, keepText, options, rebuilt } from './dom.js';
-import { putLegend, putPieceRows, removeLegend } from './edits.js';
+import { imageList } from './image-list.js';
+import { pieceReferences, putLegend, putPieceReferences, putPieceRows, removeLegend } from './edits.js';
 import type { LabContext, LabTab } from './lab.js';
 import { firstSurface, stylesOf, surfaceOfRole, type LayerSpec, type PieceSpec, type StyleSpec } from './model.js';
 import { GridPainter } from './painter.js';
 import { frontOf } from './piece.js';
 import { pieceScene } from './scenes.js';
+import { ReferencePanel } from './reference-panel.js';
 import { paintTools } from './tools.js';
 import { StageRow, type ViewState } from './view.js';
+import { besideFile } from './voxel-model.js';
 
 export class PieceTab implements LabTab {
   readonly list = h('div', { class: 'as-vk-tab' });
@@ -18,6 +21,7 @@ export class PieceTab implements LabTab {
   private readonly painter: GridPainter;
   private readonly tools: ReturnType<typeof paintTools>;
   private readonly colors: SurfaceColors;
+  private readonly references: ReferencePanel;
   private readonly preview = coalesced(() => this.showPiece());
   private readonly recolor = coalesced(() => this.refresh());
   private id: string | null = null;
@@ -39,9 +43,23 @@ export class PieceTab implements LabTab {
 
   constructor(private readonly lab: LabContext) {
     this.colors = new SurfaceColors(lab.textures, () => this.recolor.ask());
+    const images = pixelReader(lab.textures, 'image');
+    const choices = imageList(lab, () => this.lab.kit?.file ?? 0);
+    this.references = new ReferencePanel(
+      {
+        onReferences: (spec) => this.lab.kit && this.id && this.lab.apply(putPieceReferences(this.lab.document, this.lab.kit.spec.id, this.id, spec), this.id),
+        onLook: () => this.painter.draw(),
+        image: (path) => images(besideFile(this.lab.document.files[this.lab.kit!.file].path, path)),
+        images: choices.id,
+        refuse: (message) => this.lab.refuse(message),
+      },
+      ['front', 'side'],
+      true,
+    );
+    this.references.element.addEventListener('toggle', () => choices.fill());
     this.painter = new GridPainter(
       'The piece from the front, in cubes',
-      { colorOf: (mark) => this.colorOf(mark), labelOf: (mark) => mark.trim(), over: (ink, cell) => this.drawRepeat(ink, cell) },
+      { colorOf: (mark) => this.colorOf(mark), labelOf: (mark) => mark.trim(), over: (ink, cell, columns, rows) => (this.references.over(ink, columns * cell, rows * cell, 'front'), this.drawRepeat(ink, cell)) },
       {
         onDraft: (rows) => ((this.draft = rows), this.preview.ask()),
         onCommit: (rows) => this.putRows(rows),
@@ -56,6 +74,8 @@ export class PieceTab implements LabTab {
       this.tools.element,
       this.painter.element,
       this.legend,
+      this.references.element,
+      choices.element,
       this.surfaceNames,
       h('details', {}, h('summary', {}, 'Rows as text'), this.text),
     );
@@ -64,7 +84,7 @@ export class PieceTab implements LabTab {
       'div',
       { class: 'as-vk-tab' },
       h('div', { class: 'as-vk-row' }, h('label', { class: 'as-vk-field' }, 'main', this.on), h('label', { class: 'as-vk-field' }, 'materials of', this.styles)),
-      this.row.element,
+      h('div', { class: 'as-vk-beside' }, this.row.element, this.references.card),
     );
   }
 
@@ -126,6 +146,8 @@ export class PieceTab implements LabTab {
     const depths = Object.values(piece.legend).flat();
     const [proud, deep] = [Math.max(0, ...depths.map((layer) => layer.to)), Math.max(0, ...depths.map((layer) => -layer.from))];
     const { columns, rows } = piece.repeat ?? {};
+    this.references.element.hidden = !this.lab.document.references;
+    this.references.show(`${kit.spec.id}/${id}`, pieceReferences(this.lab.document, kit.spec.id, id));
     this.told.textContent = [
       `${piece.rows[0]?.length ?? 0} × ${piece.rows.length} cubes, ${proud} out of the wall and ${deep} into it`,
       columns && `columns ${columns[0]} to ${columns[1]} repeat`,
@@ -204,7 +226,7 @@ export class PieceTab implements LabTab {
     const { piece, id } = this;
     if (!kit || !set || !piece || !id || this.stages.hidden) return;
     const spec = this.draft ? { ...kit.spec, pieces: { ...kit.spec.pieces, [id]: { ...piece, rows: this.draft } } } : kit.spec;
-    const scene = pieceScene(spec, set.spec, id, { ...this.worn(), worn: this.lab.view.worn });
+    const scene = pieceScene(spec, set.spec, id, { ...this.worn(), worn: this.lab.view.worn, foot: pieceReferences(this.lab.document, kit.spec.id, id).height });
     if (!scene) return;
     await this.row.show(0, scene, set.spec, this.fitted !== id);
     this.fitted = id;

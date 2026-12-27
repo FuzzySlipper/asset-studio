@@ -250,6 +250,8 @@ func (c checker) checkSet(d *Document, set map[string]any) {
 			if picture, known := d.Textures[localID(texture)]; known {
 				if _, err := os.Stat(picture.Path); err != nil {
 					c.warn(path+".texture", "The picture of '%s' is not at %s.", texture, picture.Path)
+				} else {
+					c.checkTint(surface, picture.Path, path)
 				}
 			}
 		}

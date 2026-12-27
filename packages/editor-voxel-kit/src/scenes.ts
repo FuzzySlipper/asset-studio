@@ -12,6 +12,7 @@ import {
   type VoxelKitSpec,
 } from './model.js';
 import { VoxelPiece } from './piece.js';
+import type { Region } from './pixels.js';
 import { Reliefs, carveRelief, cubeRelief } from './relief.js';
 import { FACES, besideFile, placeOf, trimmed, type ModelBody, type PicturePlace, type Side, type Stands } from './voxel-model.js';
 
@@ -29,6 +30,9 @@ export interface ScenePicture extends PicturePlace {
   side: Side;
   /** Where the image is, by the paths of the files; a plain panel where none is said. */
   image?: string;
+  /** The part of the image that it is, in pixels, and whether that is mirrored. */
+  region?: Region;
+  flip?: boolean;
 }
 
 export interface VoxelScene {
@@ -44,6 +48,8 @@ export interface VoxelScene {
   free?: boolean;
   /** What that ground is, if not the floor. */
   stands?: Stands;
+  /** Where textures count from, in cubes from the grid's corner; the corner itself, or `focus` for what stands free, where it is not said. */
+  tilesFrom?: Size3;
   /** The game never cuts relief into it, as in a GLB. */
   uncut?: boolean;
   /** Other scenes that stand in this one, each of its own cubes. */
@@ -79,7 +85,7 @@ export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options:
       const [x, y, z] = cube.map((edge, one) => edge + (one === axis ? (high ? 1 : -1) : 0));
       return grid.get(x, y, z) > 0;
     };
-    return [{ ...place, cubes: place.cubes.filter((cube) => !covered(cube)), side: picture.side, image: picture.image && besideFile(options.file ?? '', picture.image) }];
+    return [{ ...place, cubes: place.cubes.filter((cube) => !covered(cube)), side: picture.side, image: picture.image && besideFile(options.file ?? '', picture.image), region: picture.region, flip: picture.flip }];
   });
   return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], pictures, focus: corner.map((edge) => -edge) as Size3, free: true, stands: body.stands, uncut: options.uncut };
 }
@@ -266,6 +272,8 @@ export interface PieceOptions {
   width?: number;
   height?: number;
   worn?: boolean;
+  /** Cubes from the floor to its foot, for textures to lie as in the game. */
+  foot?: number;
 }
 
 /** One piece laid on a plain wall a little larger than it. */
@@ -297,6 +305,8 @@ export function pieceScene(kit: VoxelKitSpec, set: SurfaceSetSpec, id: string, o
     cubeMetres,
     lamps: lampsOf(laid, place),
     focus: [grid.size[0] / 2, grid.size[1] / 2, back + piece.proud / 2],
+    // As where it is placed by hand: in the middle of a cell, whose edge textures count from.
+    tilesFrom: [margin - (Math.floor(resolution / 2) - Math.floor(width / 2)), margin - (options.foot ?? 0), 0],
   };
 }
 

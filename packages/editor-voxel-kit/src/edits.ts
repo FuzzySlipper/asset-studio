@@ -1,6 +1,7 @@
 /** Changes to the files of a kit, each giving new texts that differ from the old ones only where the change is. */
-import { nodeAt, parseJsonText, removeJson, renameJsonKey, setJson, type JsonPath } from './json-text.js';
-import { writtenIn, writtenOf, type KitDocument, type KitFile, type LayerSpec, type Placed, type ReliefSpec, type SurfaceSetSpec, type VoxelKitSpec } from './model.js';
+import { nodeAt, parseJsonText, removeJson, renameJsonKey, setJson, setJsonList, type JsonPath } from './json-text.js';
+import { writtenIn, writtenOf, type KitDocument, type KitFile, type LayerSpec, type PieceSpec, type Placed, type ReliefSpec, type SurfaceSetSpec, type SurfaceSpec, type VoxelKitSpec } from './model.js';
+import { VIEW_NAMES, soundReferences, type ReferencesSpec } from './references.js';
 
 export function edited(document: KitDocument, file: number, edit: (text: string) => string): KitFile[] {
   return document.files.map((one, index) => {
@@ -101,4 +102,43 @@ export function putLegend(document: KitDocument, of: Placed<VoxelKitSpec>, piece
 export function removeLegend(document: KitDocument, of: Placed<VoxelKitSpec>, piece: string, mark: string): KitFile[] {
   const kit = writtenIn(of, 'pieces', piece);
   return edited(document, kit.file, (text) => removeJson(text, [...kit.path, 'pieces', piece, 'legend', mark]));
+}
+
+/** A piece, new or in place of the one of that name. */
+export function putPiece(document: KitDocument, of: Placed<VoxelKitSpec>, id: string, piece: PieceSpec): KitFile[] {
+  const kit = writtenIn(of, 'pieces', id);
+  const written = writtenOf(kit).pieces;
+  return edited(document, kit.file, (text) => (written ? setJson(text, [...kit.path, 'pieces', id], piece) : setJson(text, [...kit.path, 'pieces'], { [id]: piece })));
+}
+
+/** A surface that shows a picture, with the asset that is the picture, which goes before the definitions of the set's file. */
+export function putTexturedSurface(document: KitDocument, of: Placed<SurfaceSetSpec>, name: string, surface: SurfaceSpec, asset: { id: string } & Record<string, unknown>): KitFile[] {
+  const set = writtenIn(of, 'surfaces', name);
+  const written = writtenOf(set).surfaces;
+  if (document.files[set.file].readonly) throw new Error(`the surface set ${of.spec.id} is in another folder, ${document.files[set.file].path}, which is not written from here`);
+  return edited(document, set.file, (text) => {
+    const so = written ? setJson(text, [...set.path, 'surfaces', name], surface) : setJson(text, [...set.path, 'surfaces'], { [name]: surface });
+    const root = JSON.parse(so.replace(/^\uFEFF/, '')) as unknown;
+    if (!Array.isArray(root)) throw new Error(`${document.files[set.file].path} holds one definition only, so the texture has no place in it; make it a list`);
+    const there = root.findIndex((one) => isEntry(one) && one.type === 'asset' && one.id === asset.id);
+    return setJsonList(so, [], there < 0 ? [asset, ...root] : root.map((one, at) => (at === there ? asset : one)));
+  });
+}
+
+const isEntry = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
+/** What a piece is drawn after. */
+export function pieceReferences({ references }: KitDocument, kit: string, piece: string): ReferencesSpec {
+  return soundReferences(references?.pieces[`${kit}/${piece}`]);
+}
+
+/** Keeps what a piece is drawn after, or forgets it where no view is left. The files are as they were where there is none for it. */
+export function putPieceReferences(document: KitDocument, kit: string, piece: string, spec: ReferencesSpec): KitFile[] {
+  const { references } = document;
+  if (!references) return document.files;
+  return edited(document, references.file, (text) => {
+    const at = ['pieces', `${kit}/${piece}`];
+    if (!VIEW_NAMES.some((name) => spec.views[name])) return removeJson(text, at);
+    return setJson('pieces' in (JSON.parse(text) as object) ? text : setJson(text, ['pieces'], {}), at, spec);
+  });
 }

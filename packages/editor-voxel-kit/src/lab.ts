@@ -5,6 +5,7 @@ import { ModelTab } from './model-tab.js';
 import { PieceTab } from './piece-tab.js';
 import { PropTab } from './prop-tab.js';
 import type { JsonPath } from './json-text.js';
+import { BLANK_REFERENCES, referencesFile } from './references.js';
 import { ReliefTab } from './relief-tab.js';
 import { texturesFromUrls, type TextureSource } from './stage.js';
 import { RoomTab } from './room-tab.js';
@@ -31,6 +32,8 @@ export interface VoxelKitLabOptions {
   texture?: (id: string, asset: TextureAsset | null) => { url: string; nearest: boolean } | null;
   /** Where an image is that a model shows in a place for a picture, by its path among those of `files`. */
   image?: (path: string) => { url: string; nearest: boolean } | null;
+  /** The images there are to choose from, by their paths among those of `files`. */
+  images?: () => Promise<string[]>;
   /** Keeps the files that changed. Without it the lab offers them for download. */
   save?: (changed: KitFile[]) => Promise<void>;
   /** Writes a prop set of the saved files with its assets where the game reads them, and tells what it wrote. */
@@ -63,6 +66,8 @@ export interface LabContext {
   readonly set: Placed<SurfaceSetSpec> | null;
   readonly view: ViewState;
   readonly textures: TextureSource;
+  /** The images there are, by their paths among those of the files. */
+  readonly images: () => Promise<string[]>;
   /** Takes the files an edit gives as one step to undo, and shows `id` after it. */
   apply: (files: KitFile[], id?: string | null) => void;
   open: (tab: LabTabId, id: string) => void;
@@ -103,9 +108,13 @@ const TABS: { id: LabTabId; label: string }[] = [
 
 export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions): VoxelKitLabHandle {
   let document_ = readKitDocument(lab.files);
+  // What pieces are drawn after has a file of its own, which comes to be with the first of it.
+  const blank: KitFile[] = document_.kits.length && !document_.references && !lab.files[0].readonly && !lab.files.some(({ path }) => path === referencesFile(lab.files[0].path)) ? [{ path: referencesFile(lab.files[0].path), text: BLANK_REFERENCES }] : [];
+  if (blank.length) document_ = readKitDocument([...lab.files, ...blank]);
+  const given = (files: KitFile[]): KitFile[] => files.filter((file) => !blank.some((one) => one.path === file.path && one.text === file.text));
   const models = document_.models.length + document_.shapes.length;
   if (!document_.sets.length && !models && !document_.propSets.length) throw new Error('these files have no surface_set and no models');
-  let saved = lab.saved ?? lab.files;
+  let saved = [...(lab.saved ?? lab.files), ...blank];
   let kit = document_.kits[0]?.spec.id ?? null;
   let set = document_.sets[0]?.spec.id ?? '';
   if (kit) set = setOfKit(document_, document_.kits[0].spec)?.spec.id ?? set;
@@ -120,6 +129,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   });
   let typed: EventTarget | null = null;
   let refusals = 0;
+  let images: Promise<string[]> | null = null;
   const context: LabContext = {
     get document() {
       return document_;
@@ -134,6 +144,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
       return view;
     },
     textures: texturesFromUrls((id) => lab.texture?.(id, document_.textures.get(id) ?? null) ?? null, (path) => lab.image?.(path) ?? null),
+    images: () => (images ??= lab.images?.().catch(() => []) ?? Promise.resolve([])),
     apply: (files, id = shown) => {
       if (files.every((file, at) => file.text === document_.files[at].text)) return show(tab, id);
       const locked = files.find((file, at) => file.readonly && file.text !== document_.files[at].text);
@@ -211,7 +222,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
 
   function take(files: KitFile[]): void {
     document_ = readKitDocument(files);
-    lab.onChange?.(files, dirty().length > 0);
+    lab.onChange?.(given(files), dirty().length > 0);
     checkSoon();
   }
 
@@ -279,7 +290,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     if (disposed) return;
     saveButton.disabled = !dirty().length;
     root.classList.toggle('dirty', dirty().length > 0);
-    lab.onChange?.(document_.files, dirty().length > 0);
+    lab.onChange?.(given(document_.files), dirty().length > 0);
   }
 
   let checking: ReturnType<typeof setTimeout> | undefined;
@@ -289,7 +300,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     checking = setTimeout(async () => {
       const files = document_.files;
       try {
-        const found = await lab.validate!(files);
+        const found = await lab.validate!(given(files));
         if (!disposed && files === document_.files) tell(found);
       } catch (error) {
         report.textContent = 'Not checked';
@@ -357,7 +368,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   return {
     files: () => {
       settle();
-      return document_.files;
+      return given(document_.files);
     },
     dirty: () => {
       settle();

@@ -1,7 +1,8 @@
 /** A model as a binary glTF 2.0: one mesh with a material for each surface, on a skin with its clips where it moves. */
-import { bakeModel, type PixelPicture } from './bake.js';
+import { DEFAULT_TEXELS, bakeModel, type PixelPicture } from './bake.js';
 import type { SurfaceSetSpec } from './model.js';
 import { clipsOf, restOf, rigOf, type Rig } from './motions.js';
+import { texelsOf } from './picture-cut.js';
 import { encodeRgbPng, joined } from './png.js';
 import { linearHex } from './tones.js';
 import { boundsOf, type ModelBody } from './voxel-model.js';
@@ -9,8 +10,10 @@ import { boundsOf, type ModelBody } from './voxel-model.js';
 export interface GlbOptions {
   /** With a skin, for `media: "model"` figures; a static mesh without. */
   rigged?: boolean;
-  /** Pixels across a cube. */
+  /** Pixels across a cube; 4, or as many as its pictures have to show up to 16, where it is not said. */
   texels?: number;
+  /** What the model's pictures show, by their names. */
+  images?: Readonly<Record<string, PixelPicture>>;
 }
 
 export interface ModelGlb {
@@ -90,11 +93,16 @@ function materialOf(name: string, set: SurfaceSetSpec | null): { material: objec
   return { material, strong: strength > 1 };
 }
 
+function texelsFor(body: ModelBody, images: GlbOptions['images'] = {}): number {
+  const wanted = Object.entries(body.pictures ?? {}).map(([name, spec]) => (images[name] ? Math.ceil(texelsOf(body, spec, images[name]) - 0.01) : 0));
+  return Math.min(16, Math.max(DEFAULT_TEXELS, ...wanted));
+}
+
 /** `pictures` are those of the set's textures, by id; a surface without its picture is one colour. */
 export async function modelGlb(body: ModelBody, set: SurfaceSetSpec | null, pictures: Readonly<Record<string, PixelPicture>>, options: GlbOptions = {}): Promise<ModelGlb> {
   if (!body.grid.cells.some(Boolean)) throw new Error(`"${body.id}" has no cubes`);
   const rig: Rig | null = options.rigged ? rigOf(body) : null;
-  const baked = bakeModel(body, set, pictures, { texels: options.texels, jointOf: rig?.jointOf });
+  const baked = bakeModel(body, set, pictures, { texels: options.texels ?? texelsFor(body, options.images), jointOf: rig?.jointOf, images: options.images });
   const binary = new Binary();
   const count = baked.positions.length / 3;
   const attributes: Record<string, number> = {

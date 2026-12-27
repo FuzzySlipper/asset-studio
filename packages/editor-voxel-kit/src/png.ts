@@ -1,4 +1,4 @@
-/** An 8-bit RGB PNG of a picture's bytes, made without a canvas, so that a page and the CLI write the same. */
+/** 8-bit PNGs of a picture's bytes, made without a canvas, so that a page and the CLI write the same. */
 
 const CRC = Uint32Array.from({ length: 256 }, (_, byte) => {
   let sum = byte;
@@ -28,15 +28,18 @@ export function joined(parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-export async function encodeRgbPng(width: number, height: number, rgb: Uint8Array): Promise<Uint8Array> {
-  const lines = new Uint8Array(height * (1 + width * 3));
-  for (let row = 0; row < height; row += 1) lines.set(rgb.subarray(row * width * 3, (row + 1) * width * 3), row * (1 + width * 3) + 1);
+export const encodeRgbPng = (width: number, height: number, rgb: Uint8Array): Promise<Uint8Array> => encode(width, height, rgb, 3);
+export const encodeRgbaPng = (width: number, height: number, rgba: ArrayLike<number>): Promise<Uint8Array> => encode(width, height, Uint8Array.from(rgba), 4);
+
+async function encode(width: number, height: number, bytes: Uint8Array, parts: 3 | 4): Promise<Uint8Array> {
+  const lines = new Uint8Array(height * (1 + width * parts));
+  for (let row = 0; row < height; row += 1) lines.set(bytes.subarray(row * width * parts, (row + 1) * width * parts), row * (1 + width * parts) + 1);
   const packed = new Response(new Blob([lines]).stream().pipeThrough(new CompressionStream('deflate')));
   const header = new Uint8Array(13);
   const view = new DataView(header.buffer);
   view.setUint32(0, width);
   view.setUint32(4, height);
-  header.set([8, 2, 0, 0, 0], 8);
+  header.set([8, parts === 3 ? 2 : 6, 0, 0, 0], 8);
   return joined([
     Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
     chunk('IHDR', header),

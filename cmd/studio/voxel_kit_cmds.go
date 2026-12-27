@@ -19,9 +19,13 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
       What they name or extend may be in another JSON file of the same folder or module, or in the module beside it that
       the reference names.
   render <file.json> --out sheet.png [--model ID | --relief ID | --piece ID | --style ID] [--json]
-         [--surfaces FILE] [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--seed N]
+         [--ref IMAGE] [--ref-side IMAGE] [--ref-back IMAGE] [--ref-top IMAGE] [--refs] [--surfaces FILE]
+         [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--seed N]
       Draw a proof sheet in raking light. --model takes a voxel_model or a prop, and shows it from all sides, as it is
       exported, and in its clips. Without any of the four it shows everything in small.
+      --ref (or --ref-front) and its like put reference art beside the same views of a model or a piece, and --refs the
+      references that the file has kept of it. An IMAGE is a path, PATH#2/4 for the second of four frames beside each
+      other, or PATH@X,Y,W,H for a part of it in pixels.
 
   new <file.json> --id ID [--size E,S,U] [--cube METRES] [--set ID] [--surfaces FILE]
       Start a file of voxel models.
@@ -37,6 +41,23 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
       Make a voxel_model of a prop.
   import-vox <file.vox> --surfaces FILE --out model.json [--set ID] [--id ID] [--cube METRES] [--index N] [--json]
       Make a voxel_model of a MagicaVoxel file, each colour the surface nearest to it.
+  import-views --front IMAGE [--side IMAGE] [--back IMAGE] [--top IMAGE] [--lathe] --surfaces FILE --out model.json
+         [--set ID] [--id ID] [--size E,S,U] [--cube METRES] [--flip side,back] [--only A,B] [--most N] [--ignore #RRGGBB]
+         [--solid SHARE] [--loose] [--pictures] [--json]
+      Make a voxel_model of pictures: the cubes within all their outlines, or with --lathe the front turned about its
+      middle. Each cube is of the nearest surface, of --most of them at the most (8). A 0 in --size is worked out.
+      --ignore clears a colour from the outside in, such as a shadow. --pictures lays the art itself over the cubes.
+  import-piece <IMAGE> (--into kit.json [--kit ID] | --surfaces FILE --out kit.json) [--id ID] [--size W,H] [--depth N]
+         [--depth-mask IMAGE] [--texture] [--foot N] [--resolution N] [--set ID] [--only A,B] [--most N]
+         [--ignore #RRGGBB] [--solid SHARE] [--json]
+      Make a piece of a voxel_kit of a picture of what is on a wall. --depth is how many cubes it stands out, below 0 how
+      far it is cut in, and 0 only colours the wall; white of --depth-mask is that deep, and black level with the wall.
+      --texture shows the art itself on its foremost cubes, where it is placed by hand --foot cubes above the floor.
+  cut-pictures <file.json> [--model ID] [--folder NAME] [--json]
+      Write each picture of a model that shows part of an image as an image of its own, as a game needs them.
+  sample-palette <IMAGE> [--colors N] [--texture ID --surfaces FILE | --neutral grey.png] [--ignore #RRGGBB] [--json]
+      Print the colours of a picture as surfaces of a set. Over a texture each tint makes up for the texture's own colour;
+      --neutral writes a pale grey one for that.
   import-relief <mask.png> --width W --height H [--border B] [--wear W] [--threshold T] [--invert]
                 [--name ID] [--json]
       Make a 1-bit relief picture of a PNG: bright stands, dark is cut. Prints the entry for a set's "reliefs".
@@ -67,6 +88,14 @@ func runVoxelKit(args []string) error {
 		return runVoxelImportProps(args[1:])
 	case "import-vox":
 		return runVoxelImportVox(args[1:])
+	case "import-views":
+		return runVoxelImportViews(args[1:])
+	case "import-piece":
+		return runVoxelImportPiece(args[1:])
+	case "cut-pictures":
+		return runVoxelCutPictures(args[1:])
+	case "sample-palette":
+		return runVoxelSamplePalette(args[1:])
 	case "help", "-h", "--help":
 		fmt.Println(voxelKitUsage)
 		return nil
@@ -95,9 +124,11 @@ func runVoxelKitValidate(args []string) error {
 	report := doc.Validate()
 	counts := doc.Count()
 	if *asJSON {
-		files := make([]string, len(doc.Files))
-		for i, file := range doc.Files {
-			files[i] = file.Path
+		files := make([]string, 0, len(doc.Files))
+		for _, file := range doc.Files {
+			if !file.New {
+				files = append(files, file.Path)
+			}
 		}
 		if err := writeJSON(map[string]any{
 			"ok":       len(report.Problems) == 0,
@@ -179,7 +210,7 @@ func runVoxelKitImportRelief(args []string) error {
 }
 
 func runVoxelKitRender(args []string) error {
-	takes := takesValues("model", "shape", "relief", "piece", "style", "surface", "surfaces", "kit", "set", "light", "seed", "title", "out", "timeout")
+	takes := takesValues("model", "shape", "relief", "piece", "style", "surface", "surfaces", "kit", "set", "light", "seed", "title", "out", "timeout", "ref", "ref-front", "ref-side", "ref-back", "ref-top")
 	flags, pos := splitFlagsAndPositionals(args, takes)
 	fs := flag.NewFlagSet("voxel render", flag.ExitOnError)
 	model := fs.String("model", "", "voxel_model or prop to show from all sides")
@@ -196,6 +227,12 @@ func runVoxelKitRender(args []string) error {
 	seed := fs.Int("seed", 0, "Which of a style's panels and inserts go where")
 	title := fs.String("title", "", "Title of the sheet")
 	out := fs.String("out", "", "PNG to write (required)")
+	refs := map[string]*string{}
+	for _, view := range voxelViews {
+		refs[view] = fs.String("ref-"+view, "", "Reference art to show beside the "+view+": PATH, PATH#N/COUNT or PATH@X,Y,W,H")
+	}
+	fs.StringVar(refs["front"], "ref", "", "The same as --ref-front")
+	kept := fs.Bool("refs", false, "Show the references that the file has kept of the model or the piece")
 	timeout := fs.Int("timeout", 120, "Seconds the browser may take")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flags)
@@ -230,6 +267,9 @@ func runVoxelKitRender(args []string) error {
 	}
 	doc, err := voxelkit.LoadWith(pos[0], voxelkit.Options{Surfaces: *surfaces})
 	if err != nil {
+		return err
+	}
+	if job.references, err = voxelReferences(doc, refs, *kept, *model, *kit, *piece); err != nil {
 		return err
 	}
 	// What the game would refuse may still draw, and a picture often shows what is wrong.

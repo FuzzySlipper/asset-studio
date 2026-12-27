@@ -28,8 +28,13 @@ func takesValues(names ...string) map[string]bool {
 }
 
 // voxelPictures are the pixels of a document's textures. One that can't be read is left out, with a word on stderr.
-func voxelPictures(doc *voxelkit.Document) map[string]any {
+func voxelPictures(doc *voxelkit.Document) map[string]voxelexport.Pixels {
 	return voxelexport.Pictures(doc, func(id string, err error) { fmt.Fprintf(os.Stderr, "warning: texture %s: %v\n", id, err) })
+}
+
+// voxelImages are the pixels of what a document's models show in their places for pictures.
+func voxelImages(doc *voxelkit.Document) map[string]voxelexport.Pixels {
+	return voxelexport.Images(doc, func(path string, err error) { fmt.Fprintf(os.Stderr, "warning: image %s: %v\n", path, err) })
 }
 
 // callVoxelWorker runs one of the lab's exporters in Node.
@@ -90,7 +95,7 @@ func runVoxelExportGlb(args []string) error {
 	set.StringVar(model, "shape", "", "The same as --model")
 	rigged := set.Bool("rigged", false, "With a skin and the model's clips, for media \"model\"; a static mesh without")
 	scale := set.Float64("scale", 0, "Metres across a cube (default: the model's own)")
-	texels := set.Int("texels", 0, "Pixels across a cube, 1 to 32 (default 4)")
+	texels := set.Int("texels", 0, "Pixels across a cube, 1 to 32 (default 4, or as many as its pictures need up to 16)")
 	surfaces := set.String("surfaces", "", "File with the surface set, where it is not found by itself")
 	file := set.String("file", "", "Where the module will have the GLB, for the printed asset entry")
 	asJSON := set.Bool("json", false, "Emit JSON output")
@@ -112,7 +117,7 @@ func runVoxelExportGlb(args []string) error {
 	if err != nil {
 		return err
 	}
-	params := map[string]any{"pictures": voxelPictures(doc), "subject": *model, "out": outAbs, "rigged": *rigged}
+	params := map[string]any{"pictures": voxelPictures(doc), "images": voxelImages(doc), "subject": *model, "out": outAbs, "rigged": *rigged}
 	if *scale > 0 {
 		params["cube"] = *scale
 	}
@@ -377,7 +382,7 @@ func runVoxelImportProps(args []string) error {
 }
 
 type voxelColor struct {
-	Color   string `json:"color"`
+	Color   string `json:"color,omitempty"`
 	Surface string `json:"surface"`
 	Cubes   int    `json:"cubes"`
 }

@@ -96,7 +96,7 @@ func TestVoxelKitFilesAreReadCheckedAndSaved(t *testing.T) {
 		t.Fatalf("%d %v", status, opened)
 	}
 	files := opened["files"].([]any)
-	if len(files) != 2 {
+	if len(files) != 3 || files[2].(map[string]any)["path"] != "art/kit.voxelrefs" {
 		t.Fatalf("the set beside the kit is not there: %v", files)
 	}
 	set := files[1].(map[string]any)
@@ -142,6 +142,35 @@ func TestVoxelKitFilesAreReadCheckedAndSaved(t *testing.T) {
 	next := saved["files"].([]any)[0].(map[string]any)["sha256"].(string)
 	if status, out := client.call("PUT", "lab/kit", texts(voxelKitTestSet, next)); status != http.StatusOK || onDisk() != voxelKitTestSet {
 		t.Errorf("a second save: %d %v", status, out)
+	}
+}
+
+func TestVoxelKitReferencesOfPiecesAreMadeByTheFirstSave(t *testing.T) {
+	dir, client := serveVoxelKit(t, "", "")
+	if err := os.WriteFile(filepath.Join(dir, "art", "sprite.png"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, out := client.call("GET", "lab/kit/images", nil); status != http.StatusOK || len(out["images"].([]any)) != 1 || out["images"].([]any)[0] != "art/sprite.png" {
+		t.Errorf("images: %d %v", status, out)
+	}
+	_, opened := client.call("GET", "lab/kit", nil)
+	blank := opened["files"].([]any)[2].(map[string]any)
+	path := filepath.Join(dir, "art", "kit.voxelrefs")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("it is there before anything is kept in it: %v", err)
+	}
+	text := `{"type": "voxel_references", "pieces": {"kit/kerb": {"views": {"front": {"image": "sprite.png"}}}}}`
+	save := func() (int, map[string]any) {
+		return client.call("PUT", "lab/kit", map[string]any{"files": []map[string]any{{"path": blank["path"], "text": text, "sha256": blank["sha256"]}}})
+	}
+	if status, out := save(); status != http.StatusOK {
+		t.Fatalf("%d %v", status, out)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != text {
+		t.Errorf("%v %s", err, raw)
+	}
+	if status, _ := save(); status != http.StatusConflict {
+		t.Errorf("a second save from the blank one: %d", status)
 	}
 }
 

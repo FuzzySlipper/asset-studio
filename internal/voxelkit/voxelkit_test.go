@@ -3,6 +3,7 @@ package voxelkit
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -152,6 +153,77 @@ func TestWarnings(t *testing.T) {
 	}
 }
 
+func TestATintOverADarkTextureIsWarnedOf(t *testing.T) {
+	dir := t.TempDir()
+	paint := func(name string, c color.NRGBA) {
+		img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+		for i := range 64 {
+			img.SetNRGBA(i%8, i/8, c)
+		}
+		file, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(png.Encode(file, img), file.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paint("wood.png", color.NRGBA{40, 24, 14, 255})
+	paint("grey.png", color.NRGBA{224, 224, 224, 255})
+	paint("blue.png", color.NRGBA{40, 60, 220, 255})
+	path := filepath.Join(dir, "set.json")
+	text := `[{"type": "asset", "id": "wood", "file": "wood.png"}, {"type": "asset", "id": "grey", "file": "grey.png"}, {"type": "asset", "id": "blue", "file": "blue.png"},
+		{"type": "surface_set", "id": "set", "surfaces": {
+			"gold": {"texture": "wood", "color": "#f0c040"}, "brass": {"texture": "blue", "color": "#f0c040"}, "good": {"texture": "grey", "color": "#f0c040"},
+			"plain": {"texture": "wood"}, "lit": {"texture": "wood", "color": "#f0c040", "glow": "#f0c040"}, "dim": {"texture": "wood", "color": "#403010"}
+		}}]`
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := doc.Validate()
+	got := map[string]string{}
+	for _, one := range report.Warnings {
+		got[one.Path] = one.Message
+	}
+	if len(got) != 2 || !strings.Contains(got["$[3].surfaces.gold.color"], "dark") || !strings.Contains(got["$[3].surfaces.brass.color"], "strongly coloured") {
+		t.Errorf("%+v", report)
+	}
+}
+
+func TestReferencesOfPiecesAreInAFileOfTheirOwn(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kit.json")
+	for name, text := range map[string]string{
+		"kit.json": "[" + soundKit + "," + soundSet + "]", "art.png": "not read here",
+		"kit.voxelrefs": `{"type": "voxel_references", "pieces": {"kit/one": {"views": {"front": {"image": "art.png", "region": [1, 2, 3, 4], "flip": true}, "side": {"image": "gone.png"}}}}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := doc.Files[len(doc.Files)-1]; last.Path != ReferencesFile(path) || last.New {
+		t.Errorf("last file: %+v", last)
+	}
+	want := map[string]Reference{"front": {Path: filepath.Join(dir, "art.png"), Region: []int{1, 2, 3, 4}, Flip: true}}
+	if got := doc.ReferencesOf("", "kit/one"); !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
+	}
+	if got := doc.Images(); len(got) != 1 || got["art.png"] == "" {
+		t.Errorf("images: %v", got)
+	}
+	if report := doc.Validate(); len(report.Problems) != 0 {
+		t.Errorf("%+v", report.Problems)
+	}
+}
+
 func TestTheSetOfAKitMayBeInAFileBesideIt(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, text string) string {
@@ -171,7 +243,7 @@ func TestTheSetOfAKitMayBeInAFileBesideIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Files) != 2 || filepath.Base(doc.Files[1].Path) != "surfaces.json" {
+	if len(doc.Files) != 3 || filepath.Base(doc.Files[1].Path) != "surfaces.json" || !doc.Files[2].New {
 		t.Fatalf("files: %v", len(doc.Files))
 	}
 	if want := (Texture{Path: filepath.Join(dir, "textures", "wall.png"), Nearest: true}); doc.Textures["wall"] != want {

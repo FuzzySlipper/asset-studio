@@ -19,9 +19,9 @@ const CLOSED = 0.4;
 
 /**
  * Meshes a grid whose cells are `cellMetres` wide and `tileScale` of a cube on the pictures (half cubes: 0.5), about
- * `origin` in cells. Pictures start at the corner of the grid, or at `origin` with `centred`.
+ * `origin` in cells. Pictures start at the corner of the grid, or at `tilesFrom`.
  */
-export function meshFaces(grid: VoxelGrid, cellMetres: number, tileScale: number, origin: readonly [number, number, number], centred = false): FaceMesh {
+export function meshFaces(grid: VoxelGrid, cellMetres: number, tileScale: number, origin: readonly [number, number, number], tilesFrom: readonly [number, number, number] = [0, 0, 0]): FaceMesh {
   const [width, height, depth] = grid.size;
   const bySlot = new Map<number, number[]>();
   for (let z = 0; z < depth; z += 1) {
@@ -54,7 +54,7 @@ export function meshFaces(grid: VoxelGrid, cellMetres: number, tileScale: number
   for (const slot of [...bySlot.keys()].sort((a, b) => a - b)) {
     const faces = bySlot.get(slot)!;
     mesh.groups.push({ slot, start: face * 6, count: (faces.length / 4) * 6 });
-    for (let i = 0; i < faces.length; i += 4, face += 1) writeFace(mesh, face, grid, faces, i, cellMetres, tileScale, origin, centred);
+    for (let i = 0; i < faces.length; i += 4, face += 1) writeFace(mesh, face, grid, faces, i, cellMetres, tileScale, origin, tilesFrom);
   }
   return mesh;
 }
@@ -68,7 +68,7 @@ function writeFace(
   cellMetres: number,
   tileScale: number,
   origin: readonly [number, number, number],
-  centred: boolean,
+  tilesFrom: readonly [number, number, number],
 ): void {
   const side = faces[i + 3];
   const axis = side >> 1;
@@ -99,7 +99,7 @@ function writeFace(
     for (let k = 0; k < 3; k += 1) mesh.positions[vertex * 3 + k] = (point[k] - origin[k]) * cellMetres;
     mesh.normals[vertex * 3 + axis] = positive ? 1 : -1;
     // Pictures stand upright on the sides, and lie with the north up on floors and ceilings.
-    const [x, y, z] = centred ? point.map((edge, k) => edge - origin[k]) : point;
+    const [x, y, z] = point.map((edge, k) => edge - tilesFrom[k]);
     const [across, up] = axis === 0 ? [z, y] : axis === 1 ? [x, -z] : [x, y];
     mesh.tiles[vertex * 2] = across * tileScale;
     mesh.tiles[vertex * 2 + 1] = up * tileScale;

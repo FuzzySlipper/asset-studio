@@ -126,6 +126,10 @@ func TestThingsOfTheGame(t *testing.T) {
 		{`"marks": ["s"]}`, `"marks": ["s", "x"]}`, ".pictures.plate.marks[1]", "not a mark", false},
 		{`"side": "south", "marks": ["s"]`, `"side": "top", "marks": ["s", "l"]`, ".pictures.plate.marks[1]", "show 'badge'", false},
 		{`"shows": "crest"`, `"image": "none.png"`, ".pictures.badge.image", "no image at", true},
+		{`"shows": "crest"`, `"region": [0, 0, 4]`, ".pictures.badge.region", "left, top, width and height", false},
+		{`"shows": "crest"`, `"region": [0, 0, 4, 4]`, ".pictures.badge", "cut-pictures", true},
+		{`"pictures": {`, `"references": {"views": {"front": {"image": "none.png"}}}, "pictures": {`, ".references.views.front.image", "no image at", true},
+		{`"pictures": {`, `"references": {"views": {"left": {"image": "none.png"}}}, "pictures": {`, ".references.views.left", "a front, a side", true},
 	} {
 		if !strings.Contains(soundLamp, test.from) {
 			t.Fatalf("the lamp has no %s", test.from)

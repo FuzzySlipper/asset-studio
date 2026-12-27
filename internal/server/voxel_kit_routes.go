@@ -88,8 +88,8 @@ func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 	return refs
 }
 
-// dispatchVoxelKitRoutes serves `voxel-kit/<plugin>` (its files), and under `voxel-kit/<plugin>/<file>` GET, PUT and
-// POST `validate` and `export`.
+// dispatchVoxelKitRoutes serves `voxel-kit/<plugin>` (its files), and under `voxel-kit/<plugin>/<file>` GET, PUT, GET
+// `images`, and POST `validate` and `export`.
 func (s *Server) dispatchVoxelKitRoutes(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) bool {
 	rest, ours := strings.CutPrefix(sub, "voxel-kit/")
 	if !ours {
@@ -126,12 +126,14 @@ func (s *Server) dispatchVoxelKitRoutes(rt *ProjectRuntime, sub string, w http.R
 		s.handleGetVoxelKit(rt, *ref, w, r)
 	case len(parts) == 2 && r.Method == http.MethodPut:
 		s.handleSaveVoxelKit(rt, *ref, w, r)
+	case len(parts) == 3 && parts[2] == "images" && r.Method == http.MethodGet:
+		handleVoxelKitImages(rt, *ref, w)
 	case len(parts) == 3 && parts[2] == "validate" && r.Method == http.MethodPost:
 		s.handleValidateVoxelKit(rt, *ref, w, r)
 	case len(parts) == 3 && parts[2] == "export" && r.Method == http.MethodPost:
 		s.handleExportVoxelProps(rt, *ref, w, r)
 	default:
-		writeError(w, http.StatusMethodNotAllowed, "GET or PUT a file, or POST to its validate or export")
+		writeError(w, http.StatusMethodNotAllowed, "GET or PUT a file, GET its images, or POST to its validate or export")
 	}
 	return true
 }
@@ -247,6 +249,57 @@ func (s *Server) handleGetVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w ht
 		"writeReason":       reason,
 		"mainCheckoutGuard": mainGuard,
 	})
+}
+
+// How many images the lab is offered to choose from, and how many entries of folders are looked at for them.
+const (
+	maxVoxelKitImages  = 2000
+	maxVoxelKitEntries = 50000
+)
+
+// handleVoxelKitImages lists the images of the project, those nearest to the file first, for its pictures and references.
+func handleVoxelKitImages(rt *ProjectRuntime, ref voxelKitFileRef, w http.ResponseWriter) {
+	root, err := filepath.Abs(rt.Config.RootDir)
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	images := []string{}
+	taken := map[string]bool{}
+	looked := 0
+	// From the file's own folder outwards, so that the limits leave out what is far away.
+	for folder := filepath.Dir(filepath.Join(root, filepath.FromSlash(ref.Path))); ; folder = filepath.Dir(folder) {
+		rel, inside := projectRelative(rt, folder)
+		if !inside || taken[rel] {
+			break
+		}
+		_ = filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
+			if looked++; looked > maxVoxelKitEntries || len(images) >= maxVoxelKitImages {
+				return fs.SkipAll
+			}
+			if err != nil {
+				return nil // what cannot be read is not offered
+			}
+			at, _ := projectRelative(rt, path)
+			if entry.IsDir() {
+				name := entry.Name()
+				if path != folder && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "bin" || name == "obj" || name == "target" || taken[at]) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			switch strings.ToLower(filepath.Ext(path)) {
+			case ".png", ".jpg", ".jpeg":
+				images = append(images, at)
+			}
+			return nil
+		})
+		taken[rel] = true
+		if folder == root {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"images": images})
 }
 
 func decodeVoxelKitTexts(w http.ResponseWriter, r *http.Request) ([]voxelKitFileText, bool) {

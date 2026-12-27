@@ -212,7 +212,7 @@ export class VoxelStage implements ViewportHandle {
     const group = new THREE.Group();
     const build = (relief: boolean) => {
       const faces = !scene.large
-        ? meshFaces(sceneHalves(scene, set, relief), scene.cubeMetres / 2, 0.5, origin, scene.free)
+        ? meshFaces(sceneHalves(scene, set, relief), scene.cubeMetres / 2, 0.5, origin, scene.tilesFrom ? (scene.tilesFrom.map((edge) => edge * 2) as Size3) : scene.free ? origin : undefined)
         : relief
           ? meshRooms(sceneHalves(scene, set, true), scene.cubeMetres / 2, 0.5, origin)
           : meshRooms(scene.grid, scene.cubeMetres, 1, scene.focus);
@@ -231,9 +231,9 @@ export class VoxelStage implements ViewportHandle {
     };
     const panels = (scene.pictures ?? []).map((picture, at) => {
       const panel = new THREE.Mesh(
-        pictureGeometry(picture, scene),
+        pictureGeometry(picture, scene, images[at]?.image as { width: number; height: number } | undefined),
         // Over the cubes, whichever of the two is a hair nearer.
-        new THREE.MeshStandardMaterial({ map: images[at], color: images[at] ? '#ffffff' : NO_IMAGE, roughness: 0.75, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }),
+        new THREE.MeshStandardMaterial({ map: images[at], color: images[at] ? '#ffffff' : NO_IMAGE, roughness: 0.75, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }),
       );
       panel.receiveShadow = true;
       group.add(panel);
@@ -693,8 +693,9 @@ function freed(root: THREE.Object3D): void {
 }
 
 /** A square on the side of every cube that shows a picture, each with its part of it. */
-function pictureGeometry({ cubes, from, to, right, down, side }: ScenePicture, { focus, cubeMetres }: VoxelScene): THREE.BufferGeometry {
+function pictureGeometry({ cubes, from, to, right, down, side, region, flip }: ScenePicture, { focus, cubeMetres }: VoxelScene, image?: { width: number; height: number }): THREE.BufferGeometry {
   const { axis, high } = FACES[side];
+  const [x, y, wide, tall] = region && image ? [region[0] / image.width, region[1] / image.height, region[2] / image.width, region[3] / image.height] : [0, 0, 1, 1];
   const share = (corner: Size3, way: Size3) =>
     way.reduce((sum, one, at) => sum + (one ? (one > 0 ? corner[at] - from[at] : to[at] - corner[at]) / (to[at] - from[at]) : 0), 0);
   const [positions, normals, uvs, indices]: number[][] = [[], [], [], []];
@@ -710,7 +711,8 @@ function pictureGeometry({ cubes, from, to, right, down, side }: ScenePicture, {
       }) as Size3;
       positions.push(...corner.map((edge, at) => (edge - focus[at]) * cubeMetres));
       normals.push(...normal);
-      uvs.push(share(corner, right), 1 - share(corner, down));
+      const along = share(corner, right);
+      uvs.push(x + wide * (flip ? 1 - along : along), 1 - y - tall * share(corner, down));
     }
     indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
   }

@@ -133,6 +133,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
         },
         // One outside the project is not served.
         image: (path) => (path.startsWith('../') ? null : { url: assetUrl(path), nearest: false }),
+        images: async () => (await call<{ images: string[] }>(`${url}/images`)).images,
         exportProps:
           ref.export && opened.writable
             ? async (set) => {

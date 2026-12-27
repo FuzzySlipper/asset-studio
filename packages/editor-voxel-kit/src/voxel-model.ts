@@ -5,6 +5,8 @@
 import { VoxelGrid, type Size3 } from './grid.js';
 import type { JsonPath } from './json-text.js';
 import { CELL_METRES, DEFAULT_RESOLUTION } from './model.js';
+import type { Region } from './pixels.js';
+import type { ReferencesSpec } from './references.js';
 
 /** [east, south, up], as `prop_shapes` have it. */
 export type East = [number, number, number];
@@ -96,8 +98,12 @@ export interface PictureSpec {
   shows?: string;
   /** Quarter turns by the clock, for whoever looks at the side, of one on the top or under it, which has its upper edge to the north. */
   turn?: number;
-  /** An image to show here, from the folder of the model's file. */
+  /** An image to show here, from the folder of the model's file. Baked into meshes; cubes that break show what the game gives them. */
   image?: string;
+  /** The part of the image that it is, left, top, width and height in pixels, where it is not all of it. */
+  region?: Region;
+  /** Mirrored. */
+  flip?: boolean;
 }
 
 export interface VoxelModelSpec {
@@ -123,6 +129,8 @@ export interface VoxelModelSpec {
   /** Lights that go with cubes, in the game. */
   lamps?: Record<string, LampSpec>;
   pictures?: Record<string, PictureSpec>;
+  /** What it is drawn after. For the lab only. */
+  references?: ReferencesSpec;
 }
 
 /** One box of a prop, in cells from the middle of its cell at the floor. Without a surface it cuts. */
@@ -242,6 +250,7 @@ function soundPictures(pictures: unknown): Record<string, PictureSpec> | undefin
   const sound = (picture: Loose): PictureSpec =>
     mended<PictureSpec>(picture, {
       side: Object.hasOwn(FACES, picture.side as string) ? picture.side : 'south', turn: count(picture.turn), shows: text(picture.shows), image: text(picture.image),
+      region: Array.isArray(picture.region) && picture.region.length === 4 && picture.region.every(Number.isFinite) ? picture.region : undefined, flip: picture.flip === true || undefined,
       marks: Array.isArray(picture.marks) ? picture.marks.filter((mark) => typeof mark === 'string') : [],
     });
   return Object.fromEntries(Object.entries(pictures).map(([name, picture]) => [name, sound(isObject(picture) ? picture : {})]));

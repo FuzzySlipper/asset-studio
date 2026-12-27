@@ -25,6 +25,7 @@ The Engine knows nothing of inserts. By the time it sees one, it is cubes in a w
 | furniture that is pushed over, breaks or burns | a **model**, as a cube object | any size of its own |
 | a pickup or a thing that spins | a **model**, as a GLB | any size; it doesn't break |
 | a poster or a label finer than cubes | a **picture** on a model | an image over cubes |
+| a banner or a painting on a wall, with the art itself on it | a **piece** with a texture of its own | the wall's own |
 
 ## Sizes
 
@@ -177,10 +178,68 @@ In a generator, beside every feature of a kind:
 `height` is in the kit's cubes above the floor. A script swaps the piece with `{ "op": "set_voxel_piece", "id": "gate_panel", "piece": "keypad_open" }`
 and finds those there are with `voxel_pieces()`. `on_break` runs once when more than half of it is gone.
 
+## Start from a picture
+
+If there is art of the thing, let it make the first draft, and draw on from there.
+
+**A prop** from one or more views:
+
+```bash
+studio voxel import-views --front 'bench.png#1/3' --side 'bench.png#2/3' --back 'bench.png#3/3' --flip side --ignore '#000000' --surfaces modules/art/relief.json --out bench.json
+```
+
+```bash
+studio voxel render bench.json --model bench --refs --out bench-proof.png
+```
+
+What is round needs only its front, with `--lathe`. Outlines can't show a hollow, such as a seat between two arms: carve it afterwards. Art drawn from slightly above, like many old
+sprites, puts its top face into the front, so carve or `--size` that away too.
+
+**Something on a wall**, such as a banner:
+
+```bash
+studio voxel import-piece 'wall.png@48,8,70,68' --into modules/art/relief.json --id banner --size 26,0 --depth 1
+```
+
+Then open the file in the lab. The art stands beside the view and faintly over the slices, so that you can draw after it.
+
+### Textures on some cubes only
+
+Colours by the cube are coarse: at 3 cm, a face or a letter is a few squares. There are three ways to show finer art on just some of the cubes:
+
+| Way | Where it shows | Good for |
+| --- | --- | --- |
+| a **surface** of its own (`texture`, `size`) for the marks that want it | everywhere, walls and models | wood, cloth, stone: what may repeat |
+| a **picture** on a model | in the lab, on proof sheets and in GLBs. On cube objects only if the game gives the Engine the image | the front of a cupboard, a label, a face |
+| a **textured piece** (`import-piece --texture`) | on walls, for a piece placed by hand in the middle of a cell | a banner, a painting, a sign |
+
+For a picture on a model, in the lab:
+
+1. Pin the art under "Reference art".
+2. Under "In the game", press "Add a picture", then "Paint its cubes", and paint the cubes that are to show it.
+3. Press "From the reference". The picture is now the part of the art that lies over these cubes.
+4. Before a game takes it, run `studio voxel cut-pictures`, so that it is an image of its own.
+
+`import-views --pictures` does all of this for the whole model at once.
+
+The Engine draws pictures on cube objects, but a game has to hand it the images (`SetPictures`). **Rusty Tales doesn't yet**, so there a breakable prop shows only its surfaces. To see pictures
+in Tales now, export the prop as a mesh: in the prop set, give it a `mesh` instead of an `object`. It then doesn't break.
+
+### Colours that come out right
+
+A surface's `color` only takes light away from its texture. Gold over dark wood is brown, and yellow over blue stone is a dark green. Such surfaces have a `!` in the lab, and `validate` warns of them. Give bright colours a pale
+grey texture:
+
+```bash
+studio voxel sample-palette sprite.png --colors 6 --neutral modules/art/surfaces/pale.png
+```
+
+This writes the texture and prints a surface for each main colour of the picture, to paste into the set.
+
 ## From the lab to the game
 
 1. **Surfaces and reliefs.** Draw relief under "Relief". "As in game" shows it only as near as the game does.
-2. **Pieces.** "Pieces" draws the rows and edits the legend's depths. To start a new piece, or to change its `repeat`, `size` or `light`, write it in the file. Then
+2. **Pieces.** "Pieces" draws the rows and edits the legend's depths. To start a new piece, write it in the file or make it [of a picture](#start-from-a-picture). To change its `repeat`, `size` or `light`, write it in the file. Then
    open the file again in the lab to draw it.
 3. **Styles and their inserts.** Write these in the file too. "Styles" shows the wall, lists each insert with how often it comes, and "Shuffle" shows other
    layouts. Click a piece in the list to open it.

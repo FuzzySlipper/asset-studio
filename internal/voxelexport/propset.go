@@ -86,6 +86,8 @@ func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (
 	out := &PropSet{ID: set.ID, Objects: []string{}, Meshes: []string{}, Elsewhere: []string{}, Removed: []string{}, Warnings: []string{}}
 	params := map[string]any{"set": set.ID, "pictures": Pictures(doc, func(id string, err error) {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("texture %s: %v", id, err))
+	}), "images": Images(doc, func(path string, err error) {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("image %s: %v", path, err))
 	})}
 	// Names of what stays behind need their module where the set goes to another.
 	target := voxelkit.ModuleOf(options.Folder)

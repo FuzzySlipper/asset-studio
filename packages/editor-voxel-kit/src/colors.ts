@@ -1,7 +1,9 @@
 /** About what colour surfaces are, for drawing pieces flat. */
 import type { SurfaceSetSpec } from './model.js';
 import type { PixelPicture } from './bake.js';
+import { shownOf } from './picture-cut.js';
 import type { TextureSource } from './stage.js';
+import { besideFile, type ModelBody } from './voxel-model.js';
 
 type Rgb = readonly [number, number, number];
 
@@ -62,11 +64,11 @@ export async function picturesOf(set: SurfaceSetSpec | null, surfaces: Iterable<
   return Object.fromEntries(found.filter((one): one is [string, PixelPicture] => one[1] !== null));
 }
 
-/** Reads pictures as pixels, each once. */
-export function pixelReader(textures: TextureSource): (texture: string) => Promise<PixelPicture | null> {
+/** Reads pictures as pixels, each once: textures by their ids, or images by their paths. */
+export function pixelReader(textures: TextureSource, of: 'texture' | 'image' = 'texture'): (name: string) => Promise<PixelPicture | null> {
   const kept = new Map<string, Promise<PixelPicture | null>>();
-  const read = async (id: string): Promise<PixelPicture | null> => {
-    const texture = await textures(id).catch(() => null);
+  const read = async (name: string): Promise<PixelPicture | null> => {
+    const texture = await textures(name, of).catch(() => null);
     const image = texture?.image as (CanvasImageSource & { width: number; height: number }) | undefined;
     if (!image) return null;
     const canvas = document.createElement('canvas');
@@ -77,8 +79,24 @@ export function pixelReader(textures: TextureSource): (texture: string) => Promi
     texture!.dispose();
     return ink.getImageData(0, 0, image.width, image.height);
   };
-  return (id) => {
-    if (!kept.has(id)) kept.set(id, read(id));
-    return kept.get(id)!;
+  return (name) => {
+    let picture = kept.get(name);
+    if (!picture) {
+      kept.set(name, (picture = read(name)));
+      // One that is not there yet may be by the next time.
+      void picture.then((found) => found || kept.delete(name));
+    }
+    return picture;
   };
+}
+
+/** What a model's pictures show, by their names. `file` is the model's, for the paths of its images. */
+export async function imagesOf(body: ModelBody, file: string, pixels: (path: string) => Promise<PixelPicture | null>): Promise<Record<string, PixelPicture>> {
+  const found = await Promise.all(
+    Object.entries(body.pictures ?? {}).map(async ([name, spec]) => {
+      const image = spec.image ? await pixels(besideFile(file, spec.image)) : null;
+      return image && ([name, shownOf(spec, image)] as const);
+    }),
+  );
+  return Object.fromEntries(found.filter((one) => one !== null));
 }

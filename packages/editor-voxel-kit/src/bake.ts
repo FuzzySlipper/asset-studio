@@ -6,7 +6,7 @@ import type { Size3, VoxelGrid } from './grid.js';
 import type { SurfaceSetSpec, SurfaceSpec } from './model.js';
 import { FACE_AXES } from './relief.js';
 import { LINEAR, linearHex, toByte, tonerOf, type Rgb } from './tones.js';
-import type { ModelBody } from './voxel-model.js';
+import { FACES, placeOf, type ModelBody } from './voxel-model.js';
 
 /** 8-bit RGBA from the top row down. */
 export interface PixelPicture {
@@ -20,6 +20,8 @@ export interface BakeOptions {
   texels?: number;
   /** What each cube moves with. Faces between cubes that part are kept. */
   jointOf?: ArrayLike<number>;
+  /** What the model's pictures show, by their names. Those that are not here are left out. */
+  images?: Readonly<Record<string, PixelPicture>>;
 }
 
 export interface BakedModel {
@@ -183,6 +185,48 @@ function cornerLight(grid: VoxelGrid, side: number, cube: Size3, across: number,
   return CLOSED + ((1 - CLOSED) * mean) / 3;
 }
 
+/** The colour of a place on a picture and how much of it is drawn, over so wide and high a part of it. Shares run from its upper left. */
+function panelSampler({ width, height, data }: PixelPicture, wide: number, high: number): (across: number, down: number) => [Rgb, number] {
+  const span = (middle: number, share: number, edge: number): [number, number] => {
+    const at = Math.min(edge - 1, Math.max(0, Math.floor(middle * edge)));
+    if (share * edge <= 1.0001) return [at, at];
+    const from = Math.max(0, Math.ceil((middle - share / 2) * edge - 0.5 - 1e-6));
+    return [Math.min(from, edge - 1), Math.min(edge - 1, Math.max(from, Math.ceil((middle + share / 2) * edge - 0.5 - 1e-6) - 1))];
+  };
+  return (across, down) => {
+    const [[left, right], [top, bottom]] = [span(across, wide, width), span(down, high, height)];
+    const sum: Rgb = [0, 0, 0];
+    let drawn = 0;
+    for (let y = top; y <= bottom; y += 1) {
+      for (let x = left; x <= right; x += 1) {
+        const at = 4 * (y * width + x);
+        const share = data[at + 3] / 255;
+        drawn += share;
+        for (let part = 0; part < 3; part += 1) sum[part] += LINEAR[data[at + part]] * share;
+      }
+    }
+    return [sum.map((part) => part / Math.max(drawn, 1e-6)) as Rgb, drawn / ((right - left + 1) * (bottom - top + 1))];
+  };
+}
+
+/** What the pictures of a model lay over the sides of its cubes: by cube and side, the colour of a place in the grid. */
+function panelsOf(body: ModelBody, images: Readonly<Record<string, PixelPicture>>, texels: number): Map<number, (at: Size3) => [Rgb, number]> {
+  const panels = new Map<number, (at: Size3) => [Rgb, number]>();
+  const [width, height] = body.grid.size;
+  for (const [name, spec] of Object.entries(body.pictures ?? {})) {
+    const place = images[name] && placeOf(body, spec);
+    if (!place) continue;
+    const { axis, high } = FACES[spec.side];
+    const { from, to, right, down } = place;
+    const share = (at: Size3, way: Size3) => way.reduce((sum, one, k) => sum + (one ? (one > 0 ? at[k] - from[k] : to[k] - at[k]) / (to[k] - from[k]) : 0), 0);
+    const cubes = (way: Size3) => way.reduce((sum, one, k) => sum + Math.abs(one) * (to[k] - from[k]), 0);
+    const sample = panelSampler(images[name], 1 / (cubes(right) * texels), 1 / (cubes(down) * texels));
+    const show = (at: Size3) => sample(share(at, right), share(at, down));
+    for (const [x, y, z] of place.cubes) panels.set(6 * (x + width * (y + height * z)) + axis * 2 + (high ? 0 : 1), show);
+  }
+  return panels;
+}
+
 /** The mesh of a model, about its middle at the floor and in metres, with its picture. */
 export function bakeModel(body: ModelBody, set: SurfaceSetSpec | null, pictures: Readonly<Record<string, PixelPicture>>, options: BakeOptions = {}): BakedModel {
   const texels = options.texels ?? DEFAULT_TEXELS;
@@ -221,6 +265,7 @@ export function bakeModel(body: ModelBody, set: SurfaceSetSpec | null, pictures:
     };
   });
   const triangles: number[][] = surfaces.map(() => []);
+  const panels = panelsOf(body, options.images ?? {}, texels);
   quads.forEach((quad, at) => {
     const { side, runs, slot } = quad;
     const axis = side >> 1;
@@ -265,7 +310,15 @@ export function bakeModel(body: ModelBody, set: SurfaceSetSpec | null, pictures:
               ? [across - corner[0], quad.cube[1], -up - corner[2]]
               : [across - corner[0], up - corner[1], quad.cube[2]];
         const open = cornerLight(grid, side, quad.cube, here[u], here[v]);
-        const color = tone(sample(across, up), across, up, open);
+        let color = tone(sample(across, up), across, up, open);
+        if (panels.size) {
+          const inCube = (k: number) => Math.min(grid.size[k] - 1, Math.max(0, Math.floor(here[k])));
+          const panel = quad.inner ? undefined : panels.get(6 * (inCube(0) + grid.size[0] * (inCube(1) + grid.size[1] * inCube(2))) + side);
+          if (panel) {
+            const [over, share] = panel(here);
+            color = color.map((part, one) => part + (over[one] - part) * share) as Rgb;
+          }
+        }
         const pixel = 3 * ((place.y + row) * width + place.x + column);
         for (let part = 0; part < 3; part += 1) rgb[pixel + part] = toByte(color[part]);
       }

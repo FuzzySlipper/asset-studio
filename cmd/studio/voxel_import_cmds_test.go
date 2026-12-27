@@ -1,0 +1,221 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestReadVoxelImage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sheet.png")
+	writeTestPNG(t, path, []string{"rrggbb", "rrggbb"})
+	for given, want := range map[string][]int{path: nil, path + "#2/3": {2, 0, 2, 2}, path + "@1,0,3,1": {1, 0, 3, 1}} {
+		img, err := readVoxelImage("test", given)
+		if err != nil || len(img.region) != len(want) {
+			t.Errorf("%s: %v %+v", given, err, img)
+			continue
+		}
+		for i := range want {
+			if img.region[i] != want[i] {
+				t.Errorf("%s: %v, want %v", given, img.region, want)
+			}
+		}
+	}
+	for _, given := range []string{path + "#4/3", path + "#0/3", path + "@4,0,3,1", path + "@0,0,0,1", path + "x"} {
+		if _, err := readVoxelImage("test", given); err == nil {
+			t.Errorf("%s was taken", given)
+		}
+	}
+}
+
+func writeTestPNG(t *testing.T, path string, rows []string) {
+	t.Helper()
+	inks := map[rune]color.NRGBA{'r': {200, 30, 30, 255}, 'g': {30, 160, 40, 255}, 'b': {30, 50, 220, 255}, 'w': {224, 224, 224, 255}, 'd': {40, 24, 14, 255}, 'k': {0, 0, 0, 255}}
+	img := image.NewNRGBA(image.Rect(0, 0, len(rows[0]), len(rows)))
+	for y, row := range rows {
+		for x, ink := range row {
+			img.SetNRGBA(x, y, inks[ink])
+		}
+	}
+	var buffer bytes.Buffer
+	if err := png.Encode(&buffer, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buffer.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVoxelImports(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	if _, err := os.Stat(filepath.Join(repoRoot, "apps", "node-worker", "dist", "main.js")); err != nil {
+		t.Skip("the Node worker is not built")
+	}
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, filepath.FromSlash(name)) }
+	run := func(wantOK bool, args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"voxel"}, append(args, "--json")...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		var said bytes.Buffer
+		cmd.Stderr = &said
+		out, err := cmd.Output()
+		if (err == nil) != wantOK {
+			t.Fatalf("voxel %v: %v\n%s%s", args, err, out, said.String())
+		}
+		var result map[string]any
+		if wantOK {
+			if err := json.Unmarshal(out, &result); err != nil {
+				t.Fatalf("voxel %v: %v\n%s", args, err, out)
+			}
+		}
+		return result
+	}
+	read := func(name string) string {
+		t.Helper()
+		raw, err := os.ReadFile(at(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	const kit = `[
+  {"type": "asset", "id": "grey", "file": "grey.png"},
+  {"type": "surface_set", "id": "set", "surfaces": {"red": {"color": "#c81e1e"}, "green": {"color": "#1ea028"}, "blue": {"color": "#1e32dc"}, "white": {"texture": "grey"}}},
+  {"type": "voxel_kit", "id": "kit", "surfaces": "set", "resolution": 8, "pieces": {}, "styles": {}}
+]
+`
+	if err := os.WriteFile(at("kit.json"), []byte(kit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, at("grey.png"), []string{"ww", "ww"})
+	// A chair from the front, from its side as seen from the west, and the shadow under it.
+	writeTestPNG(t, at("chair.png"), []string{".rr...r.", ".rr...r.", "bbbbbbb.", "bkkbbkb."})
+	writeTestPNG(t, at("banner.png"), []string{"kkkk", "kbbk", "kbwk", "kkbk"})
+
+	made := run(true, "import-views", "--front", "chair.png@0,0,4,4", "--side", "chair.png@4,0,3,4", "--flip", "side", "--surfaces", "kit.json", "--out", "chair.json", "--ignore", "#000000", "--size", "4,3,4", "--pictures")
+	if size, _ := made["size"].([]any); len(size) != 3 || size[0] != 4.0 || size[1] != 3.0 || size[2] != 4.0 || made["id"] != "chair" {
+		t.Errorf("import-views: %v", made)
+	}
+	if report := run(true, "validate", "chair.json"); report["ok"] != true {
+		t.Errorf("chair: %v", report)
+	}
+	var models []struct {
+		References struct {
+			Views map[string]struct {
+				Image  string `json:"image"`
+				Region []int  `json:"region"`
+				Flip   bool   `json:"flip"`
+			} `json:"views"`
+		} `json:"references"`
+		Pictures map[string]map[string]any `json:"pictures"`
+	}
+	if err := json.Unmarshal([]byte(read("chair.json")), &models); err != nil {
+		t.Fatal(err)
+	}
+	if side := models[0].References.Views["side"]; side.Image != "chair.png" || !side.Flip || len(side.Region) != 4 || side.Region[0] != 4 {
+		t.Errorf("references: %+v", models[0].References)
+	}
+	if len(models[0].Pictures) == 0 {
+		t.Error("no pictures lie over it")
+	}
+	run(false, "import-views", "--front", "chair.png", "--surfaces", "kit.json", "--out", "chair.json") // there already
+	run(false, "import-views", "--front", "chair.png#9/2", "--surfaces", "kit.json", "--out", "other.json")
+	round := run(true, "import-views", "--front", "chair.png@0,0,4,4", "--lathe", "--surfaces", "kit.json", "--out", "round.json", "--id", "round", "--ignore", "#000", "--size", "8,0,8", "--most", "2")
+	if surfaces, _ := round["surfaces"].([]any); len(surfaces) != 2 {
+		t.Errorf("--most: %v", round)
+	}
+
+	// A picture that shows a part of a sheet becomes a file of its own.
+	parted := strings.Replace(read("round.json"), `"references"`, `"pictures": {"sign": {"side": "south", "marks": ["b"], "image": "chair.png", "region": [0, 0, 4, 2]}}, "references"`, 1)
+	if err := os.WriteFile(at("round.json"), []byte(parted), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cut := run(true, "cut-pictures", "round.json"); len(cut["cut"].([]any)) != 1 {
+		t.Errorf("cut: %v", cut)
+	}
+	if text := read("round.json"); !strings.Contains(text, `"pictures/round_sign.png"`) || strings.Contains(text, `"region": [0, 0, 4, 2]`) {
+		t.Errorf("after the cut: %s", text)
+	}
+
+	piece := run(true, "import-piece", "banner.png", "--into", "kit.json", "--size", "2,3", "--ignore", "#000000", "--depth", "2", "--texture", "--foot", "1")
+	if files, _ := piece["files"].([]any); len(files) != 3 || piece["kit"] != "kit" {
+		t.Errorf("import-piece: %v", piece)
+	}
+	if text := read("kit.json"); !strings.HasPrefix(text, "[\n  {\"type\": \"asset\", \"id\": \"banner_picture\"") || !strings.Contains(text, `"red": {"color": "#c81e1e"}, "green"`) {
+		t.Errorf("the rest of the kit is not as it was: %s", text)
+	}
+	if !strings.Contains(read("kit.voxelrefs"), "banner.png") || strings.Contains(read("kit.json"), "references") {
+		t.Error("the reference is not beside the kit")
+	}
+	if report := run(true, "validate", "kit.json"); report["ok"] != true || len(report["warnings"].([]any)) != 0 {
+		t.Errorf("kit: %v", report)
+	}
+	run(false, "import-piece", "banner.png", "--into", "kit.json", "--size", "2,3") // there already
+	writeTestPNG(t, at("mask.png"), []string{"wwww", "wwww", "kkkk", "kkkk"})
+	run(true, "import-piece", "banner.png", "--surfaces", "kit.json", "--out", "own.json", "--id", "own", "--size", "4,4", "--depth", "-2", "--depth-mask", "mask.png", "--resolution", "8")
+	if report := run(true, "validate", "own.json"); report["ok"] != true {
+		t.Errorf("own: %v", report)
+	}
+
+	palette := run(true, "sample-palette", "banner.png", "--colors", "2", "--ignore", "#000000", "--neutral", "pale.png")
+	colors, _ := palette["surfaces"].(map[string]any)
+	if len(colors) != 2 || colors["blue"] == nil || palette["asset"].(map[string]any)["id"] != "pale" {
+		t.Errorf("palette: %v", palette)
+	}
+	run(true, "sample-palette", "banner.png", "--texture", "grey", "--surfaces", "kit.json")
+	run(false, "sample-palette", "banner.png", "--texture", "none", "--surfaces", "kit.json")
+}
+
+func TestVoxelRenderTakesReferences(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	if _, err := os.Stat(filepath.Join(repoRoot, "dist", "embed", "voxel-kit-lab.bundle.mjs")); err != nil {
+		t.Skip("the lab's bundle is not built")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "drum.json"), []byte(voxelTestModels), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, filepath.Join(dir, "wall.png"), []string{"dd", "dd"})
+	writeTestPNG(t, filepath.Join(dir, "sprite.png"), []string{"rrgg", "rrgg"})
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command(bin, append([]string{"voxel", "render", "drum.json"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run("--model", "drum", "--refs", "--out", "none.png"); err == nil || !strings.Contains(out, "no references") {
+		t.Errorf("%v %s", err, out)
+	}
+	height := func(name string, args ...string) int {
+		t.Helper()
+		if out, err := run(append([]string{"--model", "drum", "--out", name}, args...)...); err != nil {
+			if strings.Contains(strings.ToLower(out), "chrom") {
+				t.Skip("no browser here: ", out)
+			}
+			t.Fatalf("%v\n%s", err, out)
+		}
+		file, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = file.Close() }()
+		size, err := png.DecodeConfig(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return size.Height
+	}
+	if plain, paired := height("plain.png"), height("paired.png", "--ref", "sprite.png#1/2"); paired <= plain {
+		t.Errorf("the sheet with a reference is %d high, and %d without", paired, plain)
+	}
+}

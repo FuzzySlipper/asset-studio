@@ -1,7 +1,10 @@
 /** What a model is besides its cubes when the Rusty Engine puts it into a game as furniture. None of it is in a GLB or in prop boxes. */
 import { button, check, fill, h, options, rebuilt } from './dom.js';
 import { SIDES, triple } from './fields.js';
+import type { Region } from './pixels.js';
 import { partNames, pivotOf } from './motions.js';
+import { referenceFor } from './picture-cut.js';
+import type { ReferencesSpec } from './references.js';
 import { BODY, placeOf, shapeOf, type HingeSpec, type JointSpec, type LampSpec, type Mark, type ModelBody, type PartSpec, type PictureSpec, type Side, type Stands } from './voxel-model.js';
 
 export interface GameEvents {
@@ -10,6 +13,13 @@ export interface GameEvents {
   onPart: (part: string, spec: PartSpec) => void;
   onLamp: (name: string, lamp: LampSpec | undefined) => void;
   onPicture: (name: string, picture: PictureSpec | undefined) => void;
+  /** Gives a picture a mark of its own, to paint its cubes with. */
+  onOwn: (name: string) => void;
+  /** Takes the image from the reference that shows the same side. */
+  onReference: (name: string) => void;
+  references: () => ReferencesSpec['views'];
+  /** The `datalist` with images to choose from. */
+  images: string;
   colorOf: (surface: string) => string;
 }
 
@@ -63,7 +73,7 @@ export class GamePanel {
   private readonly rows = h('div', { class: 'as-vk-clips' });
 
   constructor(private readonly events: GameEvents) {
-    this.element.append(this.summary, h('p', { class: 'as-vk-quiet' }, 'How it stands, holds together and shines where a game breaks, pushes and burns it. A GLB and prop boxes have none of this.'), this.rows);
+    this.element.append(this.summary, h('p', { class: 'as-vk-quiet' }, 'How it stands, holds together and shines where a game breaks, pushes and burns it. A GLB has only its pictures, and prop boxes have none of this.'), this.rows);
   }
 
   show(body: ModelBody): void {
@@ -232,8 +242,19 @@ export class GamePanel {
       });
       return input;
     };
+    const image = text('image', "An image to show here, from the folder of the model's file", 'no image');
+    image.setAttribute('list', this.events.images);
+    const part = h('input', {
+      class: 'as-vk-input', value: picture.region?.join(', ') ?? '', placeholder: 'all of it', title: 'The part of the image it shows: left, top, width and height in pixels', 'aria-label': `Part of the image of ${name}`, 'data-key': `picture/${name}/region`,
+      onchange: () => {
+        const given = part.value.split(/[\s,]+/).filter(Boolean).map(Number);
+        const sound = given.length === 4 && given.every((edge, at) => Number.isFinite(edge) && edge >= (at > 1 ? 1 : 0));
+        if (sound || !given.length) put({ region: sound ? (given as unknown as Region) : undefined });
+        else part.value = picture.region?.join(', ') ?? '';
+      },
+    });
     return [
-      h('div', { class: 'as-vk-row' }, h('strong', { class: 'as-vk-field-name' }, name), button('Remove', `Take ${name} away`, () => this.events.onPicture(name, undefined))),
+      h('div', { class: 'as-vk-row' }, h('strong', { class: 'as-vk-field-name' }, name), button('Paint its cubes', 'A mark of its own, to paint just the cubes that show it', () => this.events.onOwn(name)), button('Remove', `Take ${name} away`, () => this.events.onPicture(name, undefined))),
       h('div', { class: 'as-vk-row' }, h('span', { class: 'as-vk-field-name' }, 'Its cubes'), this.toggles(body, `picture/${name}`, picture.marks, ['shows it', 'does not show it'], (marks) => put({ marks }))),
       h(
         'div',
@@ -248,8 +269,10 @@ export class GamePanel {
         'div',
         { class: 'as-vk-row' },
         h('label', { class: 'as-vk-field' }, 'shows', text('shows', 'What the game calls the picture', name)),
-        h('label', { class: 'as-vk-field' }, 'here', text('image', "An image to show here, from the folder of the model's file", 'no image')),
+        h('label', { class: 'as-vk-field' }, 'here', image),
+        referenceFor(picture.side, this.events.references()) && button('From the reference', 'The part of the reference art that lies over its cubes', () => this.events.onReference(name)),
       ),
+      ...(picture.image ? [h('div', { class: 'as-vk-row' }, h('label', { class: 'as-vk-field' }, 'its part', part), check('Mirror', 'Left to right', picture.flip ?? false, (flip) => put({ flip: flip || undefined })))] : []),
     ];
   }
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,6 +26,7 @@ type File struct {
 	Path string // absolute
 	Text []byte
 	Away bool // in another folder than the main file, whose surfaces it uses
+	New  bool // not on disk yet: the file for the references of a kit's pieces, which the first save makes
 }
 
 // SHA256 is the hash of the file's text, by which a later save knows that nobody changed it meanwhile.
@@ -54,6 +56,8 @@ type Document struct {
 	all    []Definition    // those of every file, which others may name
 	named  map[int]bool    // the files that were named for this one, all of which is of use
 	assets map[string]bool // the ids of the assets in the files that were read
+
+	pieceReferences map[string]any // "<kit>/<piece>" to what it is drawn after
 }
 
 // Definition is one definition of a file.
@@ -153,6 +157,7 @@ func ReadWith(main File, options Options) (*Document, error) {
 		}
 	}
 	l.modules(dir)
+	l.references()
 	return doc, nil
 }
 
@@ -257,6 +262,40 @@ func (l lookup) named(path string) error {
 	l.seen[path] = true
 	l.doc.named[l.doc.addUsed(file, definitions)] = true
 	return l.folder(filepath.Dir(path), file.Away)
+}
+
+// References of pieces, which only the lab shows, are in a file beside their kit: the game refuses a kit that has more in it
+// than it knows, and reads every .json of a module.
+const (
+	kindReferences      = "voxel_references"
+	referencesExtension = ".voxelrefs"
+	blankReferences     = "{\n  \"type\": \"voxel_references\",\n  \"pieces\": {}\n}\n"
+)
+
+// ReferencesFile is where the references of the pieces of a file are.
+func ReferencesFile(path string) string {
+	return strings.TrimSuffix(path, ".json") + referencesExtension
+}
+
+// references adds the file with the references of the main file's pieces, blank where there is none yet.
+func (l lookup) references() {
+	if len(l.doc.Kits) == 0 {
+		return
+	}
+	path := ReferencesFile(l.doc.Files[0].Path)
+	file, err := l.read(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		file, err = File{Path: path, Text: []byte(blankReferences), New: true}, nil
+	}
+	if err != nil {
+		return
+	}
+	definitions, err := parse(file)
+	if err != nil || len(definitions) != 1 || definitions[0]["type"] != kindReferences {
+		return // no file of the lab's
+	}
+	l.doc.pieceReferences, _ = definitions[0]["pieces"].(map[string]any)
+	l.doc.Files = append(l.doc.Files, file)
 }
 
 // modules looks where the game would for definitions that are still not found: at the root of the module the file is in, which

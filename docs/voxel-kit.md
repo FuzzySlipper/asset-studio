@@ -76,6 +76,33 @@ wall dressed in a style. It does not edit styles; "Themes & tiles" can add one. 
 
 Problems and warnings are the ones `studio voxel-kit validate` finds.
 
+### Reference art
+
+"Pieces" and "Models" can pin the art that something is drawn after. Under "Reference art", give an image for the front and the side, and for a
+model also for the back and the top. The path is from the folder of the file, and the field suggests the project's images. The art then stands
+beside the view in 3D, and faintly over the slices of the same view:
+
+- "Frame" shows the whole image. Drag a frame about the part you want, choose one of several frames that stand beside each other, or "Trim" the
+  frame to what is drawn in it.
+- "Mirror" is for a side that is drawn from the west: here a side is seen from the east, so that the front is on its left.
+- The slider sets how strongly the art shows over the slices, and "Over the slices" turns that off. "Stretch" lays it over the whole grid, and "Keep shape" as large as
+  fits, standing on the lower edge. "Back" shows the back over the slices in place of the front.
+- For a piece, "stands … cubes above the floor" says how high it is placed. It only matters for a surface whose texture has to lie right on the piece.
+
+Saving keeps all of it. A model has it in its own `references`, which the Engine passes over. What pieces are drawn after is in a file beside the
+kit, `relief.voxelrefs` for `relief.json`, because Rusty Tales refuses a kit with fields it doesn't know. It is there only once a piece has a reference. The game never reads it.
+
+```json
+"references": {
+  "views": {
+    "front": { "image": "../../props/bench.png", "region": [0, 0, 114, 66] },
+    "side": { "image": "../../props/bench.png", "region": [114, 0, 114, 66], "flip": true }
+  },
+  "opacity": 0.45,
+  "fit": "aspect"
+}
+```
+
 ### Themes & tiles
 
 Both show a few rooms with the pieces, relief and lamps of what is being edited. "From above" leaves out the ceilings. "Inside" puts you
@@ -132,6 +159,9 @@ The list has the file's `voxel_model`s and the props of its areas. The two are d
 The marks above the slices are the surfaces in use; under "Surfaces" are the rest of the set. The ground has 1 m cells,
 and the ruler a tick every 6.25 cm.
 
+The swatches under "Surfaces" show what a surface comes out as: the mean colour of its texture times its `color`. One with a `!` is mud, a bright tint over a texture
+that is too dark or too strong a colour of its own. Point at it to see all three colours.
+
 "New" starts a model of the size chosen under it. "Import .vox" reads a MagicaVoxel file and gives each colour the surface
 nearest to it. "Halve cubes" turns each cube into eight of half the size, for finer work at 3.125 cm.
 
@@ -156,14 +186,14 @@ pushed, breaks and burns:
 - *Parts*: of one piece with their parent, glued to it with a share of the strength that its cubes have, lying loose on it, as books
   on a shelf, or on a hinge. A part needs cubes; name it beside a mark. A new name for a part takes its joint and its motions along.
 - *Lights*: which cubes shine, and how. A light goes out when those are gone, and what is left of them becomes what "out" says.
-- *Pictures*: a painting, a poster, a label or a screen over one side of some cubes. "Split" a mark first, so that only the
-  cubes of the picture have it: the image is stretched to the box about all of them. "Shows" is what the game calls the picture;
-  "here" is an image to see in the view, from the folder of the file. Without one the view shows a grey
-  panel, and "Cut away" leaves pictures out.
+- *Pictures*: a painting, a poster, a label or a screen over one side of some cubes. "Paint its cubes" gives the picture a mark of its own to
+  paint them with, so that no other cube shows it. The image is stretched to the box about all of them. "Shows" is what the game calls the picture;
+  "here" is an image to see in the view, from the folder of the file, and "its part" the part of it in pixels. "From the reference" takes the part of the reference
+  art that lies over just these cubes. Without an image the view shows a grey panel, and "Cut away" leaves pictures out.
 
 While this is open, the view shows the axis of each hinge in green and the place of each light in yellow.
 
-A GLB and prop boxes leave all of this out, pictures too. For a game, `rusty asset cube-objects` packs the file.
+A GLB has the pictures baked into it and leaves out the rest. Prop boxes leave out all of it. For a game, `rusty asset cube-objects` packs the file.
 
 **Export** makes a GLB or `prop_shapes` boxes. "As exported" shows the GLB itself in place of the cubes, and plays its clips.
 
@@ -231,8 +261,9 @@ quarter turns from there by the clock as `turn` says, for whoever looks at that 
 cube that breaks takes its part along. A picture may go over several parts, such as the two doors of a cupboard, and comes apart with them. A cube
 shows one picture on each of its sides. Where the same cubes have one on their top and one on their underside, their two turns add up to an even
 number, as they do without any. A picture covers its side whole: where the image is transparent, the colour that its file holds there shows, in
-the game as in the lab. `shows` is the name by which the game gives the image, the place's own (`label`) where it is left out; a game may show
-another there. `image` is for the lab and `studio voxel render` only. The Engine doesn't read it.
+the game as in the lab. In a GLB the surface shows through there instead. `region` (left, top, width and height in pixels) and `flip` show just a part of the image, or its mirror image. The
+Engine knows neither and gets whole files, so `studio voxel cut-pictures` makes each such part a file of its own. `shows` is the name by which the game gives the image, the place's own (`label`) where it is left out; a game may show
+another there. `image`, `region` and `flip` are for the lab, the proof sheets and GLBs. The Engine doesn't read them.
 
 ## CLI
 
@@ -248,10 +279,22 @@ studio voxel export-prop-set modules/art/source/props/props.json --output module
 studio voxel import-props modules/campaign/generators.json --model crate --out crate.json
 studio voxel import-vox can.vox --surfaces modules/art/relief.json --out can.json
 studio voxel render props.json --model acid_drum --out drum-proof.png
+studio voxel import-views --front 'bench.png#1/3' --side 'bench.png#2/3' --back 'bench.png#3/3' --flip side --surfaces modules/art/relief.json --out bench.json
+studio voxel import-views --front tree.png --lathe --size 0,0,48 --cube 0.03125 --pictures --surfaces modules/art/relief.json --out tree.json
+studio voxel render bench.json --model bench --refs --out bench-proof.png
 ```
 
+An image on the command line is a path, `PATH#2/4` for the second of four frames that stand beside each other, or `PATH@X,Y,W,H` for a part of it in pixels.
+
+- `import-views` makes a model of pictures of a thing. It keeps the cubes that lie within the outlines of all of `--front`, `--side`, `--back` and `--top`, or with `--lathe`
+  turns the front about its middle. A side is seen from the east; `--flip side` mirrors one that is drawn from the west. If a chair comes out with its back to the front, that is why.
+  `--size` is east, south, up in cubes, with 0 for what the pictures' shapes give (32 along the longest by default). With no side and no top, it is half as deep as it is wide.
+  Each cube is of the surface nearest to its colour, out of `--only` these, and of `--most` so many in all (8). `--ignore '#000000'` clears a colour from the outside in, such as the shadow
+  under a sprite. Specks are left out and loose parts tied to the rest, so that it packs as one body; `--loose` leaves them. `--pictures` lays the art itself over the cubes, as images in `pictures/` beside
+  the model. The model keeps the images as its reference art.
+- `cut-pictures` writes every picture that shows a part of an image as an image of its own, and has the model name that.
 - `export-glb` writes a static mesh, or with `--rigged` one with a skin and the model's clips. `--scale` is metres across a
-  cube in place of the model's own, and `--texels` pixels across a cube (4). It prints the asset entry for the module:
+  cube in place of the model's own, and `--texels` pixels across a cube (4, or as many as its pictures need, up to 16). It prints the asset entry for the module:
   `media: "mesh"`, or `media: "model"` with a `figure`. Set the entry's `file` with `--file`.
 - `export-props` takes a model apart into few boxes. The area's cells are 1 m with 16 cubes across unless `--cell` and
   `--resolution` say otherwise. Boxes that don't fit its cubes are noted.
@@ -260,7 +303,7 @@ studio voxel render props.json --model acid_drum --out drum-proof.png
 - `export-prop-set` does what "Export to the game" does. `--set` names the set where the file has several, and `--force` writes over
   other definitions in `<set>.json` and files that are there already, but not over what another file beside it defines. Packing objects needs a `rusty` that knows `asset cube-objects`: the one of `--rusty` or `STUDIO_RUSTY`, the one on
   the `PATH`, or the newest installed Engine pair. Use the one your product pins if the format has changed since. `--json` says which one was used.
-- `import-props`, `import-vox` and `new` refuse to write over a file.
+- `import-props`, `import-vox`, `import-views` and `new` refuse to write over a file.
 - Give `--surfaces FILE` where the surface set is not found by itself.
 
 For kits and reliefs:
@@ -269,15 +312,27 @@ For kits and reliefs:
 studio voxel-kit validate modules/art/relief.json
 studio voxel-kit import-relief plate.png --width 32 --height 32 --border 4 --wear 0.25
 studio voxel-kit render modules/art/relief.json --relief plate --out plate-proof.png
+studio voxel-kit import-piece 'wall.png@48,8,70,68' --into modules/art/relief.json --id banner --size 26,0 --depth 1 --texture --foot 4
+studio voxel-kit sample-palette sprite.png --colors 6 --neutral modules/art/surfaces/pale.png
 ```
 
 - `validate` exits with 1 if the game would refuse the file, which includes a kit whose surface set is neither in the file nor
-  beside it, a theme with a style that isn't there, and a tileset whose pieces don't fit their places. Warnings are for what loads but draws oddly, such as a surface that wears to one without its relief, and for a set
+  beside it, a theme with a style that isn't there, and a tileset whose pieces don't fit their places. Warnings are for what loads but draws oddly, such as a surface that wears to one without its relief or
+  a bright tint over a texture that is dark or strongly coloured, and for a set
   of another module (`other-module:set`) that isn't found beside this one.
 - `import-relief` prints the entry for a set's `reliefs`. With `--json` it is under `reliefs`. It takes `--threshold` (0.5), `--invert` and `--name` (the
   file's name).
+- `import-piece` makes a piece of a picture of what is on a wall, and adds it to a kit (`--into`) or writes a new file with a kit of its own (`--out`, with `--surfaces`).
+  `--depth` is how many cubes it stands out, below 0 how far it is cut in, and 0 only colours the wall. With `--depth-mask`, a picture of the same size, white is that deep and black level
+  with the wall. `--ignore`, `--only` and `--most` are as for `import-views`. The picture is kept as the piece's reference art.
+- `import-piece --texture` also adds the picture as a texture and a surface that shows it on the piece's foremost cubes. The game lays textures from the
+  corner of the area, not from the piece, so this lies right only on a piece placed by hand in the middle of a cell of an area whose floor is at 0, with its foot `--foot` cubes up. It can be no wider than
+  a cell. Colours that the picture shows outside of the piece's cubes are left out.
+- `sample-palette` prints the main colours of a picture as surfaces of a set. With `--texture ID --surfaces FILE` each `color` makes up for what that texture takes away. `--neutral` writes
+  a pale grey texture that takes any tint, and prints its asset too.
 - `render` draws a proof sheet: `--model` a model or a prop from all sides, as exported and in its clips, `--relief` a wall, a pillar and a blast hole with and without the relief, `--piece` a piece
-  from four sides, `--style` a dressed wall, and with none of them everything in small. It needs Chromium
+  from four sides, `--style` a dressed wall, and with none of them everything in small. `--ref IMAGE` (or `--ref-front`), `--ref-side`, `--ref-back` and `--ref-top` put reference art beside the same
+  view of a model or a piece, and `--refs` the art that the file has kept of it. It needs Chromium
   (`STUDIO_CHROMIUM`, or on the `PATH`) and the bundle that `pnpm --filter @asset-studio/embed build` makes.
 
 ## Without a server
@@ -294,4 +349,6 @@ studio export-embed ./vendor/asset-studio --only voxel-kit
 
 `companions` takes the URLs of other files with the surface set or the textures, parted by spaces. The element saves by downloading, and
 sends `as-voxel-kit-change` with `{ files, dirty }` on every change. The checks and prop set exports need the CLI or Studio; models can be drawn and exported without either.
-To save elsewhere, use `mountVoxelKitLab(container, { files, texture, image, save, validate, exportProps })` from the same bundle.
+To save elsewhere, use `mountVoxelKitLab(container, { files, texture, image, images, save, validate, exportProps })` from the same bundle.
+`images` lists the images that the fields suggest. If pieces have reference art, give the `.voxelrefs` file as a companion, or in `files`. Without it, the lab starts a new one, which
+`save` then gets as another file.

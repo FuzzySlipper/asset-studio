@@ -257,6 +257,8 @@ export interface KitDocument {
   /** The `prop_shapes` of areas, wherever in a file they are. */
   shapes: PlacedShape[];
   textures: Map<string, TextureAsset>;
+  /** The file with what pieces are drawn after, and that by `<kit>/<piece>`. Null where the host has none. */
+  references: { file: number; pieces: Record<string, unknown> } | null;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -328,7 +330,7 @@ const MAX_EDGE = 512;
  * others have what it uses. Throws where one is not JSON.
  */
 export function readKitDocument(files: KitFile[]): KitDocument {
-  const document: KitDocument = { files, kits: [], allKits: [], sets: [], tilesets: [], allTilesets: [], propSets: [], models: [], allModels: [], shapes: [], textures: new Map() };
+  const document: KitDocument = { files, kits: [], allKits: [], sets: [], tilesets: [], allTilesets: [], propSets: [], models: [], allModels: [], shapes: [], textures: new Map(), references: null };
   const tilesets: Placed<TilesetSpec>[] = [];
   const propSets: Placed<PropSetSpec>[] = [];
   files.forEach(({ path: definedIn, text }, file) => {
@@ -341,6 +343,7 @@ export function readKitDocument(files: KitFile[]): KitDocument {
     const listed = Array.isArray(root);
     (listed ? (root as unknown[]) : [root]).forEach((spec, index) => {
       if (!isObject(spec)) return;
+      if (spec.type === 'voxel_references') document.references ??= { file, pieces: isObject(spec.pieces) ? spec.pieces : {} };
       const path = listed ? [index] : [];
       if (file === 0) shapesIn(spec, typeof spec.id === 'string' ? spec.id : '', file, path, document.shapes);
       if (typeof spec.id !== 'string') return;
