@@ -89,6 +89,8 @@ beside the view in 3D, and faintly over the slices of the same view:
   fits, standing on the lower edge. "Back" shows the back over the slices in place of the front.
 - For a piece, "stands … cubes above the floor" says how high it is placed. It only matters for a surface whose texture has to lie right on the piece.
 
+A prop of an area has no reference art, as its boxes have nowhere to keep it. Press "As a model" first.
+
 Saving keeps all of it. A model has it in its own `references`, which the Engine passes over. What pieces are drawn after is in a file beside the
 kit, `relief.voxelrefs` for `relief.json`, because Rusty Tales refuses a kit with fields it doesn't know. It is there only once a piece has a reference. The game never reads it.
 
