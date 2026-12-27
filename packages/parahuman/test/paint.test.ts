@@ -1,6 +1,6 @@
 import './node-file-reader';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { DataTexture, Mesh, MeshStandardMaterial, SphereGeometry } from 'three';
+import { DataTexture, Mesh, MeshStandardMaterial, SphereGeometry, type MeshPhysicalMaterial } from 'three';
 import { createHuman, exportGLB, type HumanModel } from '../src/index';
 import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
 import {
@@ -8,6 +8,7 @@ import {
   type PaintedSurface, type PaintFrame, type PaintScene, type PaintSurface, type Vec3,
 } from '../src/paint/index';
 import { hexToSrgb, srgbToLab } from '../src/paint/color';
+import { paintLocks } from '../src/paint/locks';
 
 const SMALL = { skinSize: 512, wearSize: 256, sliceMs: 1e9 };
 const frame: PaintFrame = {
@@ -135,6 +136,9 @@ describe('painted figures', () => {
       const nose = band(noseTipY - 0.05 * ipd, noseTipY + 0.15 * ipd);
       expect(lip, `${basis} lip against chin`).toBeGreaterThan(chin + 0.015);
       expect(lip, `${basis} lip against nose`).toBeGreaterThan(nose + 0.015);
+      // Blush belongs on the cheekbone and stays well under the lips, or every sitter looks like a doll.
+      const cheek = pink((x, y, z) => Math.abs(x) > 0.5 * ipd && Math.abs(x) < 0.9 * ipd && y > mouthY + 0.2 * ipd && y < noseTipY + 0.2 * ipd && z > front - 0.6 * ipd);
+      expect(cheek, `${basis} cheek against chin`).toBeLessThan(chin + 0.012);
     }
   }, 120000);
 
@@ -158,7 +162,7 @@ describe('painted figures', () => {
     const coat = new PaintCoat();
     const flat = (s: PaintSurface): PaintedSurface => ({ id: s.id, size: 2, rgba: new Uint8Array(16).fill(255), height: new Uint8Array(4).fill(128), strokes: 0 });
     coat.put(scene.surfaces.map(flat), scene);
-    coat.wear(human, defaultPaint(), { ridge: 1, brows: 1 });
+    coat.wear(human, defaultPaint(), { ridge: 1, brows: 1, hair: 1, size: 1 });
     const worn = mesh.material as MeshStandardMaterial;
     expect(worn).not.toBe(own);
     // Skinning beyond four weights lives in these hooks. Without them limbs come apart.
@@ -172,6 +176,45 @@ describe('painted figures', () => {
     expect(own.color.getHex()).toBe(colour);
     expect(own.map).toBeNull();
     expect(human.meshes['hair.eyebrows']?.visible ?? true).toBe(true);
+  });
+
+  it('paints grown hair in strokes and gives the strands back', async () => {
+    const human = createHuman({ quality: 'low', params: { 'frame.basis': figures.gnm ? 'gnm' : 'mpfb', 'style.hairStyle': 'side-parted', 'outfit.top': 'tunic' } });
+    const hair = human.meshes['hair.main'], own = hair.material as MeshPhysicalMaterial, strands = own.map, coat = new PaintCoat(), dials = { ridge: 1, brows: 0, size: 1 };
+    expect(own.anisotropy).toBeGreaterThan(0);
+    const scene = figureScene(human);
+    coat.put(scene.surfaces.map((x): PaintedSurface => ({ id: x.id, size: 2, rgba: new Uint8Array(16).fill(255), height: new Uint8Array(4), strokes: 0 })), scene);
+    coat.wear(human, defaultPaint(), { ...dials, hair: 0 });
+    expect(hair.material).toBe(own);
+    coat.wear(human, defaultPaint(), { ...dials, hair: 1 });
+    const worn = hair.material as MeshPhysicalMaterial;
+    expect(worn.map).not.toBe(strands);
+    expect(worn.anisotropy).toBe(0);
+    expect(worn.alphaTest).toBe(own.alphaTest);
+    expect(worn.onBeforeCompile).toBe(own.onBeforeCompile);
+    // The lift for matte hair must not run up each time the coat goes on.
+    const lifted = worn.color.getHex();
+    coat.wear(human, defaultPaint(), { ...dials, hair: 1 });
+    expect((hair.material as MeshPhysicalMaterial).color.getHex()).toBe(lifted);
+    expect((hair.material as MeshPhysicalMaterial).map).toBe(worn.map);
+    coat.release();
+    expect(hair.material).toBe(own);
+    expect(own.map).toBe(strands);
+    human.dispose();
+  });
+
+  it('leaves no holes or black specks in the strokes of hair', () => {
+    for (const { id, dry } of PAINT_STYLES) for (const size of [0.6, 1, 2.5]) {
+      const { color } = paintLocks(3, { size, bold: 1, dry }, 128);
+      let darkest = 255, thin = 255;
+      for (let i = 0; i < color.length; i += 4) { darkest = Math.min(darkest, color[i], color[i + 1], color[i + 2]); thin = Math.min(thin, color[i + 3]); }
+      expect(darkest, `${id} at size ${size}`).toBeGreaterThan(70);
+      expect(thin, `${id} at size ${size}`).toBeGreaterThanOrEqual(127);
+    }
+  });
+
+  it('colours the lips of men less than those of women', () => {
+    expect(resolveDials(defaultPaint(), { masculine: 1, haired: true }).lips).toBeLessThan(resolveDials(defaultPaint(), { masculine: 0, haired: true }).lips);
   });
 
   it('repaints only what a dial touches', async () => {

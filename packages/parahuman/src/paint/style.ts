@@ -160,6 +160,7 @@ export const PAINT_DIALS = [
   dial('brows', 'Face', 'Painted brows', 1, 'Brows drawn hair by hair. Zero keeps the modelled brows'),
   dial('lips', 'Face', 'Lip colour', 1, 'Depth of the lips and the line between them'),
   dial('stubble', 'Face', 'Beard shadow', 0, 'Cool jaw and short stubble'),
+  dial('hair', 'Face', 'Painted hair', 1, 'How boldly strokes show in grown hair. Zero keeps single strands'),
   dial('crop', 'Face', 'Cropped hair', 0, 'Short hair painted on the scalp, also under modelled hair', 0, 1),
   dial('folds', 'Cloth', 'Fold accents', 1, 'Light on the ridges and dark in the valleys'),
   dial('seams', 'Cloth', 'Seams', 1, 'Stitch lines where panels join'),
@@ -217,6 +218,7 @@ export function resolveDials(settings: PaintSettings, figure: { masculine: numbe
   const out = {} as Record<PaintDialId, number>;
   for (const d of PAINT_DIALS) out[d.id] = settings.dials[d.id] ?? d.value;
   if (settings.dials.stubble === undefined) out.stubble = masculine > 0.6 ? 0.8 : 0;
+  if (settings.dials.lips === undefined) out.lips = 1 - 0.4 * masculine;
   if (settings.dials.age === undefined) out.age = 0.25 + 0.5 * masculine;
   if (settings.dials.crop === undefined) out.crop = haired ? 0.9 : 0;
   return out;

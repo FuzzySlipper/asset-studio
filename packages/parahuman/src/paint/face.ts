@@ -31,6 +31,8 @@ export interface FaceZones {
   gold: number;
   socket: number;
   hollow: number;
+  /** Under the cheekbone, wider than the hollow itself. */
+  cheek: number;
   beard: number;
   lips: number;
   scalp: number;
@@ -315,27 +317,33 @@ export class FaceSheet {
     const { u, v, w } = this.spot(p);
     const a = Math.abs(u);
     const head = ease(-2.75, -2.1, v) * (a < 2.2 ? 1 : 0);
-    if (head === 0) return { head: 0, flush: 0, gold: 0, socket: 0, hollow: 0, beard: 0, lips: 0, scalp: 0, freckles: 0 };
+    if (head === 0) return { head: 0, flush: 0, gold: 0, socket: 0, hollow: 0, cheek: 0, beard: 0, lips: 0, scalp: 0, freckles: 0 };
     const front = ease(-1.6, -0.9, w) * head;
     const lips = w > -0.3 ? this.lip(p[0], p[1]) * front : 0;
     const off = 1 - lips;
     const ear = ease(1.1, 1.26, a) * ease(-1.1, -0.8, v) * ease(0.2, -0.06, v) * ease(-0.7, -0.95, w) * head;
     // The beard line drops from the sideburn to the corner of the mouth, and is thin on the cheek.
-    const rim = -1.0 + 0.62 * ease(0.62, 1.12, a) + 0.1 * bump(a, 0, 0, 0, 0.35, 1) + 0.09 * wobble;
-    const beard = ease(rim + 0.16, rim - 0.34, v) * ease(-1.75, -1.2, w) * head * ease(-2.6, -1.95, v) * off * (1 - 0.8 * ear);
-    const flush = front * off * (0.9 * bump(a, v, 0.68, -0.6, 0.34, 0.27) + 0.85 * bump(a, v, 0, -0.58, 0.24, 0.2) + 0.3 * bump(a, v, 0, -1.85, 0.3, 0.16)) + 0.75 * ear;
+    const rim = -1.04 + 0.56 * ease(0.72, 1.18, a) + 0.1 * bump(a, 0, 0, 0, 0.35, 1) + 0.09 * wobble;
+    const beard = ease(rim + 0.24, rim - 0.42, v) * ease(-1.75, -1.2, w) * head * ease(-2.6, -1.95, v) * off * (1 - 0.8 * ear);
+    // Along the cheekbone, from beside the nose up towards the ear. Lower down it would meet the hollow of the cheek
+    // and the beard, and the reddest place would be the darkest one too.
+    const s = Math.min(1, Math.max(0, ((a - 0.5) * 0.52 + (v + 0.5) * 0.2) / (0.52 ** 2 + 0.2 ** 2)));
+    const bone = Math.exp(-(((a - 0.5 - 0.52 * s) / 0.24) ** 2) - ((v + 0.5 - 0.2 * s) / 0.2) ** 2) * (1 - 0.45 * s);
+    const flush = front * off * (0.7 * bone + 0.6 * bump(a, v, 0, -0.54, 0.2, 0.17) + 0.2 * bump(a, v, 0, -1.85, 0.3, 0.16)) + 0.6 * ear;
     // Hairline: a low front, receding temples, down past the ear to the nape.
     const temple = 0.16 * bump(a, 0, 0.62, 0, 0.2, 1);
     const scalp = Math.max(
-      ease(0.96, 1.16, v - temple + 0.09 * wobble) * ease(1.02, 0.9, a),
+      // Grown hair brings a hairline of its own. The painted one stays behind it.
+      ease(0.98, 1.16, v - temple + 0.045 * wobble - (this.f.haired ? 0.06 : 0)) * ease(1.02, 0.9, a),
       ease(-0.35, -0.6, w + 0.09 * wobble + 0.62 * (1 - Math.min(1, Math.max(-0.4, v)))) * ease(-0.95, -0.55, v + 0.1 * wobble) * (1 - ear) * ease(0.6, 0.9, a),
       ease(-1.3, -1.6, w) * ease(-1.3, -0.95, v + 0.1 * wobble),
     ) * head;
     return {
       head,
       flush,
-      gold: front * (0.8 * bump(a, v, 0, 0.75, 0.8, 0.35) + 0.45 * bump(a, v, 0, -0.2, 0.13, 0.3) + 0.25 * bump(a, v, 0.55, -0.32, 0.25, 0.12)),
+      gold: front * (0.75 * bump(a, v, 0, 0.75, 0.95, 0.45) + 0.45 * bump(a, v, 0, -0.2, 0.13, 0.3) + 0.25 * bump(a, v, 0.55, -0.32, 0.25, 0.12)),
       socket: front * (0.75 * bump(a, v, 0.52, 0.08, 0.34, 0.18) + 0.35 * bump(a, v, 0.46, -0.24, 0.24, 0.09)),
+      cheek: front * bump(a, v, 0.82, -0.85, 0.4, 0.5),
       hollow: front * bump(a, v, 0.74, -1.02, 0.2, 0.34),
       beard: beard * (1 - 0.65 * bump(a, v, 0.62, -0.95, 0.14, 0.14)),
       lips,
@@ -421,24 +429,33 @@ export class FaceSheet {
         const top = this.lidTop[side], bottom = this.lidBottom[side];
         out.push({ path: arc(top, -1, 1, () => 0.012), width: 1.9, alpha: Math.min(0.95, 0.74 * e), value: -0.42, tint: [0.012, 0.006] });
         out.push({ path: arc(top, -0.1, 1, () => 0.022), width: 1.7, alpha: Math.min(0.9, 0.5 * e), value: -0.4, tint: [0.01, 0.004] });
-        out.push({ path: arc(top, -0.8, 1, (t) => 0.085 + 0.02 * t), width: 2, alpha: Math.min(0.8, 0.42 * e), value: -0.2, tint: [0.03, -0.004] });
+        out.push({ path: arc(top, -0.8, 1, (t) => 0.085 + 0.02 * t), width: 2, alpha: Math.min(0.8, 0.42 * e), value: -0.2, tint: [0.014, 0.004] });
         out.push({ path: arc(top, -0.6, 0.9, () => 0.05), width: 2.2, alpha: 0.3 * Math.min(1.4, e), value: 0.09, tint: pale });
-        out.push({ path: arc(bottom, -0.9, 0.95, () => -0.012), width: 1.4, alpha: Math.min(0.8, 0.4 * e), value: -0.17, tint: [0.04, 0.004] });
+        out.push({ path: arc(bottom, -0.9, 0.95, () => -0.012), width: 1.4, alpha: Math.min(0.8, 0.4 * e), value: -0.17, tint: [0.02, 0.004] });
         out.push({ path: arc(bottom, -0.8, 0.8, () => -0.034), width: 1.7, alpha: 0.3 * Math.min(1.4, e), value: 0.07, tint: pale });
-        out.push({ path: arc(bottom, -0.95, 0.6, (t) => -0.13 - 0.05 * (1 - t * t)), width: 2.6, alpha: 0.3 * Math.min(1.2, 0.5 + 0.8 * age) * Math.min(1.2, e), value: -0.12, tint: [0.02, -0.018] });
+        out.push({ path: arc(bottom, -0.95, 0.6, (t) => -0.13 - 0.05 * (1 - t * t)), width: 2.6, alpha: 0.3 * Math.min(1.2, 0.5 + 0.8 * age) * Math.min(1.2, e), value: -0.1, tint: [0.008, -0.006] });
         const corner = top.reduce((m, q) => (inner(q[0]) < inner(m[0]) ? q : m), top[0]);
-        out.push({ path: [[corner[0] - out1 * 0.0008, ey + (corner[1] - ey) * 0.5], [corner[0] + out1 * 0.0014, ey + (corner[1] - ey) * 0.7]], width: 1.8, alpha: 0.55, value: -0.05, tint: [0.075, 0.012] });
+        out.push({ path: [[corner[0] - out1 * 0.0008, ey + (corner[1] - ey) * 0.5], [corner[0] + out1 * 0.0014, ey + (corner[1] - ey) * 0.7]], width: 1.8, alpha: 0.55, value: -0.05, tint: [0.045, 0.01] });
       }
     }
 
     const b = dials.brows;
     if (b > 0) {
+      // A man's brow is heavier and lies flatter.
+      const heavy = 1 + 0.45 * this.f.masculine, lift = 0.27 - 0.03 * this.f.masculine;
+      const arch = (t: number): number => lift + (0.115 - 0.035 * this.f.masculine) * Math.sin(Math.min(1, t * 1.18) * Math.PI * 0.62) - 0.085 * Math.max(0, t - 0.62);
+      // Its mass goes in first. Hairs alone look combed on.
+      for (const [rise, width] of [[-0.012, 3.6], [0.012, 3]] as const) {
+        for (const s of [1, -1]) {
+          out.push({ path: [0.04, 0.2, 0.4, 0.6, 0.8, 0.94].map((t) => this.place(s * (0.18 + 0.66 * t), arch(t) + rise * (1 - 0.7 * t))), width: width * heavy, alpha: Math.min(0.6, 0.3 * b), value: -0.2, tint: [0, 0], hair: 0.6 });
+        }
+      }
       for (const s of [1, -1]) {
         for (let row = 0; row < 4; row++) {
           for (let u = 0.17; u < 0.86; u += 0.021) {
             const t = (u - 0.17) / 0.69;
-            const thick = 0.075 * (1 - 0.72 * t * t) * (0.55 + 0.45 * Math.min(1, t * 7));
-            const v = 0.27 + 0.115 * Math.sin(Math.min(1, t * 1.18) * Math.PI * 0.62) - 0.085 * Math.max(0, t - 0.62) + ((row - 1.5) / 1.5) * thick * 0.5 + (rand() - 0.5) * 0.015;
+            const thick = 0.075 * heavy * (1 - 0.72 * t * t) * (0.55 + 0.45 * Math.min(1, t * 7));
+            const v = arch(t) + ((row - 1.5) / 1.5) * thick * 0.5 + (rand() - 0.5) * 0.015;
             const angle = 1.15 - 1.25 * Math.min(1, t * 1.6) - 0.35 * Math.max(0, t - 0.6) + (rand() - 0.5) * 0.3 - (row > 1 ? 0.15 : -0.1);
             const len = 0.075 + 0.05 * rand();
             const at = u + (rand() - 0.5) * 0.02;
@@ -457,7 +474,7 @@ export class FaceSheet {
       const thin = m.filter((_, i) => i % 5 === 0 || i === m.length - 1);
       out.push({ path: thin, width: 2.1, alpha: Math.min(0.95, 0.55 + 0.3 * l), value: -0.34, tint: [0.004, 0.002] });
       const cx = this.eye[0], H = this.mouthHalf;
-      for (const s of [1, -1]) out.push({ path: [[cx + s * H * 0.94, this.mouthLineY(cx + s * H * 0.94)], [cx + s * H * 1.08, this.mouthLineY(cx + s * H) - 0.0008]], width: 2.4, alpha: 0.4, value: -0.18, tint: [0.008, 0.004] });
+      for (const s of [1, -1]) out.push({ path: [[cx + s * H * 0.94, this.mouthLineY(cx + s * H * 0.94)], [cx + s * H * 1.08, this.mouthLineY(cx + s * H) - 0.0008]], width: 2.2, alpha: 0.3, value: -0.11, tint: [0.004, 0.004] });
       const { line, lower } = this.lipsY, low = line - lower;
       out.push({ path: [[cx - H * 0.35, line - low * 0.9], [cx, line - low], [cx + H * 0.3, line - low * 0.9]], width: 2.6, alpha: 0.3 + 0.12 * l, value: 0.13, tint: [0.006, 0.002] });
     }

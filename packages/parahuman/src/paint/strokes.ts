@@ -25,7 +25,7 @@ const ease = (a: number, b: number, x: number): number => {
 const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
 
 /** Small fast generator. Each triangle gets its own, so a slider that moves the body leaves its strokes where they were. */
-function dice(seed: number): () => number {
+export function dice(seed: number): () => number {
   let a = seed | 0;
   return () => {
     a = (a + 0x6d2b79f5) | 0;
@@ -46,7 +46,7 @@ const BREAKS: Record<PaintKind, readonly (readonly [number, number])[]> = {
   cloth: [[-0.014, -0.03], [0.034, 0.012], [0.008, 0.045], [-0.026, 0.024]],
   leather: [[0.032, 0.01], [0.004, 0.032], [-0.008, -0.022], [0.012, 0.026]],
   metal: [[-0.006, -0.03], [0.02, 0.032], [-0.012, 0.004], [0.004, 0.014]],
-  skin: [[0.034, 0.012], [0.004, 0.028], [-0.028, -0.004], [0.014, -0.022]],
+  skin: [[0.024, 0.013], [0.004, 0.026], [-0.024, 0.002], [0.01, -0.017]],
 };
 /** Patches of colour run with the hang of the cloth, this many times longer than wide. Round ones read as camouflage. */
 const STREAK: Record<PaintKind, number> = { cloth: 3, leather: 1.6, metal: 1.4, skin: 1 };
@@ -57,6 +57,10 @@ const OPEN_VALUE: Record<PaintKind, number> = { cloth: 0.72, leather: 0.72, meta
 /** How strongly folds and hollows count. */
 const SHAPE: Record<PaintKind, number> = { cloth: 1, leather: 0.9, metal: 1.25, skin: 0.55 };
 /** A shoe or a hat is round and open to the sky all over, so what is light on a sleeve is its plain colour. */
+/** How much smaller each layer's brush is on the head than on the body. The eyes and mouth take off half again. */
+const FACE_BRUSH = [-0.2, -0.15, 0.35] as const;
+/** The widest brush a style may bring to a face. Wider ones drag the shadow of the eye down the cheek. */
+const FACE_WIDEST = [9.5, 4.6, 1.5] as const;
 const FORMED = { open: 0.93, shape: 0.45, rub: 0.3 };
 
 /**
@@ -116,7 +120,7 @@ export class SurfaceRules {
     this.mix = {
       contrast: style.contrast * (0.35 + 0.65 * dials.contrast),
       // Flesh keeps its blood in the shadows whatever the style does with cloth.
-      shadow: skin ? [style.shadow[0] * 0.4 + 0.006, style.shadow[1] * 0.3 - 0.022 + warm * 0.4] : [style.shadow[0] + warm * 0.4, style.shadow[1] + warm],
+      shadow: skin ? [style.shadow[0] * 0.4 + 0.006, style.shadow[1] * 0.3 - 0.012 + warm * 0.4] : [style.shadow[0] + warm * 0.4, style.shadow[1] + warm],
       light: [style.light[0] + warm * 0.15, style.light[1] + warm * 0.6],
       lightChroma: skin ? 0.62 : s.kind === 'metal' ? 0.4 : 0.72,
       halfChroma: skin ? 0.06 : 0.1,
@@ -278,6 +282,12 @@ export class SurfaceRules {
     return LOCAL_VALUE + (v - (this.s.formed ? FORMED.open : OPEN_VALUE[kind])) * this.k.dials.form;
   }
 
+  /** Shadow on a head stays open. Hollow cheeks and eye corners painted as dark as they are deep look bruised once
+   * the scene's own light falls on them. Lines drawn on the face go darker than this. */
+  private open(v: number, zones: FaceZones | null): number {
+    return zones && v < 0.58 ? v + (0.5 + 0.35 * zones.cheek) * zones.head * (0.58 - v) : v;
+  }
+
   /** Mix the colour of one stroke. `lab` holds the colour under it and is overwritten. */
   private colour(lab: Vec3, p: Vec3, n: Vec3, v: number, zones: FaceZones | null, edge: number, mixed: (field: Float32Array) => number, r: () => number, out: Vec3): Vec3 {
     const { kind } = this.s;
@@ -300,22 +310,30 @@ export class SurfaceRules {
       const hand = mixed(this.hands), joint = mixed(this.joints);
       const lively = 0.7 + 0.6 * r();
       const z = zones;
-      const red = flush * lively * (0.6 * Math.min(1, hand) + 0.45 * joint + (z ? z.flush : 0)) * (0.5 + 0.5 * lab[0]);
+      // Blood shows through in patches. An even spot of it reads as rouge.
+      const patch = z ? clamp(0.8 + 1.1 * mixed(this.wobble), 0.25, 1.4) : 1;
+      const red = flush * lively * (0.6 * Math.min(1, hand) + 0.45 * joint + (z ? z.flush * patch : 0)) * (0.5 + 0.5 * lab[0]);
       const gold = sallow * lively * (z ? z.gold : 0.12);
-      const cool = veins * lively * (z ? 0.8 * z.socket + 0.3 * z.hollow : 0) + 0.12 * veins * (z ? z.beard * Math.min(1, dials.stubble) : 0);
-      da += 0.052 * red - 0.004 * gold + 0.004 * cool;
-      db += 0.016 * red + 0.036 * gold - 0.042 * cool;
-      v += 0.03 * gold - 0.025 * red;
+      const cool = veins * lively * (z ? 0.8 * z.socket + 0.3 * z.hollow : 0) + 0.06 * veins * (z ? z.beard * Math.min(1, dials.stubble) : 0);
+      da += 0.036 * red - 0.003 * gold + 0.002 * cool;
+      db += 0.015 * red + 0.022 * gold - 0.026 * cool;
+      v += 0.02 * gold - 0.008 * red;
       if (z) {
         much *= 0.6 - 0.15 * z.head;
+        // The sides of a head turn away into a cooler half-tone.
+        const side = z.head * ease(0.45, 0.95, Math.abs(n[0])), turn = z.head * (r() - 0.5) * style.breaks;
+        da += 0.012 * turn;
+        db += 0.02 * turn;
+        v -= 0.035 * side * (1 - 0.6 * z.cheek) * dials.form;
+        db -= 0.006 * side;
         const beard = z.beard * dials.stubble;
-        v -= 0.07 * z.socket * (0.4 + 0.6 * dials.eyes) + 0.075 * beard + 0.08 * z.hollow * dials.age;
-        da -= 0.014 * beard;
-        db -= 0.022 * beard;
+        v -= 0.07 * z.socket * (0.4 + 0.6 * dials.eyes) + 0.05 * beard * (1 - 0.6 * z.cheek) + 0.05 * z.hollow * Math.max(0, dials.age - 0.4);
+        da -= 0.009 * beard;
+        db -= 0.012 * beard;
         const lip = z.lips * dials.lips;
         // Where the lips meet it goes dark, not red.
-        da += 0.05 * lip * ease(0.05, 0.45, v);
-        db -= 0.004 * lip;
+        da += 0.034 * lip * ease(0.05, 0.45, v);
+        db += 0.002 * lip;
         v -= 0.13 * lip;
       }
     } else {
@@ -369,8 +387,9 @@ export class SurfaceRules {
         n[d] = r.nrm[w * 3 + d];
       }
       this.under(s.uv[i * 2], s.uv[i * 2 + 1], lab);
-      const v = this.value(n, r.fine[w], r.broad[w], r.near[w], r.mid[w], r.sky[w]) - 0.05;
-      this.colour(lab, p, n, v, this.sheet ? this.sheet.zones(p, this.wobble[w]) : null, r.edge[w], (f) => f[w], flat, out);
+      const zones = this.sheet ? this.sheet.zones(p, this.wobble[w]) : null;
+      const v = this.open(this.value(n, r.fine[w], r.broad[w], r.near[w], r.mid[w], r.sky[w]), zones) - 0.05;
+      this.colour(lab, p, n, v, zones, r.edge[w], (f) => f[w], flat, out);
       c.set(out, i * 3);
     }
     return c;
@@ -403,7 +422,7 @@ export class SurfaceRules {
         const head = ease(-2.75, -2.1, spot.v);
         // Smaller brushes on the face, smallest at the eyes and mouth. Hands and feet in between.
         const focus = head * ease(-0.9, -0.4, spot.w) * Math.max(Math.exp(-(((Math.abs(spot.u) - 0.5) / 0.38) ** 2) - (spot.v / 0.24) ** 2), Math.exp(-((spot.u / 0.5) ** 2) - ((spot.v + 1.17) / 0.22) ** 2));
-        scale = (1 - 0.5 * head) * (1 - 0.35 * focus);
+        scale = (1 - FACE_BRUSH[layer] * head) * (1 - (1 - Math.min(1, FACE_WIDEST[layer] / width)) * head) * (1 - 0.5 * focus);
         if (head < 0.5) scale *= 1 - 0.38 * Math.min(1, 1.15 * this.hands[a]);
       }
       const L = L0 * scale, W = W0 * scale;
@@ -432,8 +451,8 @@ export class SurfaceRules {
         if (idle && !this.k.dials.crop && r0() > 0.06) continue;
         const broad = mixed(r.broad), edge = mixed(r.edge);
         const zones = sheet ? sheet.zones(p, mixed(this.wobble)) : null;
-        const strand = zones !== null && zones.scalp * this.k.dials.crop > 0.35;
-        let value = this.value(n, fine, broad, near, mixed(r.mid), sky);
+        const strand = zones !== null && zones.scalp * this.k.dials.crop > (this.k.frame.haired ? 0.8 : 0.5);
+        let value = this.open(this.value(n, fine, broad, near, mixed(r.mid), sky), zones);
         let alpha = style.opacity[layer] * (0.8 + 0.2 * r0());
         if (layer === 2) {
           if (idle && !strand && this.k.dials.crop && r0() > 0.06) continue;
@@ -443,8 +462,10 @@ export class SurfaceRules {
           alpha *= strand ? 0.9 : 0.35 + 0.65 * g;
           if (skin && !strand && sheet && zones && zones.head > 0.5) alpha *= 0.6;
         }
-        value += bell(r0) * style.flicker[layer];
-        const step = style.steps[layer];
+        // Strokes on a face differ in warmth more than in value. Steps of light leave dark blots on a cheek.
+        const face = zones && !strand ? zones.head : 0;
+        value += bell(r0) * style.flicker[layer] * (1 - 0.35 * face);
+        const step = style.steps[layer] * (1 - 0.8 * face);
         value += step * (Math.round(value * 6) / 6 - value);
 
         // Along the fold where there is one, along the limb or the hang of the cloth where not.
@@ -597,8 +618,8 @@ export class SurfaceRules {
       for (let k = 0; k < 3; k++) lab[k] += (this.hair[k] - lab[k]) * hair;
       lab[1] += tint[0];
       lab[2] += tint[1];
-      const v = this.value(n, 0, mixed(r.broad), mixed(r.near), mixed(r.mid), mixed(r.sky)) + shift;
       const zones = sheet.zones(p, 0);
+      const v = this.open(this.value(n, 0, mixed(r.broad), mixed(r.near), mixed(r.mid), mixed(r.sky)), zones) + shift;
       zones.scalp = 0;
       if (hair) zones.beard = zones.socket = 0;
       this.colour(lab, p, n, v, zones, EDGE_REACH, mixed, fixed, rgb);

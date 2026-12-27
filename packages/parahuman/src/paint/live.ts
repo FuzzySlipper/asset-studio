@@ -192,6 +192,7 @@ function shapeOf(scene: PaintScene): number {
 function partKey(s: PaintSurface, { frame }: PaintScene, settings: PaintSettings): string {
   const skin = s.kind === 'skin';
   const dials = resolveDials(settings, frame);
-  const used = PAINT_DIALS.filter((d) => d.group === 'Brush' || (d.group === 'Cloth') !== skin).map((d) => dials[d.id]);
+  // Grown hair takes its strokes when the coat goes on, not from the skin.
+  const used = PAINT_DIALS.filter((d) => d.id !== 'hair' && (d.group === 'Brush' || (d.group === 'Cloth') !== skin)).map((d) => dials[d.id]);
   return JSON.stringify([settings.style, settings.seed, used, s.color, s.art ? hashOf(s.art.data, s.art.width) : 0, skin ? frame.hair : 0, (s.slot && settings.garments?.[s.slot]) || 0]);
 }
