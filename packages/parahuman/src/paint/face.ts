@@ -37,6 +37,8 @@ export interface FaceZones {
   beard: number;
   lips: number;
   scalp: number;
+  /** Metres behind the hairline of the hair that grows here, negative below it. */
+  behind: number;
   freckles: number;
 }
 
@@ -321,7 +323,7 @@ export class FaceSheet {
     const { u, v, w } = this.spot(p);
     const a = Math.abs(u);
     const head = ease(-2.75, -2.1, v) * (a < 2.2 ? 1 : 0);
-    if (head === 0) return { head: 0, flush: 0, gold: 0, socket: 0, hollow: 0, cheek: 0, beard: 0, lips: 0, scalp: 0, freckles: 0 };
+    if (head === 0) return { head: 0, flush: 0, gold: 0, socket: 0, hollow: 0, cheek: 0, beard: 0, lips: 0, scalp: 0, behind: 0, freckles: 0 };
     const front = ease(-1.6, -0.9, w) * head;
     const lips = w > -0.3 ? this.lip(p[0], p[1]) * front : 0;
     const off = 1 - lips;
@@ -337,7 +339,8 @@ export class FaceSheet {
     // Hairline: a low front, receding temples, down past the ear to the nape.
     const temple = 0.16 * bump(a, 0, 0.62, 0, 0.2, 1);
     // Hair that grows here has a hairline already. A painted one of its own would leave bare skin over the fringe.
-    const scalp = this.behind ? ease(-0.008, 0.004, this.behind(p) + 0.0015 * wobble) * (1 - ear) * head : Math.max(
+    const behind = this.behind ? this.behind(p) : 0;
+    const scalp = this.behind ? ease(-0.016, 0.009, behind + 0.0015 * wobble) * (1 - ear) * head : Math.max(
       ease(0.98, 1.16, v - temple + 0.045 * wobble - (this.f.haired ? 0.06 : 0)) * ease(1.02, 0.9, a),
       ease(-0.35, -0.6, w + 0.09 * wobble + 0.62 * (1 - Math.min(1, Math.max(-0.4, v)))) * ease(-0.95, -0.55, v + 0.1 * wobble) * (1 - ear) * ease(0.6, 0.9, a),
       ease(-1.3, -1.6, w) * ease(-1.3, -0.95, v + 0.1 * wobble),
@@ -352,6 +355,7 @@ export class FaceSheet {
       beard: beard * (1 - 0.65 * bump(a, v, 0.62, -0.95, 0.14, 0.14)),
       lips,
       scalp,
+      behind,
       freckles: front * off * (1 - scalp) * Math.min(1, bump(a, v, 0.55, -0.42, 0.42, 0.24) + 0.8 * bump(a, v, 0, -0.35, 0.3, 0.25) + 0.25 * bump(a, v, 0, 0.6, 0.8, 0.35)),
     };
   }

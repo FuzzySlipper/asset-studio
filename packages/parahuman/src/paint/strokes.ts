@@ -358,8 +358,7 @@ export class SurfaceRules {
     lab[1] += da;
     lab[2] += db;
     shade(lab, v, this.mix, out);
-    // A stroke is either hair or skin where the hairline is known. Mixed ones look like dirt on the forehead.
-    const crop = zones ? (this.k.frame.hairline ? ease(0.46, 0.54, zones.scalp) : zones.scalp) * Math.min(1, dials.crop) : 0;
+    const crop = zones ? zones.scalp * Math.min(1, dials.crop) : 0;
     if (crop > 0.02) {
       // Hair is laid in over the scalp in its own colour.
       // Under grown hair it lies in the shadow of the locks.
@@ -454,9 +453,11 @@ export class SurfaceRules {
         const broad = mixed(r.broad), edge = mixed(r.edge);
         const zones = sheet ? sheet.zones(p, mixed(this.wobble)) : null;
         const known = this.k.frame.hairline !== undefined;
-        const strand = zones !== null && (known ? zones.scalp > 0.5 && this.k.dials.crop > 0.3 : zones.scalp * this.k.dials.crop > (this.k.frame.haired ? 0.8 : 0.5));
-        // Half coloured dabs in front of the hairline look like dirt.
-        if (layer === 2 && !strand && zones && known && zones.scalp * this.k.dials.crop > 0.03) continue;
+        // Single hairs thin out towards the forehead, over a wash of their colour that fades with them.
+        const dense = zones && known ? zones.scalp : 1;
+        const strand = zones !== null && (known ? this.k.dials.crop > 0.3 && dense > 0.12 && (dense > 0.97 || (layer > 0 && r0() < dense ** 1.5)) : zones.scalp * this.k.dials.crop > (this.k.frame.haired ? 0.8 : 0.5));
+        // Loose dabs of the wash would look like dirt on the forehead.
+        if (layer === 2 && !strand && zones && known && dense * this.k.dials.crop > 0.03) continue;
         // Hair goes on after the skin around it. Skin laid over it would leave flecks in front of the hairline.
         const over = known && strand ? 1 : 0;
         let value = this.open(this.value(n, fine, broad, near, mixed(r.mid), sky), zones);
@@ -512,17 +513,25 @@ export class SurfaceRules {
             value += this.stencil.press(at) * dials.form;
           }
         }
+        if (over) {
+          zones!.scalp = 0.5 + 0.5 * dense;
+          alpha *= 0.25 + 0.75 * dense;
+        }
         this.colour(lab, p, n, value, zones, edge, mixed, r0, rgb);
         // Strokes shorten towards an edge so they do not smear past it.
         let room = skin || edge >= EDGE_REACH ? 1 : clamp(0.45 + edge / L, 0.45, 1);
         // Neither do strokes from under a collar or a lapel reach out into the light.
         if (!skin) room *= 0.3 + 0.7 * ease(0.02, 0.24, mixed(r.sky));
-        // Short hairs at the hairline.
-        if (over) room *= 0.35 + 0.65 * ease(0.5, 1, zones!.scalp);
+        // Short, fine hairs at the hairline. None from further back reaches far over it.
+        let half = 0.5 * L * room * Math.exp(0.22 * bell(r0)) * (strand ? 1.5 : 1), thin = 1;
+        if (over) {
+          half = Math.min(half, Math.max(0.0035, zones!.behind + 0.004) * (0.7 + 0.6 * r0()));
+          thin = 0.3 + 0.7 * ease(-0.004, 0.022, zones!.behind);
+        }
         this.strokes.add(
           p, n, t,
-          0.5 * L * room * Math.exp(0.22 * bell(r0)) * (strand ? 1.5 : 1), 0.5 * W * Math.exp(0.2 * bell(r0)),
-          alpha, r0(), rgb, style.thick * dials.ridge * (layer === 0 ? 0.7 : 1), (r0() - 0.5) * 0.9, layer + over + 0.62 * r0() + 0.35 * clamp(value, 0, 1),
+          half, 0.5 * W * thin * Math.exp(0.2 * bell(r0)),
+          alpha, r0(), rgb, style.thick * dials.ridge * thin * (layer === 0 ? 0.7 : 1), (r0() - 0.5) * 0.9, layer + over + 0.62 * r0() + 0.35 * clamp(value, 0, 1),
           this.stencil ? 0 : ANY, tone,
         );
       }
