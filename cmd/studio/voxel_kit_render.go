@@ -32,7 +32,11 @@ type voxelKitProofJob struct {
 	Seed     int                `json:"seed"`
 	Title    string             `json:"title,omitempty"`
 	Worn     bool               `json:"worn"`
+	Bare     bool               `json:"bare,omitempty"` // without the overlays of models
 	Light    map[string]float64 `json:"light,omitempty"`
+
+	// The prefabs that models have as overlays, by the files these name from the folder of the main one.
+	Prefabs map[string]voxelKitJobPrefabs `json:"prefabs,omitempty"`
 
 	// Where the reference art of each view is served.
 	References map[string]string `json:"references,omitempty"`
@@ -44,6 +48,15 @@ type voxelKitProofJob struct {
 type voxelKitJobFile struct {
 	Path string `json:"path"`
 	Text string `json:"text"`
+}
+
+type voxelKitJobPrefabs struct {
+	Definitions []voxelKitJobPrefab `json:"definitions"`
+}
+
+type voxelKitJobPrefab struct {
+	Folder string         `json:"folder"`
+	Spec   map[string]any `json:"spec"`
 }
 
 type voxelKitProofResult struct {
@@ -72,6 +85,36 @@ await fetch('/result', { method: 'POST', headers: { 'content-type': 'application
 </script>
 `
 
+// addPrefabs adds what the overlays of the models are of, and the meshes and images they show to those that are served. One
+// that cannot be read is left out: the check of the file has told of it, and the sheet does too.
+func (job *voxelKitProofJob) addPrefabs(doc *voxelkit.Document, images map[string]string) {
+	dir := filepath.Dir(doc.Files[0].Path)
+	named := func(path string) string {
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return ""
+		}
+		return filepath.ToSlash(rel)
+	}
+	job.Prefabs = map[string]voxelKitJobPrefabs{}
+	for _, path := range doc.OverlayFiles() {
+		read, err := doc.Prefabs(path)
+		if err != nil {
+			continue
+		}
+		var out voxelKitJobPrefabs
+		for _, one := range read.Definitions {
+			out.Definitions = append(out.Definitions, voxelKitJobPrefab{Folder: named(one.Folder), Spec: one.JSON})
+		}
+		job.Prefabs[named(path)] = out
+		for _, file := range read.Files() {
+			if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() {
+				images[named(file)] = file
+			}
+		}
+	}
+}
+
 // renderVoxelKitProof draws a proof sheet in a headless browser that is served nothing but the job.
 func renderVoxelKitProof(doc *voxelkit.Document, job voxelKitProofJob, timeout time.Duration) (*voxelKitProofResult, error) {
 	embedDir := filepath.Join(findRepoRoot(), "dist", "embed")
@@ -93,6 +136,9 @@ func renderVoxelKitProof(doc *voxelkit.Document, job voxelKitProofJob, timeout t
 		}
 	}
 	images := doc.Images()
+	if !job.Bare {
+		job.addPrefabs(doc, images)
+	}
 	job.Images = map[string]string{}
 	for name := range images {
 		job.Images[name] = "/images?name=" + url.QueryEscape(name)

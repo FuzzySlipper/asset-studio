@@ -85,6 +85,7 @@ export class ReliefTab implements LabTab {
           this.drawn(rows);
           this.keepDraft();
         },
+        onPick: (mark) => this.setInk(mark === '.'),
       },
     );
     this.tools = paintTools(this.painter);

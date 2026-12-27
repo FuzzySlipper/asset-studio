@@ -350,6 +350,10 @@
   touch-action: none;
 }
 
+.as-vk-painter-canvas.picking {
+  cursor: copy;
+}
+
 .as-vk-painter-where {
   height: 20px;
   text-align: center;
@@ -871,6 +875,12 @@ button.as-vk-chip {
 .as-vk-reference-card figcaption {
   color: var(--vk-quiet);
   font-size: 12px;
+}
+
+.as-vk-overlay {
+  display: grid;
+  gap: 6px;
+  width: 100%;
 }
 
 .as-vk-references {

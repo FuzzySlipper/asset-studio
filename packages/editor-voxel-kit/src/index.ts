@@ -15,6 +15,7 @@ export { themeSource, tilesetSource } from './room-tab.js';
 export * from './theme-edits.js';
 export * from './mesher.js';
 export * from './stage.js';
+export * from './overlays.js';
 export * from './proof.js';
 export * from './lab.js';
 export * from './element.js';

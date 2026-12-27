@@ -20,7 +20,7 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
       the reference names.
   render <file.json> --out sheet.png [--model ID | --relief ID | --piece ID | --style ID] [--json]
          [--ref IMAGE] [--ref-side IMAGE] [--ref-back IMAGE] [--ref-top IMAGE] [--refs] [--surfaces FILE]
-         [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--seed N]
+         [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--no-overlays] [--seed N]
       Draw a proof sheet in raking light. --model takes a voxel_model or a prop, and shows it from all sides, as it is
       exported, and in its clips. Without any of the four it shows everything in small.
       --ref (or --ref-front) and its like put reference art beside the same views of a model or a piece, and --refs the
@@ -224,6 +224,7 @@ func runVoxelKitRender(args []string) error {
 	set := fs.String("set", "", "surface_set to use where the file has several")
 	light := fs.String("light", "", "Where the light comes from in degrees: AZIMUTH,ELEVATION (0,0 is straight ahead, 90 along the wall)")
 	noWorn := fs.Bool("no-worn", false, "Leave edges as they are where a surface wears to another")
+	bare := fs.Bool("no-overlays", false, "Leave out the prefabs that models have as overlays")
 	seed := fs.Int("seed", 0, "Which of a style's panels and inserts go where")
 	title := fs.String("title", "", "Title of the sheet")
 	out := fs.String("out", "", "PNG to write (required)")
@@ -250,7 +251,7 @@ func runVoxelKitRender(args []string) error {
 	}
 	job := voxelKitProofJob{
 		Kit: *kit, Set: *set, Model: *model, Relief: *relief, Piece: *piece, Style: *style, Surface: *surface,
-		Seed: *seed, Title: *title, Worn: !*noWorn,
+		Seed: *seed, Title: *title, Worn: !*noWorn, Bare: *bare,
 	}
 	if *light != "" {
 		angles := strings.Split(*light, ",")

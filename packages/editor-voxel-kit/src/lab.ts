@@ -1,6 +1,8 @@
 /** The Voxel Lab: a kit's reliefs, pieces and styles, and models and props of cubes, judged in raking light. */
 import { button, download, fill, h, options, segmented } from './dom.js';
 import { readKitDocument, setOfKit, type KitDocument, type KitFile, type Placed, type SurfaceSetSpec, type TextureAsset, type VoxelKitSpec } from './model.js';
+import type { FileSource } from './overlay-stage.js';
+import type { PrefabFile } from './overlays.js';
 import { ModelTab } from './model-tab.js';
 import { PieceTab } from './piece-tab.js';
 import { PropTab } from './prop-tab.js';
@@ -30,10 +32,14 @@ export interface VoxelKitLabOptions {
   files: KitFile[];
   /** Where the picture of a texture asset is. `asset` is its definition, where the files have it. */
   texture?: (id: string, asset: TextureAsset | null) => { url: string; nearest: boolean } | null;
-  /** Where an image is that a model shows in a place for a picture, by its path among those of `files`. */
+  /** Where an image is that a model shows in a place for a picture, or an image or a mesh of a prefab, by its path among those of `files`. */
   image?: (path: string) => { url: string; nearest: boolean } | null;
   /** The images there are to choose from, by their paths among those of `files`. */
   images?: () => Promise<string[]>;
+  /** The prefabs of a file with all they show, by its path among those of `files`, to be seen on models. */
+  prefabs?: (path: string) => Promise<PrefabFile | null>;
+  /** The files of prefabs there are to choose from. */
+  prefabFiles?: () => Promise<string[]>;
   /** Keeps the files that changed. Without it the lab offers them for download. */
   save?: (changed: KitFile[]) => Promise<void>;
   /** Writes a prop set of the saved files with its assets where the game reads them, and tells what it wrote. */
@@ -68,6 +74,11 @@ export interface LabContext {
   readonly textures: TextureSource;
   /** The images there are, by their paths among those of the files. */
   readonly images: () => Promise<string[]>;
+  /** Where the image or the mesh at a path is. */
+  readonly fileAt: FileSource;
+  /** The prefabs of a file; read again after `prefabs.anew()`. */
+  readonly prefabs: ((path: string) => Promise<PrefabFile | null>) & { anew: () => void };
+  readonly prefabFiles: () => Promise<string[]>;
   /** Takes the files an edit gives as one step to undo, and shows `id` after it. */
   apply: (files: KitFile[], id?: string | null) => void;
   open: (tab: LabTabId, id: string) => void;
@@ -130,6 +141,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   let typed: EventTarget | null = null;
   let refusals = 0;
   let images: Promise<string[]> | null = null;
+  const read = new Map<string, Promise<PrefabFile | null>>();
   const context: LabContext = {
     get document() {
       return document_;
@@ -144,6 +156,16 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
       return view;
     },
     textures: texturesFromUrls((id) => lab.texture?.(id, document_.textures.get(id) ?? null) ?? null, (path) => lab.image?.(path) ?? null),
+    fileAt: (path) => lab.image?.(path)?.url ?? null,
+    prefabs: Object.assign(
+      (path: string) => {
+        let file = read.get(path);
+        if (!file) read.set(path, (file = lab.prefabs?.(path).catch(() => null) ?? Promise.resolve(null)));
+        return file;
+      },
+      { anew: () => read.clear() },
+    ),
+    prefabFiles: () => lab.prefabFiles?.().catch(() => []) ?? Promise.resolve([]),
     images: () => (images ??= lab.images?.().catch(() => []) ?? Promise.resolve([])),
     apply: (files, id = shown) => {
       if (files.every((file, at) => file.text === document_.files[at].text)) return show(tab, id);

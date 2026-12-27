@@ -2,6 +2,7 @@
 import { CameraSyncGroup } from '@asset-studio/viewer-core';
 import { button, check, h, segmented } from './dom.js';
 import type { SurfaceSetSpec } from './model.js';
+import type { FileSource } from './overlay-stage.js';
 import type { VoxelScene } from './scenes.js';
 import { DEFAULT_LIGHT, VoxelStage, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
 
@@ -154,6 +155,7 @@ export class StageRow {
     captions: readonly { label: string; note?: string; grow?: number }[],
     private readonly textures: TextureSource,
     view: ViewState,
+    private readonly files?: FileSource,
   ) {
     this.view = view;
     this.boxes = captions.map(({ label, note, grow }) => {
@@ -174,7 +176,7 @@ export class StageRow {
   async show(index: number, scene: VoxelScene, set: SurfaceSetSpec | null, fit = false): Promise<void> {
     const box = this.boxes[index];
     if (!box.stage) {
-      const stage = new VoxelStage(box.host, { textures: this.textures });
+      const stage = new VoxelStage(box.host, { textures: this.textures, files: this.files });
       stage.resize(box.host.clientWidth, box.host.clientHeight, Math.min(window.devicePixelRatio || 1, 2));
       stage.onReliefShown = (shown, distance) => {
         const text = `${shown ? 'relief' : 'whole cubes'} · ${distance.toFixed(1)} m`;

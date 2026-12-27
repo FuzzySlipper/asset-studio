@@ -63,6 +63,7 @@ export class PieceTab implements LabTab {
       {
         onDraft: (rows) => ((this.draft = rows), this.preview.ask()),
         onCommit: (rows) => this.putRows(rows),
+        onPick: (mark) => this.setInk(mark),
       },
     );
     this.painter.other = ' ';
@@ -257,6 +258,11 @@ export class PieceTab implements LabTab {
     this.lab.apply(putLegend(this.lab.document, kit, this.id, mark, layers), this.id);
   }
 
+  private setInk(mark: string): void {
+    this.painter.ink = mark;
+    for (const one of this.legend.querySelectorAll<HTMLElement>('.as-vk-mark')) one.setAttribute('aria-pressed', String(one.dataset.key === `ink/${mark}`));
+  }
+
   private buildLegend(piece: PieceSpec): void {
     const add = h('input', {
       class: 'as-vk-mark-input',
@@ -285,10 +291,7 @@ export class PieceTab implements LabTab {
           'data-key': `ink/${mark}`,
           'aria-pressed': String(this.painter.ink === mark),
           style: `background: ${this.colorOf(mark)}`,
-          onclick: () => {
-            this.painter.ink = mark;
-            for (const one of this.legend.querySelectorAll<HTMLElement>('.as-vk-mark')) one.setAttribute('aria-pressed', String(one.dataset.key === `ink/${mark}`));
-          },
+          onclick: () => this.setInk(mark),
         },
         label,
       );

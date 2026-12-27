@@ -89,7 +89,7 @@ func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 }
 
 // dispatchVoxelKitRoutes serves `voxel-kit/<plugin>` (its files), and under `voxel-kit/<plugin>/<file>` GET, PUT, GET
-// `images`, and POST `validate` and `export`.
+// `images` and `prefabs`, and POST `validate` and `export`.
 func (s *Server) dispatchVoxelKitRoutes(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) bool {
 	rest, ours := strings.CutPrefix(sub, "voxel-kit/")
 	if !ours {
@@ -128,12 +128,14 @@ func (s *Server) dispatchVoxelKitRoutes(rt *ProjectRuntime, sub string, w http.R
 		s.handleSaveVoxelKit(rt, *ref, w, r)
 	case len(parts) == 3 && parts[2] == "images" && r.Method == http.MethodGet:
 		handleVoxelKitImages(rt, *ref, w)
+	case len(parts) == 3 && parts[2] == "prefabs" && r.Method == http.MethodGet:
+		handleVoxelKitPrefabs(rt, *ref, w, r)
 	case len(parts) == 3 && parts[2] == "validate" && r.Method == http.MethodPost:
 		s.handleValidateVoxelKit(rt, *ref, w, r)
 	case len(parts) == 3 && parts[2] == "export" && r.Method == http.MethodPost:
 		s.handleExportVoxelProps(rt, *ref, w, r)
 	default:
-		writeError(w, http.StatusMethodNotAllowed, "GET or PUT a file, GET its images, or POST to its validate or export")
+		writeError(w, http.StatusMethodNotAllowed, "GET or PUT a file, GET its images or prefabs, or POST to its validate or export")
 	}
 	return true
 }
@@ -300,6 +302,48 @@ func handleVoxelKitImages(rt *ProjectRuntime, ref voxelKitFileRef, w http.Respon
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"images": images})
+}
+
+type voxelKitPrefab struct {
+	Folder string         `json:"folder"` // relative to the project; its files are named from there
+	Spec   map[string]any `json:"spec"`
+}
+
+// handleVoxelKitPrefabs lists the files with prefabs of the module that a file is in, or gives the prefabs of the one at
+// `path` with all they show, to be seen on models.
+func handleVoxelKitPrefabs(rt *ProjectRuntime, ref voxelKitFileRef, w http.ResponseWriter, r *http.Request) {
+	root, err := filepath.Abs(rt.Config.RootDir)
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		files := []string{}
+		for _, file := range voxelkit.PrefabFiles(filepath.Dir(filepath.Join(root, filepath.FromSlash(ref.Path))), root) {
+			if rel, ok := projectRelative(rt, file); ok {
+				files = append(files, rel)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"files": files})
+		return
+	}
+	if _, err := rt.PackStore.ReadRaw(path); err != nil { // which keeps the path inside the project
+		writeVoxelKitError(w, err)
+		return
+	}
+	read, err := voxelkit.ReadPrefabs(filepath.Join(root, filepath.FromSlash(path)), root)
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	definitions := []voxelKitPrefab{}
+	for _, one := range read.Definitions {
+		if folder, ok := projectRelative(rt, one.Folder); ok {
+			definitions = append(definitions, voxelKitPrefab{Folder: folder, Spec: one.JSON})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"definitions": definitions})
 }
 
 func decodeVoxelKitTexts(w http.ResponseWriter, r *http.Request) ([]voxelKitFileText, bool) {

@@ -59,8 +59,8 @@ Unsaved changes last while you go to other tabs, but not through a reload of the
 ### Relief
 
 Draw with Brush (`B`), Line (`L`), Box (`O`) or Filled box (`F`); `Escape` gives up a stroke, `Ctrl+Z` and
-`Ctrl+Shift+Z` undo and redo. The left button cuts or erases, whichever is chosen, and the right one does the other. The orange
-line on the grid is where the border ends. "Rows as text" is the picture as the file has it.
+`Ctrl+Shift+Z` undo and redo. The left button cuts or erases, whichever is chosen, and the right one does the other. Pick (`I`, or a click with `Alt`) takes
+what it is to draw from the grid. The orange line on the grid is where the border ends. "Rows as text" is the picture as the file has it.
 
 "Import PNG…" makes a picture of an image: what is brighter than the threshold stands, the rest is cut, and clear
 pixels count as dark.
@@ -71,7 +71,7 @@ as the game does, 14.6 m at 1080p and a 60° view, so at 16 m the walls are whol
 ### Pieces and Styles
 
 "Pieces" edits a piece's rows with the marks of its legend, and the legend's layers: from which depth to which, and of what
-surface or material. Depths are in cubes; below 0 is into the wall, and a layer without a surface cuts. "Styles" shows a
+surface or material. Pick (`I`, or a click with `Alt`) draws on with the mark you click. Depths are in cubes; below 0 is into the wall, and a layer without a surface cuts. "Styles" shows a
 wall dressed in a style. It does not edit styles; "Themes & tiles" can add one. Its layout is a preview: the game places panels and inserts by its own seeds.
 
 Problems and warnings are the ones `studio voxel-kit validate` finds.
@@ -156,6 +156,8 @@ The list has the file's `voxel_model`s and the props of its areas. The two are d
   Drag with the right button, or beside the model, to turn the view.
 - **In a slice** from above, from the front or from the side, with the same tools as reliefs. `[` and `]` go through the
   slices, and "Cut away" hides what lies in front of the one you are on.
+- **Pick** (`I`) makes the surface of the cube you click the one you draw with, in 3D and in a slice. After it you are back at Add or, from
+  anything else, at Paint. A click with `Alt` picks at any time, and `Escape` leaves Pick. The swatch beside the buttons is what you draw with now.
 - **Mirror** draws east to west, north to south, both, or in four turns about the middle.
 
 The marks above the slices are the surfaces in use; under "Surfaces" are the rest of the set. The ground has 1 m cells,
@@ -196,6 +198,24 @@ pushed, breaks and burns:
 While this is open, the view shows the axis of each hinge in green and the place of each light in yellow.
 
 A GLB has the pictures baked into it and leaves out the rest. Prop boxes leave out all of it. For a game, `rusty asset cube-objects` packs the file.
+
+**Overlays** show what a game puts on or about a model as a prefab of its own, such as a quill on a desk or the leaves of a tree, so that you can see whether it sits right. Choose a prefab
+or an effect of the module and press "Add"; "Show overlays" above the view hides them. The lab lists those of the JSON files in the file's folder and in its module's root. Saving keeps them in the
+model's `overlays`, which the Engine passes over. They are in no export, so "As exported" and "Cut away" hide them.
+
+```json
+"overlays": [
+  { "prefab": "desk_quill", "file": "../../prefabs.json", "offset": [-0.052, 0.312, 0.138], "cell_size": 3, "turn": 3 },
+  { "fx": "leaves_fx", "file": "../../prefabs.json", "scale": 0.8 }
+]
+```
+
+- `prefab` or `fx` is the id, and `file` the file that defines it, from the folder of the model's file.
+- `offset` is east, up and south from the middle of the model's foot, as an area's `offset` is. It is in cells of `cell_size` metres; without that, in metres.
+- `turn` is how many quarters clockwise the area turns the model. An area's offset doesn't turn with the prop, so give this with an offset that you copy from there.
+- `scale` is times the prefab's own. `state` shows one of a prefab's states, and `facing` turns a mesh.
+
+Sprites show with their `billboard`, `blend`, `sampling` and frames, and static meshes with the prefab's `materials`. Particles, lights, decals, wind and sound are left out; the panel says so where a prefab has them.
 
 **Export** makes a GLB or `prop_shapes` boxes. "As exported" shows the GLB itself in place of the cubes, and plays its clips.
 
@@ -334,7 +354,7 @@ studio voxel-kit sample-palette sprite.png --colors 6 --neutral modules/art/surf
   a pale grey texture that takes any tint, and prints its asset too.
 - `render` draws a proof sheet: `--model` a model or a prop from all sides, as exported and in its clips, `--relief` a wall, a pillar and a blast hole with and without the relief, `--piece` a piece
   from four sides, `--style` a dressed wall, and with none of them everything in small. `--ref IMAGE` (or `--ref-front`), `--ref-side`, `--ref-back` and `--ref-top` put reference art beside the same
-  view of a model or a piece, and `--refs` the art that the file has kept of it. It needs Chromium
+  view of a model or a piece, and `--refs` the art that the file has kept of it. A model is drawn with its `overlays`, unless you give `--no-overlays`. It needs Chromium
   (`STUDIO_CHROMIUM`, or on the `PATH`) and the bundle that `pnpm --filter @asset-studio/embed build` makes.
 
 ## Without a server
@@ -352,5 +372,5 @@ studio export-embed ./vendor/asset-studio --only voxel-kit
 `companions` takes the URLs of other files with the surface set or the textures, parted by spaces. The element saves by downloading, and
 sends `as-voxel-kit-change` with `{ files, dirty }` on every change. The checks and prop set exports need the CLI or Studio; models can be drawn and exported without either.
 To save elsewhere, use `mountVoxelKitLab(container, { files, texture, image, images, save, validate, exportProps })` from the same bundle.
-`images` lists the images that the fields suggest. If pieces have reference art, give the `.voxelrefs` file as a companion, or in `files`. Without it, the lab starts a new one, which
+`images` lists the images that the fields suggest. `prefabs` and `prefabFiles` read and list the files with the prefabs of overlays; for the element, give those files as companions. If pieces have reference art, give the `.voxelrefs` file as a companion, or in `files`. Without it, the lab starts a new one, which
 `save` then gets as another file.

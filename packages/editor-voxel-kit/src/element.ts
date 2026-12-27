@@ -2,13 +2,14 @@
 import { h } from './dom.js';
 import { mountVoxelKitLab, type VoxelKitLabHandle, type VoxelKitLabOptions } from './lab.js';
 import type { KitFile } from './model.js';
+import { prefabFileOf } from './overlays.js';
 
 /** So that the package can be loaded where there is no page, as in tests. */
 const Base = globalThis.HTMLElement ?? (class {} as typeof HTMLElement);
 
 /**
  * Attributes: `src`, the URL of a file with a kit or a surface set; `companions`, URLs of files with the set or textures
- * it uses, parted by spaces; `route`, what to open. Textures and images are found from the file that names them. `open` gives
+ * or prefabs it uses, parted by spaces; `route`, what to open. Textures and images are found from the file that names them. `open` gives
  * it files from anywhere else. It sends `as-voxel-kit-change` whenever the files change, with `{ files, dirty }`.
  */
 export class AsVoxelKitLabElement extends Base {
@@ -66,6 +67,12 @@ export class AsVoxelKitLabElement extends Base {
         files,
         texture: (_, asset) => asset && { url: new URL(asset.file, asset.definedIn).href, nearest: asset.nearest },
         image: (url) => ({ url, nearest: false }),
+        prefabs: async (path) => {
+          if (files.some((file) => file.path === path)) return prefabFileOf(path, files);
+          const response = await fetch(path);
+          return response.ok ? prefabFileOf(path, [{ path, text: await response.text() }, ...files]) : null;
+        },
+        prefabFiles: async () => files.map(({ path }) => path),
         route: this.getAttribute('route') ?? undefined,
       });
     } catch (error) {

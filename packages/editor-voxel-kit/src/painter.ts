@@ -16,6 +16,8 @@ export interface PainterEvents {
   /** While a stroke is drawn; null when it is given up. */
   onDraft: (rows: string[] | null) => void;
   onCommit: (rows: string[]) => void;
+  /** A mark was picked off the grid, to draw with from now on; false where that is none to draw with. */
+  onPick: (mark: string) => boolean | void;
 }
 
 export class GridPainter {
@@ -26,6 +28,9 @@ export class GridPainter {
   /** What the left button draws, and the right one. */
   ink = '.';
   other = '#';
+  /** Told when picking starts and ends. */
+  readonly watchers: ((picking: boolean) => void)[] = [];
+  private armed = false;
   private readonly canvas: HTMLCanvasElement;
   private readonly where: HTMLElement;
   private readonly observer: ResizeObserver;
@@ -60,6 +65,19 @@ export class GridPainter {
     return this.cells[0]?.length ?? 0;
   }
 
+  /** Whether the next click picks a mark up instead of drawing. */
+  get picking(): boolean {
+    return this.armed;
+  }
+
+  set picking(on: boolean) {
+    if (on === this.armed) return;
+    this.armed = on;
+    this.canvas.classList.toggle('picking', on);
+    this.draw();
+    for (const watcher of this.watchers) watcher(on);
+  }
+
   setRows(rows: readonly string[]): void {
     const width = Math.max(0, ...rows.map((row) => row.length));
     this.cells = rows.map((row) => [...row.padEnd(width, ' ')]);
@@ -89,8 +107,14 @@ export class GridPainter {
     if (!this.cells.length || (event.button !== 0 && event.button !== 2)) return;
     event.preventDefault();
     this.canvas.focus({ preventScroll: true }); // so that the tools' keys reach the lab
-    this.canvas.setPointerCapture(event.pointerId);
     const at = this.at(event);
+    if (this.armed || (event.altKey && event.button === 0)) {
+      const mark = this.cells[at[1]]?.[at[0]];
+      if (mark === undefined) return;
+      if (this.events.onPick(mark) !== false) this.picking = false;
+      return this.draw();
+    }
+    this.canvas.setPointerCapture(event.pointerId);
     this.stroke = { mark: event.button === 2 ? this.other : this.ink, from: at, last: at };
     this.draft = this.cells.map((row) => row.slice());
     this.extend(at);
@@ -188,9 +212,9 @@ export class GridPainter {
     if (this.hover && !this.stroke) {
       ink.strokeStyle = '#ffffff';
       ink.lineWidth = 1.5;
-      const under = this.tool === 'brush' || this.tool === 'line' ? this.dab(this.hover) : [this.hover];
+      const under = !this.armed && (this.tool === 'brush' || this.tool === 'line') ? this.dab(this.hover) : [this.hover];
       for (const at of under) {
-        for (const [x, y] of mirrored(...at, columns, rows, this.symmetry)) {
+        for (const [x, y] of mirrored(...at, columns, rows, this.armed ? 'none' : this.symmetry)) {
           if (x >= 0 && y >= 0 && x < columns && y < rows) ink.strokeRect(x * cell + 0.75, y * cell + 0.75, cell - 1.5, cell - 1.5);
         }
       }

@@ -6,6 +6,7 @@
 import { button, fill, h, options } from './dom.js';
 import { mountVoxelKitLab, type KitReport, type VoxelKitLabHandle } from './lab.js';
 import type { KitFile } from './model.js';
+import type { PrefabFile } from './overlays.js';
 
 export interface VoxelKitWorkspaceHost {
   pluginId: string;
@@ -134,6 +135,8 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
         // One outside the project is not served.
         image: (path) => (path.startsWith('../') ? null : { url: assetUrl(path), nearest: false }),
         images: async () => (await call<{ images: string[] }>(`${url}/images`)).images,
+        prefabs: (path) => (path.startsWith('../') ? Promise.resolve(null) : call<PrefabFile>(`${url}/prefabs?path=${encodeURIComponent(path)}`)),
+        prefabFiles: async () => (await call<{ files: string[] }>(`${url}/prefabs`)).files,
         exportProps:
           ref.export && opened.writable
             ? async (set) => {

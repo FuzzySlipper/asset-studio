@@ -6,6 +6,7 @@ import { VoxelGrid, type Size3 } from './grid.js';
 import type { JsonPath } from './json-text.js';
 import { CELL_METRES, DEFAULT_RESOLUTION } from './model.js';
 import type { Region } from './pixels.js';
+import type { OverlaySpec } from './overlays.js';
 import type { ReferencesSpec } from './references.js';
 
 /** [east, south, up], as `prop_shapes` have it. */
@@ -131,6 +132,8 @@ export interface VoxelModelSpec {
   pictures?: Record<string, PictureSpec>;
   /** What it is drawn after. For the lab only. */
   references?: ReferencesSpec;
+  /** Prefabs of the game that are seen with it. For the lab only. */
+  overlays?: OverlaySpec[];
 }
 
 /** One box of a prop, in cells from the middle of its cell at the floor. Without a surface it cuts. */

@@ -328,3 +328,33 @@ func TestVoxelPropSetsAreExportedOnlyWhereThePluginSays(t *testing.T) {
 		}
 	}
 }
+
+func TestVoxelKitPrefabsComeWithWhatTheyShow(t *testing.T) {
+	dir, client := serveVoxelModels(t)
+	text := `[{"type": "prefab", "id": "quill", "sprite": "sheet"}, {"type": "asset", "id": "sheet", "file": "quill.png", "height": 0.13}, {"type": "asset", "id": "other", "file": "other.png"}]`
+	for _, name := range []string{"art/props/prefabs.json", "prefabs.json", "../prefabs.json"} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, out := client.call("GET", "lab/new/prefabs", nil); status != http.StatusOK || !reflect.DeepEqual(out["files"], []any{"art/props/prefabs.json"}) {
+		t.Errorf("files: %d %v", status, out)
+	}
+	status, out := client.call("GET", "lab/new/prefabs?path=art/props/prefabs.json", nil)
+	definitions, _ := out["definitions"].([]any)
+	if status != http.StatusOK || len(definitions) != 2 {
+		t.Fatalf("prefabs: %d %v", status, out)
+	}
+	if sheet := definitions[1].(map[string]any); sheet["folder"] != "art/props" || sheet["spec"].(map[string]any)["height"] != 0.13 {
+		t.Errorf("sheet: %v", sheet)
+	}
+	for _, path := range []string{"../prefabs.json", "art/../../prefabs.json", "art/props/gone.json", "/etc/passwd"} {
+		if status, out := client.call("GET", "lab/new/prefabs?path="+path, nil); status == http.StatusOK {
+			t.Errorf("%s was read: %v", path, out)
+		}
+	}
+}

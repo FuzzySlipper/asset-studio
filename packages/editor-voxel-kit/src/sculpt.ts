@@ -2,7 +2,7 @@
 import type { Size3, VoxelGrid } from './grid.js';
 import { castRay, connected, flatPatch, indexOf, mirroredCubes, type CubeHit, type Ground, type ModelSymmetry } from './voxel-model.js';
 
-export type SculptAction = 'add' | 'remove' | 'paint' | 'select';
+export type SculptAction = 'add' | 'remove' | 'paint' | 'pick' | 'select';
 export type SculptReach = 'cube' | 'box' | 'fill';
 
 export interface SculptTool {
@@ -38,7 +38,7 @@ export function alongSide(grid: VoxelGrid, { cube, side }: CubeHit, origin: Size
 
 /** The cubes a tool reaches. `path` is where a freehand stroke went, or the first and the last place of a box. */
 export function reached(grid: VoxelGrid, tool: SculptTool, path: readonly CubeHit[]): Size3[] {
-  if (!path.length || tool.action === 'select') return [];
+  if (!path.length || tool.action === 'select' || tool.action === 'pick') return [];
   const [first, last] = [path[0], path[path.length - 1]];
   if (tool.reach === 'fill' && tool.action === 'paint') return connected(grid, first.cube);
   const laid: CubeHit[] = [];

@@ -284,6 +284,7 @@ stands in people's eyes and a ceiling piece too low. `module validate` does that
 - **Which insert goes where** follows the game's rules, but not its seeds. Judge the mix, not the place.
 - **"Styles" has endlessly thick walls.** "Themes & tiles" stops a cut where the wall ends, but still shows the insert. The game leaves such an insert out.
 - **Things that hang on walls** and pieces placed by hand are not in the lab's rooms.
+- **Prefabs that go with a prop**, such as leaves or a quill, show only if the model names them as its [overlays](voxel-kit.md#models). They are for looking at: the area still has to place them.
 - **The light** is a raking one that makes cuts easy to see.
 
 ## What the Engine draws

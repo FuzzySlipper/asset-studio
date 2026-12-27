@@ -11,6 +11,8 @@ import {
   type SurfaceSetSpec,
   type VoxelKitSpec,
 } from './model.js';
+import type { FileSource } from './overlay-stage.js';
+import { overlaysOf, type PrefabFile } from './overlays.js';
 import { drawnIn } from './pixels.js';
 import { effectiveBorder, readPicture, sameRelief } from './picture.js';
 import { imagesOf, picturesOf, pixelReader } from './colors.js';
@@ -28,6 +30,10 @@ export interface ProofJob {
   textures: Record<string, string>;
   /** And the images that models show, by their paths from the folder of the files. */
   images?: Record<string, string>;
+  /** The files of prefabs that models have as overlays, by their paths; `images` has the pictures and meshes of these. */
+  prefabs?: Record<string, PrefabFile>;
+  /** Leaves the overlays of models out. */
+  bare?: boolean;
   /** And reference art to put beside the views of a model or a piece. */
   references?: Partial<Record<ViewName, string>>;
   /** Ids, where the files have several. */
@@ -79,8 +85,9 @@ class Photographer {
     private readonly set: SurfaceSetSpec | null,
     readonly textures: TextureSource,
     light: Partial<RakingLight>,
+    files: FileSource,
   ) {
-    this.stage = new VoxelStage(document.createElement('div'), { still: true, textures, background: PANEL });
+    this.stage = new VoxelStage(document.createElement('div'), { still: true, textures, files, background: PANEL });
     this.stage.setLight({ ...DEFAULT_LIGHT, ...light });
   }
 
@@ -105,6 +112,7 @@ class Photographer {
   /** A GLB where the scene that was taken last stands, at rest and then so far into its clips. */
   async takeGlb(glb: ModelGlb, width: number, height: number, poses: { clip: string; share: number }[]): Promise<HTMLCanvasElement[]> {
     this.stage.resize(width, height);
+    this.stage.setOverlays(false); // it is as large in the picture as if it had none
     this.stage.setCamera(FREE_VIEW);
     this.stage.fit(poses.length ? 1.5 : 1.08);
     await this.stage.setGlb(glb.bytes);
@@ -116,6 +124,7 @@ class Photographer {
       });
     } finally {
       await this.stage.setGlb(null);
+      this.stage.setOverlays(true);
     }
   }
 
@@ -269,10 +278,11 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
     const url = job.textures[id];
     return url ? { url, nearest: document_.textures.get(id)?.nearest ?? false } : null;
   }, (path) => (job.images?.[path] ? { url: job.images[path], nearest: false } : null));
+  const files = (path: string) => job.images?.[path] ?? null;
   const props = document_.models.length + document_.shapes.length;
   if (job.model !== undefined || (props && !document_.sets.length)) {
     const subject = findSubject(document_, job.model);
-    const photographer = new Photographer(subject.set, textures, job.light ?? {});
+    const photographer = new Photographer(subject.set, textures, job.light ?? {}, files);
     try {
       return await modelSheet(photographer, subject, job);
     } finally {
@@ -281,7 +291,7 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
   }
   const { kit, set } = choose(document_, job);
   if (job.surface && !set.surfaces[job.surface]) throw known('surface', job.surface, Object.keys(set.surfaces));
-  const photographer = new Photographer(set, textures, job.light ?? {});
+  const photographer = new Photographer(set, textures, job.light ?? {}, files);
   try {
     if (job.relief !== undefined) return await reliefSheet(photographer, set, job, job.relief);
     if (!kit) {
@@ -402,11 +412,19 @@ async function styleSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
   return { canvas, kind: 'style', subject: id, surface, notes: [] };
 }
 
+/** What stands with a model in the game, and what of it is not found. */
+function overlaysFor(model: Subject['model'], job: ProofJob): ReturnType<typeof overlaysOf> {
+  if (!model || job.bare) return Promise.resolve({ layers: [], notes: [] });
+  return overlaysOf(model.spec.overlays, job.files[model.file].path, async (path) => job.prefabs?.[path] ?? null, model.spec.stands);
+}
+
 async function modelSheet(photographer: Photographer, subject: Subject, job: ProofJob): Promise<ProofSheet> {
   const { body, set, model, key } = subject;
   const notes: string[] = [];
   if (!set) notes.push('Its surface set is not found, so its cubes are plain magenta.');
-  const scene = modelScene(body, set, { worn: !model && job.worn !== false, uncut: model !== null, file: model ? job.files[model.file].path : undefined });
+  const overlays = await overlaysFor(model, job);
+  notes.push(...overlays.notes);
+  const scene = modelScene(body, set, { worn: !model && job.worn !== false, uncut: model !== null, file: model ? job.files[model.file].path : undefined, overlays: overlays.layers });
   const edge = 380;
   const round = [0, 90, 180, 270].map((turn) => ({ azimuthDeg: FREE_VIEW.azimuthDeg + turn, pitchDeg: FREE_VIEW.pitchDeg }));
   const names = referencesOf(job);
@@ -466,7 +484,7 @@ async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | nul
   const props = subjectKeys(document_);
   for (const key of props) {
     const { body, set: own, model } = findSubject(document_, key);
-    const [image] = await photographer.take(modelScene(body, own, { worn: !model && job.worn !== false, uncut: model !== null, file: model ? job.files[model.file].path : undefined }), edge, edge, 'auto', [FREE_VIEW], own);
+    const [image] = await photographer.take(modelScene(body, own, { worn: !model && job.worn !== false, uncut: model !== null, file: model ? job.files[model.file].path : undefined, overlays: (await overlaysFor(model, job)).layers }), edge, edge, 'auto', [FREE_VIEW], own);
     tiles.push({ image, caption: body.id });
   }
   if (!tiles.length) throw new Error(`${set.id} has no reliefs, and there is no voxel_kit or voxel_model to show`);

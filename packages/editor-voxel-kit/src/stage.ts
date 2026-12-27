@@ -7,6 +7,7 @@ import { surfaceMaterial } from './materials.js';
 import { meshFaces, meshRooms } from './mesher.js';
 import type { SurfaceSetSpec } from './model.js';
 import type { Size3 } from './grid.js';
+import { OverlayGroup, type FileSource } from './overlay-stage.js';
 import { reliefReach } from './relief.js';
 import { sceneHalves, type ScenePicture, type VoxelScene } from './scenes.js';
 import { FACES } from './voxel-model.js';
@@ -34,6 +35,8 @@ type Located = { url: string; nearest: boolean } | null;
 
 export interface StageOptions {
   textures?: TextureSource;
+  /** Where the pictures and meshes of overlays are. */
+  files?: FileSource;
   background?: string;
   /** No controls and no loop of its own: `render` draws it, as the proofs do. */
   still?: boolean;
@@ -97,6 +100,9 @@ export class VoxelStage implements ViewportHandle {
   private carried: THREE.PointLight | null = null;
   private readonly ground = new THREE.Group();
   private readonly outlines = new THREE.Group();
+  private readonly overlays: OverlayGroup;
+  private overlaysOn = true;
+  private nextOverlay: ReturnType<typeof setTimeout> | undefined;
   private groundOn = true;
   private groundOf = '';
   private model: { root: THREE.Object3D; mixer: THREE.AnimationMixer; clips: THREE.AnimationClip[] } | null = null;
@@ -121,6 +127,7 @@ export class VoxelStage implements ViewportHandle {
     options: StageOptions = {},
   ) {
     this.textures = options.textures ?? (() => Promise.resolve(null));
+    this.overlays = new OverlayGroup(options.files ?? (() => null));
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -133,7 +140,7 @@ export class VoxelStage implements ViewportHandle {
     this.sun.shadow.mapSize.set(4096, 4096);
     this.sun.shadow.bias = -0.0002;
     this.sun.shadow.normalBias = 0.004;
-    this.three.add(this.sun, this.sun.target, this.sky, this.ground, this.outlines);
+    this.three.add(this.sun, this.sun.target, this.sky, this.ground, this.outlines, this.overlays.group);
     if (options.still) {
       this.controls = null;
       this.observer = null;
@@ -175,7 +182,7 @@ export class VoxelStage implements ViewportHandle {
     const all = [{ scene, set }, ...(scene.things ?? []).map((thing) => ({ scene: thing.scene, set: thing.set === undefined ? set : thing.set }))];
     const names = [...new Set(all.flatMap((one) => one.scene.surfaces.map((name) => one.set?.surfaces[name]?.texture)).filter((id): id is string => Boolean(id)))];
     const loaded = new Map(await Promise.all(names.map(async (id) => [id, await this.picture(id)] as const)));
-    const images = await Promise.all(all.map((one) => Promise.all((one.scene.pictures ?? []).map(({ image }) => (image ? this.image(image) : null)))));
+    const [images] = await Promise.all([Promise.all(all.map((one) => Promise.all((one.scene.pictures ?? []).map(({ image }) => (image ? this.image(image) : null))))), this.overlays.show(scene.overlays ?? [])]);
     if (this.disposed || turn !== this.turn) return;
     this.clearContent();
     this.scene = scene;
@@ -256,6 +263,13 @@ export class VoxelStage implements ViewportHandle {
       light.decay = 1.4;
       light.position.copy(place);
     });
+  }
+
+  /** Whether the overlays of what it shows are seen. */
+  setOverlays(on: boolean): void {
+    this.overlaysOn = on;
+    this.placeSun();
+    this.invalidate();
   }
 
   private setFov(degrees: number): void {
@@ -375,8 +389,7 @@ export class VoxelStage implements ViewportHandle {
     const out = new THREE.Vector3(Math.sin(azimuth) * Math.cos(pitch), Math.sin(pitch), Math.cos(azimuth) * Math.cos(pitch));
     const right = new THREE.Vector3(Math.cos(azimuth), 0, -Math.sin(azimuth));
     const up = new THREE.Vector3().crossVectors(out, right);
-    const size = scene.grid.size.map((edge) => edge * scene.cubeMetres);
-    const centre = scene.grid.size.map((edge, axis) => (edge / 2 - scene.focus[axis]) * scene.cubeMetres) as Size3;
+    const { size, centre } = this.extent(scene);
     const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     let distance = 0;
     for (let at = 0; at < 8; at += 1) {
@@ -385,6 +398,13 @@ export class VoxelStage implements ViewportHandle {
       distance = Math.max(distance, away + corner.dot(out));
     }
     this.setCamera({ distance: distance * margin * 1.12, target: centre });
+  }
+
+  /** How large all that is seen of a scene is, and where its middle lies from its focus, in metres. */
+  private extent({ grid, focus, cubeMetres }: VoxelScene): { size: Size3; centre: Size3 } {
+    const box = new THREE.Box3(new THREE.Vector3(...focus).multiplyScalar(-cubeMetres), new THREE.Vector3(...(grid.size.map((edge, axis) => (edge - focus[axis]) * cubeMetres) as Size3)));
+    if (this.overlaysOn && !this.overlays.empty) box.union(this.overlays.bounds);
+    return { size: box.getSize(new THREE.Vector3()).toArray(), centre: box.getCenter(new THREE.Vector3()).toArray() };
   }
 
   /** The floor, its metre cells, and a ruler, for what stands free. */
@@ -488,6 +508,13 @@ export class VoxelStage implements ViewportHandle {
       // An exported model has none.
       for (const panel of part.panels) panel.visible = !this.model;
     }
+    // An exported model is seen as it is alone.
+    this.overlays.group.visible = this.overlaysOn && !this.model;
+    if (this.overlays.group.visible) {
+      const next = this.overlays.face(this.camera, this.controls ? performance.now() : 0);
+      clearTimeout(this.nextOverlay);
+      if (this.controls && next < Infinity) this.nextOverlay = setTimeout(() => this.invalidate(), next);
+    }
     this.renderer.render(this.three, this.camera);
     this.onReliefShown?.(shown, distance);
   }
@@ -515,6 +542,8 @@ export class VoxelStage implements ViewportHandle {
     this.disposed = true;
     if (this.wantsFrame) cancelAnimationFrame(this.wantsFrame);
     clearTimeout(this.carving);
+    clearTimeout(this.nextOverlay);
+    this.overlays.dispose();
     this.observer?.disconnect();
     this.controls?.dispose();
     this.clearContent();
@@ -574,13 +603,11 @@ export class VoxelStage implements ViewportHandle {
 
   /** The sun looks at the whole scene from its side, and its shadows cover no more than that. */
   private placeSun(): void {
-    const size = this.scene?.grid.size.map((edge) => edge * this.scene!.cubeMetres) ?? [2, 3, 1];
+    const { size, centre: middle } = this.scene ? this.extent(this.scene) : { size: [2, 3, 1], centre: [0, 0, 0] as Size3 };
     // What stands free throws its shadow on the ground beside it.
     const radius = (Math.hypot(size[0], size[1], size[2]) / 2) * (this.scene?.free ? 1.7 : 1) + 0.1;
     const [azimuth, elevation] = [this.light.azimuthDeg, this.light.elevationDeg].map(THREE.MathUtils.degToRad);
-    const centre = this.scene
-      ? new THREE.Vector3(...this.scene.grid.size.map((edge, axis) => (edge / 2 - this.scene!.focus[axis]) * this.scene!.cubeMetres))
-      : new THREE.Vector3();
+    const centre = new THREE.Vector3(...middle);
     this.sun.target.position.copy(centre);
     this.sun.position
       .set(Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), Math.cos(azimuth) * Math.cos(elevation))

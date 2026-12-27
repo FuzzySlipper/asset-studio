@@ -157,6 +157,7 @@ func (c checker) checkModel(d *Document, model Definition) {
 	lit := c.checkLamps(spec, legend, used)
 	c.checkPictures(spec, legend, used)
 	c.checkReferences(spec)
+	c.checkOverlays(d, spec)
 	for mark := range used {
 		drawn[partOf[mark]] = true
 	}

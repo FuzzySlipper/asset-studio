@@ -158,6 +158,12 @@ func (c checker) number(from map[string]any, field, path string) (float64, bool)
 	return parsed, true
 }
 
+func numberOf(value any) (float64, bool) {
+	number, ok := value.(json.Number)
+	parsed, err := number.Float64()
+	return parsed, ok && err == nil
+}
+
 func (c checker) integer(from map[string]any, field, path string, required bool) (int, bool) {
 	if _, there := from[field]; !there {
 		if required {

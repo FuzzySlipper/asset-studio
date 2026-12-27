@@ -58,6 +58,9 @@ type Document struct {
 	assets map[string]bool // the ids of the assets in the files that were read
 
 	pieceReferences map[string]any // "<kit>/<piece>" to what it is drawn after
+
+	root    string                 // the folder that no file is read outside of, or blank
+	prefabs map[string]*PrefabFile // those that were read for overlays, by their paths
 }
 
 // Definition is one definition of a file.
@@ -122,7 +125,7 @@ func Read(main File, others ...File) (*Document, error) {
 
 // ReadWith is Read with options.
 func ReadWith(main File, options Options) (*Document, error) {
-	doc := &Document{Textures: map[string]Texture{}, named: map[int]bool{}, assets: map[string]bool{}}
+	doc := &Document{Textures: map[string]Texture{}, named: map[int]bool{}, assets: map[string]bool{}, root: options.Root, prefabs: map[string]*PrefabFile{}}
 	definitions, err := parse(main)
 	if err != nil {
 		return nil, err

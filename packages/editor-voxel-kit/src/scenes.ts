@@ -11,6 +11,7 @@ import {
   type SurfaceSetSpec,
   type VoxelKitSpec,
 } from './model.js';
+import type { OverlayLayer } from './overlays.js';
 import { VoxelPiece } from './piece.js';
 import type { Region } from './pixels.js';
 import { Reliefs, carveRelief, cubeRelief } from './relief.js';
@@ -54,6 +55,8 @@ export interface VoxelScene {
   uncut?: boolean;
   /** Other scenes that stand in this one, each of its own cubes. */
   things?: SceneThing[];
+  /** Prefabs of the game that are seen with it, from its `focus`. */
+  overlays?: OverlayLayer[];
   /** As large as rooms: drawn in whole cubes at once, and with relief as soon as that is cut. */
   large?: boolean;
   /** From where it is looked at first; straight ahead, or from the side for what stands free, where it is not said. */
@@ -71,7 +74,7 @@ export interface SceneThing {
 }
 
 /** A model or a prop on the ground. Props of an area wear at their edges as its walls do. `file` is the model's, for its images. */
-export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options: { worn?: boolean; uncut?: boolean; file?: string } = {}): VoxelScene {
+export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options: { worn?: boolean; uncut?: boolean; file?: string; overlays?: OverlayLayer[] } = {}): VoxelScene {
   const { grid, corner, marks } = trimmed(body);
   const palette = new Palette();
   const slots = marks.map(({ surface }) => palette.slot(surface));
@@ -87,7 +90,7 @@ export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options:
     };
     return [{ ...place, cubes: place.cubes.filter((cube) => !covered(cube)), side: picture.side, image: picture.image && besideFile(options.file ?? '', picture.image), region: picture.region, flip: picture.flip }];
   });
-  return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], pictures, focus: corner.map((edge) => -edge) as Size3, free: true, stands: body.stands, uncut: options.uncut };
+  return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], pictures, focus: corner.map((edge) => -edge) as Size3, free: true, stands: body.stands, uncut: options.uncut, overlays: options.overlays };
 }
 
 export type ReliefWall = 'wide' | 'strip' | 'blast';

@@ -16,6 +16,8 @@ import { fittings } from './motions.js';
 import { effectiveColor, muddied } from './palette.js';
 import { meanOf } from './matcher.js';
 import { pictureFromReference, referenceFor } from './picture-cut.js';
+import { OverlayPanel } from './overlay-panel.js';
+import { overlaysOf, soundOverlays } from './overlays.js';
 import { ReferencePanel } from './reference-panel.js';
 import { soundReferences } from './references.js';
 import { GridPainter } from './painter.js';
@@ -72,6 +74,7 @@ const ACTIONS: { id: SculptAction; label: string; key: string; title: string }[]
   { id: 'add', label: 'Add', key: 'a', title: 'Put cubes on the side under the pointer (A)' },
   { id: 'remove', label: 'Carve', key: 'd', title: 'Take cubes away (D)' },
   { id: 'paint', label: 'Paint', key: 'p', title: 'Give cubes another surface (P)' },
+  { id: 'pick', label: 'Pick', key: 'i', title: 'Click a cube to paint with what it is of (I, or Alt and a click)' },
   { id: 'select', label: 'Select', key: 'v', title: 'Choose the box a cube is of (V)' },
 ];
 const REACHES: { id: SculptReach; label: string; key: string; title: string }[] = [
@@ -87,7 +90,7 @@ const SYMMETRIES: { id: ModelSymmetry; label: string; title: string }[] = [
   { id: 'radial', label: '4 turns', title: 'Four quarter turns about the middle' },
 ];
 const WHY = { dark: 'Its texture is too dark for the tint', colored: 'Its texture is of too strong a colour for the tint' };
-const COLORS: Record<SculptAction, string> = { add: '#5eead4', remove: '#ff8f7d', paint: '#ffd27a', select: '#7cc4ff' };
+const COLORS: Record<SculptAction, string> = { add: '#5eead4', remove: '#ff8f7d', paint: '#ffd27a', pick: '#ffffff', select: '#7cc4ff' };
 const FITTINGS = { hinge: '#5fd3a8', lamp: '#ffd166' };
 
 const STARTS: { label: string; size: Size3; cube: number }[] = [
@@ -123,6 +126,8 @@ export class ModelTab implements LabTab {
   private readonly game: GamePanel;
   private readonly exporter: ExportPanel;
   private readonly references: ReferencePanel;
+  private readonly overlays: OverlayPanel;
+  private readonly overlaid: HTMLLabelElement;
   private readonly preview = coalesced(() => this.showWork());
   private readonly export_ = coalesced(() => this.showGlb());
   private readonly recolor = coalesced(() => (this.thumbs.clear(), this.refresh()));
@@ -132,6 +137,8 @@ export class ModelTab implements LabTab {
 
   private work: Work | null = null;
   private tool: SculptTool = { action: 'add', reach: 'cube', depth: 1, symmetry: 'none' };
+  /** What is done again once a surface is picked. */
+  private before: SculptAction = 'add';
   private stroke: Stroke | null = null;
   /** What the painter draws just now. */
   private sketch: VoxelGrid | null = null;
@@ -175,6 +182,8 @@ export class ModelTab implements LabTab {
     ],
     (id) => this.setLook(id === 'glb'),
   );
+  /** What is drawn with, beside the tools. */
+  private readonly paint = h('span', { class: 'as-vk-field', title: 'What Add and Paint draw with', role: 'status' });
   private readonly clips = h('span', { class: 'as-vk-row' });
   private readonly glbTold = h('span', { class: 'as-vk-quiet' });
 
@@ -199,10 +208,12 @@ export class ModelTab implements LabTab {
       {
         onDraft: (rows) => ((this.sketch = rows && this.withSlice(rows)), this.preview.ask()),
         onCommit: (rows) => ((this.sketch = null), this.commit(this.withSlice(rows))),
+        onPick: (mark) => this.picked((this.work?.body.marks.findIndex((one) => one.mark === mark) ?? -1) + 1),
       },
     );
     this.painter.other = '.';
     this.tools = paintTools(this.painter, false);
+    this.painter.watchers.push((on) => on !== (this.tool.action === 'pick') && this.setTool({ action: on ? 'pick' : this.before }));
     options(this.start, STARTS.map(({ label }, at) => ({ value: String(at), label })), '0');
     this.boxes = new BoxPanel(
       { onSelect: (at) => this.selectBox(at), onBoxes: (boxes, at) => this.putBoxes(boxes, at), colorOf: (surface) => this.colorOf(surface), surfaces: this.surfaceNames.id },
@@ -235,6 +246,13 @@ export class ModelTab implements LabTab {
       onPicture: (name, picture) => this.work?.model && this.editable() && lab.apply(putNamed(lab.document, this.work.model, 'pictures', name, picture), this.work.key),
       colorOf: (surface) => this.colorOf(surface),
     });
+    this.overlays = new OverlayPanel({
+      onOverlays: (overlays) => this.work?.model && this.editable() && lab.apply(putField(lab.document, this.work.model, 'overlays', overlays), this.work.key),
+      prefabs: lab.prefabs,
+      files: lab.prefabFiles,
+      cell: () => lab.document.models.flatMap(({ spec }) => soundOverlays(spec.overlays)).find(({ spec }) => spec.cell_size)?.spec.cell_size,
+    });
+    this.overlaid = check('Show overlays', 'The prefabs of the game that stand with it, as its Overlays say', true, (on) => this.stage?.setOverlays(on));
     this.exporter = new ExportPanel(
       { glb: (how) => this.makeGlb(how), boxes: () => this.boxesOf(), tell: (message) => lab.refuse(message) },
       () => this.asGlb && this.export_.ask(),
@@ -263,13 +281,14 @@ export class ModelTab implements LabTab {
       h('div', { class: 'as-vk-row' }, this.tools.element, check('Cut away', 'Hide what lies before the slice', false, (on) => ((this.cut = on), this.preview.ask()))),
       this.painter.element,
       this.references.element,
+      this.overlays.element,
       this.size,
       this.boxes.element,
       this.game.element,
       this.motion.element,
       this.exporter.element,
     );
-    this.row = new StageRow([{ label: 'As it stands', note: 'Left draws on the model and turns the view beside it; right always turns it, middle moves it' }], lab.textures, lab.view);
+    this.row = new StageRow([{ label: 'As it stands', note: 'Left draws on the model and turns the view beside it; right always turns it, middle moves it' }], lab.textures, lab.view, lab.fileAt);
     this.row.onStage = (stage) => this.attach(stage);
     this.game.element.addEventListener('toggle', () => (this.outline(), choices.fill()));
     this.references.element.addEventListener('toggle', () => choices.fill());
@@ -282,6 +301,7 @@ export class ModelTab implements LabTab {
         'div',
         { class: 'as-vk-row' },
         this.actions.element,
+        this.paint,
         this.reaches.element,
         h('label', { class: 'as-vk-field' }, 'Depth', depth),
         h('span', { class: 'as-vk-field' }, 'Mirror', this.mirror.element),
@@ -293,6 +313,7 @@ export class ModelTab implements LabTab {
         this.clips,
         check('Turntable', 'Turn it slowly', false, (on) => this.stage?.setTurning(on)),
         check('Scale', 'The ground with cells of 1 m and cubes of 6.25 cm, and a ruler', true, (on) => this.stage?.setGround(on)),
+        this.overlaid,
         this.glbTold,
       ),
       h('div', { class: 'as-vk-beside' }, this.row.element, this.references.card),
@@ -308,6 +329,7 @@ export class ModelTab implements LabTab {
     const known = (key: string) => document.models.some((one) => one.spec.id === key) || document.shapes.some((one) => one.key === key);
     const key = id !== null && known(id) ? id : (document.models[0]?.spec.id ?? document.shapes[0]?.key ?? null);
     if (key !== this.work?.key) {
+      this.lab.prefabs.anew();
       this.extra = [];
       this.slot = 1;
       this.level = -1;
@@ -331,7 +353,11 @@ export class ModelTab implements LabTab {
 
   key(event: KeyboardEvent): boolean {
     const letter = event.key.toLowerCase();
-    if (event.key === 'Escape') return this.giveUp() || this.painter.cancel();
+    if (event.key === 'Escape') {
+      if (this.tool.action !== 'pick') return this.giveUp() || this.painter.cancel();
+      this.setTool({ action: this.before });
+      return true;
+    }
     if (letter === '[' || letter === ']') return this.setLevel(this.level + (letter === ']' ? 1 : -1)), true;
     const step = { arrowleft: [-1, 0, 0], arrowright: [1, 0, 0], arrowup: [0, -1, 0], arrowdown: [0, 1, 0], pageup: [0, 0, 1], pagedown: [0, 0, -1] }[letter];
     const ranged = event.target instanceof HTMLInputElement;
@@ -434,6 +460,7 @@ export class ModelTab implements LabTab {
     this.slot = Math.max(1, Math.min(this.slot, body.marks.length));
     fill(this.surfaceNames, Object.keys(work.set?.surfaces ?? {}).map((name) => h('option', { value: name })));
     rebuilt(this.palette, () => this.buildPalette(work));
+    this.tellPaint();
     this.listSurfaces();
     void this.learnSurfaces();
     this.size.hidden = !model;
@@ -441,6 +468,9 @@ export class ModelTab implements LabTab {
     this.game.element.hidden = !model;
     this.references.element.hidden = !model;
     this.references.show(work.key, model ? soundReferences(model.spec.references) : { views: {} });
+    this.overlays.element.hidden = !model;
+    this.overlaid.hidden = !model?.spec.overlays;
+    if (model) this.overlays.show(this.fileOf(work).path, model.spec.overlays);
     this.boxes.element.hidden = !shape;
     if (model) {
       rebuilt(this.size, () => this.buildSize(model));
@@ -724,12 +754,14 @@ export class ModelTab implements LabTab {
   // ---- tools ----
 
   private setTool(part: Partial<SculptTool>): void {
+    if (part.action === 'pick' && this.tool.action !== 'pick') this.before = this.tool.action === 'add' ? 'add' : 'paint';
     this.tool = { ...this.tool, ...part };
     this.actions.set(this.tool.action);
     this.reaches.set(this.tool.reach);
     this.mirror.set(this.tool.symmetry);
     this.stage?.setDrawing(!this.asGlb);
     if (this.painter) {
+      this.painter.picking = this.tool.action === 'pick';
       this.painter.symmetry = this.sliceSymmetry();
       this.painter.draw();
     }
@@ -742,6 +774,20 @@ export class ModelTab implements LabTab {
     if (!work) return;
     this.painter.ink = work.body.marks[slot - 1]?.mark ?? '.';
     for (const [at, one] of [...this.palette.querySelectorAll('.as-vk-mark')].entries()) one.setAttribute('aria-pressed', String(at + 1 === slot));
+    this.tellPaint();
+  }
+
+  private tellPaint(): void {
+    const mark = this.work?.body.marks[this.slot - 1];
+    fill(this.paint, mark && h('span', { class: 'as-vk-swatch', style: `background: ${this.colorOf(mark.surface)}` }), mark && `${mark.surface} (${mark.mark})`);
+  }
+
+  /** Draws with what a click was on; where that was nothing, the next click picks. */
+  private picked(slot: number): boolean {
+    if (!slot) return false;
+    this.setSlot(slot);
+    if (this.tool.action === 'pick') this.setTool({ action: this.before });
+    return true;
   }
 
   /** Draws with a surface from now on, with a mark for it if the model has none. */
@@ -854,7 +900,7 @@ export class ModelTab implements LabTab {
     event.stopPropagation();
     event.preventDefault();
     stage.canvas.focus({ preventScroll: true });
-    if (event.altKey) return this.setSlot(work.body.grid.get(...hit.cube) || this.slot);
+    if (event.altKey || this.tool.action === 'pick') return void this.picked(work.body.grid.get(...hit.cube));
     if (this.tool.action === 'select') {
       if (work.shape) this.selectBox(work.owner[indexOf(work.body.grid, ...hit.cube)]);
       return;
@@ -930,14 +976,15 @@ export class ModelTab implements LabTab {
       const hit = !this.stroke && this.hover ? this.meet(stage, this.hover.x, this.hover.y) : null;
       if (hit) {
         const color = COLORS[this.tool.action];
-        const cubes = this.tool.action === 'select' ? [hit.cube] : reached(this.seen(), this.tool, [hit]);
+        const one = this.tool.action === 'select' || this.tool.action === 'pick';
+        const cubes = one ? [hit.cube] : reached(this.seen(), this.tool, [hit]);
         const each = (at: Size3) => add(at, at.map((edge) => edge + 1) as Size3, color);
-        if (this.tool.reach === 'fill' && this.tool.action !== 'select') {
+        if (this.tool.reach === 'fill' && !one) {
           const low = [0, 1, 2].map((k) => Math.min(...cubes.map((at) => at[k]))) as Size3;
           const high = [0, 1, 2].map((k) => Math.max(...cubes.map((at) => at[k])) + 1) as Size3;
           if (cubes.length > 80) add(low, high, color);
           else cubes.forEach(each);
-        } else for (const one of cubes) for (const at of this.tool.action === 'select' ? [one] : mirroredCubes(one, grid.size, this.symmetry)) each(at);
+        } else for (const cube of cubes) for (const at of one ? [cube] : mirroredCubes(cube, grid.size, this.symmetry)) each(at);
       }
     }
     stage.setOutlines(out);
@@ -946,8 +993,12 @@ export class ModelTab implements LabTab {
   private async showWork(): Promise<void> {
     const { work } = this;
     if (!work || this.stages.hidden) return;
+    // What stands before a slice that is cut into would hide it.
+    const { layers, notes } = work.model && !this.cut ? await overlaysOf(work.model.spec.overlays, this.fileOf(work).path, this.lab.prefabs, work.body.stands) : { layers: [], notes: [] };
+    if (work !== this.work) return;
+    if (!this.cut) this.overlays.tell(notes);
     const grid = this.seen(this.stroke?.draft ?? this.sketch ?? work.body.grid);
-    const scene = modelScene({ ...work.body, grid, ...(this.cut && { pictures: undefined }) }, work.set, { worn: Boolean(work.shape) && this.lab.view.worn && !this.cut, uncut: Boolean(work.model), file: work.model ? this.lab.document.files[work.model.file].path : undefined });
+    const scene = modelScene({ ...work.body, grid, ...(this.cut && { pictures: undefined }) }, work.set, { worn: Boolean(work.shape) && this.lab.view.worn && !this.cut, uncut: Boolean(work.model), file: work.model ? this.lab.document.files[work.model.file].path : undefined, overlays: layers });
     await this.row.show(0, scene, work.set, this.fitted !== work.key);
     this.fitted = work.key;
     this.outline();
