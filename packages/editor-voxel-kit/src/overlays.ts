@@ -216,8 +216,8 @@ export function overlayLayers(overlay: OverlaySpec, file: PrefabFile, stands: St
     });
   }
   const effects = state && Array.isArray(state.fx) ? state.fx : spec.fx;
-  // The scale of a prefab is not that of its effects.
-  for (const one of Array.isArray(effects) ? effects : []) effect(text(one), place, 1);
+  // The scale of a prefab is not that of its effects; that of the overlay is.
+  for (const one of Array.isArray(effects) ? effects : []) effect(text(one), place, overlay.scale ?? 1);
   if (!layers.length && !notes.length) notes.push(`${id} has nothing the lab can show.`);
   return { layers, notes };
 }

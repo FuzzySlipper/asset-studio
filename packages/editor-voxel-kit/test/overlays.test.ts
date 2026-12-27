@@ -77,6 +77,18 @@ describe('overlays of a model', () => {
     expect(layers[0]).toMatchObject({ at: [1, 1, 0], height: 0.5 });
   });
 
+  it('have the effects of a prefab as large as is said, beside its own scale', () => {
+    const { layers } = overlayLayers({ prefab: 'torch', file: 'x', state: 'lit', scale: 2, offset: [1, 0, 0] }, art);
+    expect(layers.slice(1)).toEqual(overlayLayers({ fx: 'flames', file: 'x', scale: 2, offset: [1, 0, 0] }, art).layers);
+    expect((layers[0] as OverlaySprite).height).toBeCloseTo(0.13 * 3 * 2);
+  });
+
+  it('are told of where their file has no prefabs left', async () => {
+    const { layers, notes } = await overlaysOf([{ prefab: 'quill', file: 'moved.json' }, { prefab: 'quill', file: 'art.json' }], 'desk.json', async (path) => (path === 'art.json' ? art : { definitions: [] }));
+    expect(layers).toHaveLength(1);
+    expect(notes).toEqual(['There is no prefab quill.']);
+  });
+
   it('keep their places in the list beside what is not sound', () => {
     expect(soundOverlays([{ prefab: 'a' }, { fx: 'b', file: 'f.json', offset: [1, 2], scale: -1, facing: 'up' }, 4])).toEqual([{ at: 1, spec: { fx: 'b', file: 'f.json', offset: [0, 0, 0] } }]);
     expect(soundOverlays({})).toEqual([]);

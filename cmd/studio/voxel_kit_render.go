@@ -102,7 +102,7 @@ func (job *voxelKitProofJob) addPrefabs(doc *voxelkit.Document, images map[strin
 		if err != nil {
 			continue
 		}
-		var out voxelKitJobPrefabs
+		out := voxelKitJobPrefabs{Definitions: []voxelKitJobPrefab{}} // a list on the page too where there are none
 		for _, one := range read.Definitions {
 			out.Definitions = append(out.Definitions, voxelKitJobPrefab{Folder: named(one.Folder), Spec: one.JSON})
 		}

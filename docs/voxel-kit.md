@@ -213,7 +213,7 @@ model's `overlays`, which the Engine passes over. They are in no export, so "As 
 - `prefab` or `fx` is the id, and `file` the file that defines it, from the folder of the model's file.
 - `offset` is east, up and south from the middle of the model's foot, as an area's `offset` is. It is in cells of `cell_size` metres; without that, in metres.
 - `turn` is how many quarters clockwise the area turns the model. An area's offset doesn't turn with the prop, so give this with an offset that you copy from there.
-- `scale` is times the prefab's own. `state` shows one of a prefab's states, and `facing` turns a mesh.
+- `scale` is times the prefab's own, and enlarges its effects too. `state` shows one of a prefab's states, and `facing` turns a mesh.
 
 Sprites show with their `billboard`, `blend`, `sampling` and frames, and static meshes with the prefab's `materials`. Particles, lights, decals, wind and sound are left out; the panel says so where a prefab has them.
 
