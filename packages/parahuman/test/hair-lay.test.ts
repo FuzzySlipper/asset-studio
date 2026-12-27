@@ -6,6 +6,7 @@ import { createHuman, type HumanModel, type HumanParams } from '../src/index';
 import { openClothDevice } from '../src/cloth/index';
 import { settleStrips, stripMesh } from '../src/cloth/hair';
 import { stripsOf } from '../src/kernel/builder';
+import { SCALP_HAIR } from '../src/kernel/scalp-hair';
 import { applyNedoDrape, encodeWords, hostNedoRunner, nedoSource, resetNedoDrape, settleHair, type NedoDrape } from '../src/nedo';
 import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
 
@@ -66,23 +67,30 @@ describe('loose hair laid down once', () => {
     other.dispose();
   }, 60_000);
 
-  it('has single strands and a highlight across them, and other styles do not', async () => {
-    const h = make({}, { textures: true }), mesh = h.meshes['hair.main'] as SkinnedMesh, m = mesh.material as MeshPhysicalMaterial, { tangent, normal, color } = mesh.geometry.attributes;
-    expect(m).toMatchObject({ alphaTest: 0.5, anisotropy: 0.7 });
-    expect(m.normalMap).toBeTruthy();
-    expect(color.itemSize).toBe(4);
-    let wrong = 0;
-    for (let v = 0; v < tangent.count; v++) {
-      const t = [tangent.getX(v), tangent.getY(v), tangent.getZ(v)], n = [normal.getX(v), normal.getY(v), normal.getZ(v)];
-      if (!(Math.abs(Math.hypot(...t) - 1) < 1e-3 && Math.abs(t[0] * n[0] + t[1] * n[1] + t[2] * n[2]) < 1e-2 && Math.abs(tangent.getW(v)) === 1)) wrong++;
+  it('has single strands and a highlight across them in every style, and fades only where hair is loose', () => {
+    for (const style of SCALP_HAIR) {
+      const h = make({ 'style.hairStyle': style }, { textures: true }), mesh = h.meshes['hair.main'] as SkinnedMesh, m = mesh.material as MeshPhysicalMaterial, { tangent, normal, color } = mesh.geometry.attributes, index = mesh.geometry.index!;
+      expect(m, style).toMatchObject({ alphaTest: 0.5, anisotropy: 0.7 });
+      expect(m.normalMap, style).toBeTruthy();
+      const at = (a: typeof tangent, v: number): number[] => [a.getX(v), a.getY(v), a.getZ(v)], dot = (a: number[], b: number[]): number => a.reduce((s, x, c) => s + x * b[c], 0);
+      let wrong = 0, turned = 0, solid = 0;
+      for (let v = 0; v < tangent.count; v++) {
+        const t = at(tangent, v);
+        if (!(Math.abs(Math.hypot(...t) - 1) < 1e-3 && Math.abs(dot(t, at(normal, v))) < 1e-2 && Math.abs(tangent.getW(v)) === 1)) wrong++;
+        if (color.getW(v) > 0.999) solid++;
+      }
+      // Opposite directions at two corners cancel out between them, which shows as a white line.
+      for (let i = 0; i < index.count; i += 3) for (let k = 0; k < 3; k++) if (dot(at(tangent, index.getX(i + k)), at(tangent, index.getX(i + (k + 1) % 3))) < -0.9) turned++;
+      expect(wrong, style).toBe(0);
+      expect(turned / index.count, style).toBeLessThan(0.01);
+      expect(solid / color.count, style).toBeGreaterThan(0.05);
+      expect(solid / color.count, style).toBeLessThan(0.95);
+      h.dispose();
     }
-    expect(wrong).toBe(0);
-    h.dispose();
-    const short = make({ 'style.hairStyle': 'short' }, { textures: true });
-    expect(short.meshes['hair.main'].material).toMatchObject({ alphaTest: 0, anisotropy: 0, normalMap: null });
-    expect(short.meshes['hair.main'].geometry.attributes.tangent).toBeUndefined();
-    short.dispose();
-  }, 60_000);
+    const plain = make({ 'style.hairStyle': 'crop' }, { textures: true });
+    expect((plain.meshes['hair.main'].material as Partial<MeshPhysicalMaterial>).anisotropy ?? 0).toBe(0);
+    plain.dispose();
+  }, 90_000);
 
   it('comes to rest on the clothes, near where it hung', async ({ skip }) => {
     const { create, globals } = await import('webgpu');

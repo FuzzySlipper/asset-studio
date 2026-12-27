@@ -40,8 +40,6 @@ export interface ScalpHairOptions {
   ground?: Shoulders | null;
   /** How far a solver moved the strips of `hairStrips`. Loose hair goes along with them. */
   moved?: HairLay | null;
-  /** Fine strands with frayed ends, for a material that can show them. */
-  fine?: boolean;
 }
 
 /** How far each point of each strip has moved, in metres. */
@@ -121,7 +119,7 @@ function hairline(skull: Skull, recede: number, nape: number): (p: V3) => number
   };
 }
 
-interface Lock { path: V3[]; up: V3[]; width: number; thick: number; shade: number; /** Share of the width left at the end. */ tip: number; /** 1 where nothing presses on it. */ free?: number[]; /** As wide and as light at its start as further on. */ even?: boolean; /** Keeps its width almost to the end. */ long?: boolean; /** The fine short hair along the hairline. */ fringe?: boolean }
+interface Lock { path: V3[]; up: V3[]; width: number; thick: number; shade: number; /** Share of the width left at the end. */ tip: number; /** 1 where nothing presses on it. */ free?: number[]; /** As wide and as light at its start as further on. */ even?: boolean; /** Hair held in place does not thin out: nowhere, or not at its end. */ held?: 'all' | 'end'; /** Keeps its width almost to the end. */ long?: boolean; /** The fine short hair along the hairline. */ fringe?: boolean }
 
 /** Vertices and triangles being gathered into one mesh. */
 class Sheet {
@@ -194,7 +192,9 @@ function growLocks(skull: Skull, cut: Cut, opts: ScalpHairOptions, inside: (p: V
     // Hair from higher up lies over hair from lower down.
     const layer = (0.005 + 0.016 * (0.4 + 1.2 * (opts.volume ?? 0.5)) * clamp((root.p[1] - lowest) / (centre[1] + b - lowest)) * (0.8 + 0.4 * rnd())) * size, last = end + 0.075 * size * rnd() ** 2;
     const front = ease(0.35, 0.85, z) * ease(0.05, 0.4, n0[1] + 0.2);
-    const length = lerp(lerp(lerp(cut.sides, cut.back, ease(0, -0.6, z)), cut.top, ease(0.15, 0.75, n0[1])), cut.front, front) * size * (knot ? 1 : opts.length ?? 1) * (0.86 + 0.28 * rnd()) * (root.small ? 0.8 : 1);
+    const cutTo = lerp(lerp(lerp(cut.sides, cut.back, ease(0, -0.6, z)), cut.top, ease(0.15, 0.75, n0[1])), cut.front, front) * size * (knot ? 1 : opts.length ?? 1) * (0.86 + 0.28 * rnd()) * (root.small ? 0.8 : 1);
+    // Cropped hair reaches over the locks below it, or it looks like scales. Near the hairline its length is what the cut asks for.
+    const length = cutTo + 0.024 * size * ease(0.07, 0.03, cutTo / size) * ease(0.008, 0.04, inside(root.p) / size);
     const quirk = (rnd() - 0.5) * cut.rough, phase = 2.2 * rnd(), lift = cut.volume * size * (0.4 + 1.2 * (opts.volume ?? 0.5)) * (0.75 + 0.5 * rnd()) * (root.small ? 0.55 : 1), sweep = lerp(cut.sweep, cut.frontSweep, front);
     let p = add(root.p, n0, -0.001 * size), dir: V3 = [0, 0, 0], up = n0, tied = false;
     const path = [p], ups = [n0], steps = knot ? 90 : ground ? 140 : Math.max(4, Math.ceil(length / step));
@@ -252,11 +252,13 @@ function growLocks(skull: Skull, cut: Cut, opts: ScalpHairOptions, inside: (p: V
       const s = (i * step) / size, t = unit(sub(path[Math.min(path.length - 1, i + 1)], path[i - 1])), turn = phase + (s / 0.06) * 2 * Math.PI, much = wave * ease(0.015, 0.07, s) * (hat ? ease(0.012 * size, -0.012 * size, path[i][1] - bandHeight(skull, hat, path[i][2])) : 1);
       path[i] = add(add(path[i], unit(cross(t, ups[i])), much * Math.sin(turn)), ups[i], 0.2 * much * (1 + Math.cos(turn)));
     }
+    // Close the last bit to the knot, or the skin shows around it.
+    if (knot) for (let k = 1, end = path[path.length - 1], n = skull.normal(knot), to = add(knot, n, 0.003 * size); k < 3; k++) { path.push(add(end, sub(to, end), k / 2)); ups.push(n); }
     // Hair bends more gently than what it lies on.
     const from = ground && !knot ? path.findIndex((q) => q[1] < eyeY - 0.3 * high) : -1;
-    for (let pass = 0; pass < (from > 0 ? 16 : 2); pass++) for (let i = pass < 2 ? 1 : from; i + 1 < path.length; i++) path[i] = add(scale(path[i], 0.5), add(path[i - 1], path[i + 1]), 0.25);
+    for (let pass = 0; pass < (from > 0 ? 16 : knot ? 10 : 2); pass++) for (let i = from > 0 && pass > 1 ? from : 1; i + 1 < path.length; i++) path[i] = add(scale(path[i], 0.5), add(path[i - 1], path[i + 1]), 0.25);
     if (ground) for (let i = 1; i < path.length; i++) path[i] = clear(ground, path[i], 0.8 * (knot ? 0.006 * size : layer) * ease(eyeY - 0.1 * high, eyeY - 0.6 * high, path[i][1]));
-    locks.push({ path, up: ups, width: width * (root.small ? 0.55 : 0.8 + 0.45 * rnd()), thick: root.small ? 0.36 : 0.3, shade: rnd(), tip: knot ? 0.4 : ground ? 0.12 : 0.03, long: !knot && !!ground, fringe: root.small });
+    locks.push({ path, up: ups, width: width * (root.small ? 0.55 : 0.8 + 0.45 * rnd()), thick: root.small ? 0.36 : knot || ground ? 0.3 : 0.2, shade: rnd(), tip: knot ? 0.4 : ground ? 0.12 : 0.03, long: !knot && !!ground, fringe: root.small, ...(knot ? { held: 'end' as const } : {}) });
   }
   if (hat) for (const l of locks) l.free = l.path.map((q) => ease(0.02 * size, -0.01 * size, q[1] - bandHeight(skull, hat, q[2])));
   return { locks, knots };
@@ -310,10 +312,10 @@ function braid(sheet: Sheet, ties: Sheet, skull: Skull, ground: Shoulders, knot:
       path.push(add(add(f.q, f.side, 0.27 * w * x), f.out, 0.13 * w * z));
       up.push(unit(add(f.out, f.side, 0.75 * x)));
     }
-    layLock(sheet, { path, up, width: 0.62 * width, thick: 0.42, shade: 0.25 + 0.25 * strand, tip: 0.72, even: true }, detail.sides, rings, size);
+    layLock(sheet, { path, up, width: 0.62 * width, thick: 0.42, shade: 0.25 + 0.25 * strand, tip: 0.72, even: true, held: 'all' }, detail.sides, rings, size);
   }
   const at = frames[body], thin = 0.72 * width, band = [-2, -1, 0, 1, 2].map((k) => add(at.q, at.t, k * 0.0022 * size));
-  layLock(ties, { path: band, up: band.map(() => at.out), width: 0.86 * thin, thick: 0.52, shade: 0.5, tip: 1, even: true }, 2 * detail.sides, 4, size);
+  layLock(ties, { path: band, up: band.map(() => at.out), width: 0.86 * thin, thick: 0.52, shade: 0.5, tip: 1, even: true, held: 'all' }, 2 * detail.sides, 4, size);
   for (let k = 0; k < 7; k++) {
     const a = (k / 7) * 2 * Math.PI, r = k ? 0.16 * thin : 0, path: V3[] = [], up: V3[] = [];
     for (let i = body - 1; i <= last; i++) {
@@ -326,7 +328,7 @@ function braid(sheet: Sheet, ties: Sheet, skull: Skull, ground: Shoulders, knot:
 }
 
 /** A lock swells from its root and runs out to a point. Its underside is flatter than its top. */
-function layLock(sheet: Sheet, lock: Lock, sides: number, rings: number, size: number, dense = 0, fine = false): void {
+function layLock(sheet: Sheet, lock: Lock, sides: number, rings: number, size: number, dense = 0): void {
   const last = lock.path.length - 1, base = sheet.count, start = sides === 3 ? Math.PI / 2 : 0, broad = sides === 3 ? 1.15 : 1;
   const pick = (from: V3[], f: number): V3 => { const i = Math.min(last - 1, Math.floor(f)); return add(scale(from[i], 1 - f + i), from[i + 1], f - i); };
   const along = lock.path.reduce((s, q, i) => (i ? s + Math.hypot(...sub(q, lock.path[i - 1])) : 0), 0) / size;
@@ -339,14 +341,14 @@ function layLock(sheet: Sheet, lock: Lock, sides: number, rings: number, size: n
     for (let s = 0; s <= sides; s++) {
       const turn = start + ((s % sides) / sides) * 2 * Math.PI, c = Math.cos(turn), q = Math.sin(turn), under = q < -1e-6 ? 0.45 : 1;
       // Dark at the root and in the gaps between locks, lightest on top towards the end.
-      const tone = Math.min(1, (lock.even ? 0.88 : lerp(0.46, 0.9, ease(0, lock.long ? 0.2 : 0.4, f))) * lerp(0.6, 1.08, clamp(0.5 + 0.5 * q)) * (0.84 + 0.3 * lock.shade));
-      const n = unit(add(scale(b, c * k), u, sides === 3 && q < 0 ? -0.3 * g : (q * g) / under)), at = lock.shade * 7 + (c * 0.5 + 0.5) * (fine ? Math.max(0.05, 8 * lock.width / size) : 0.24), v = lock.shade + (f * along) / 0.2;
+      const tone = Math.min(1, (lock.even ? 0.88 : lerp(lock.long ? 0.6 : 0.7, 0.9, ease(0, lock.long ? 0.2 : 0.4, f))) * lerp(0.6, 1.08, clamp(0.5 + 0.5 * q)) * (0.84 + 0.3 * lock.shade));
+      const n = unit(add(scale(b, c * k), u, sides === 3 && q < 0 ? -0.3 * Math.min(g, 2.4 * k) : (q * g) / under)), at = lock.shade * 7 + (c * 0.5 + 0.5) * Math.max(0.05, 8 * lock.width / size), v = lock.shade + (f * along) / 0.2;
       // Locks that share some of the way they face catch the light as one head of hair. Their sides and ends thin out into strands.
-      if (fine) {
-        const m = unit(add(n, u, 0.8 * Math.max(0, q))), across = unit(cross(t, m)), way = Math.sign(dot(cross(t, u), b)) * (q < -1e-6 ? -1 : 1) || 1, tangent = scale(across, way);
-        sheet.tangents.push(...tangent, Math.sign(dot(cross(m, tangent), t)) || 1);
-        sheet.put(add(add(p, b, c * g), u, q * under * k), m, at, v, tone, tone, tone, lerp(1, 0.5, Math.max(0.55 * Math.abs(c) ** 3 * ease(0, 0.15, f), ease(Math.max(0.3, 1 - 0.13 / along / size), 1, f))));
-      } else sheet.put(add(add(p, b, c * g), u, q * under * k), n, at, v, tone, tone, tone);
+      const m = unit(add(n, u, (lock.held === 'all' ? 0.3 : lock.held || lock.long ? 0.8 : 1.6) * Math.max(0, q))), across = unit(cross(t, m)), tangent = scale(across, Math.sign(dot(cross(t, u), b)) || 1);
+      // The root is cut square, so it fades in as well. Nothing lies over the roots of the shortest locks.
+      const worn = lock.held === 'all' ? 0 : Math.max(0.55 * Math.abs(c) ** 3 * ease(0, 0.15, f), ease(lerp(0.012, 0.004, ease(0.03, 0.07, along)), 0, f * along), lock.held ? 0 : ease(Math.max(0.5, 1 - 0.13 / along / size), 1, f));
+      sheet.tangents.push(...tangent, Math.sign(dot(cross(m, tangent), t)) || 1);
+      sheet.put(add(add(p, b, c * g), u, q * under * k), m, at, v, tone, tone, tone, lerp(1, 0.5, worn));
     }
   }
   const row = sides + 1;
@@ -366,7 +368,7 @@ function coil(sheet: Sheet, skull: Skull, knot: V3, r: number, rings: number, si
       path.push(add(add(centre, d, r * (1 - 0.72 * f) + twist * Math.cos(own)), n, r * (0.1 + 0.62 * Math.sqrt(f)) + twist * Math.sin(own)));
       up.push(unit(add(n, d, 0.5)));
     }
-    layLock(sheet, { path, up, width: r * 0.42, thick: 0.71, shade: 0.3 + 0.2 * strand, tip: 0.6 }, sides, rings, skull.size);
+    layLock(sheet, { path, up, width: r * 0.42, thick: 0.71, shade: 0.3 + 0.2 * strand, tip: 0.6, held: 'all' }, sides, rings, skull.size);
   }
 }
 
@@ -399,7 +401,7 @@ function layScalp(skull: Skull, inside: (p: V3) => number, columns: number, hat?
     for (let j = 0; j < rows; j++) {
       const e = j < edges.length ? find(edges[j] * size) : lerp(from, Math.PI / 2, (j - edges.length + 1) / (rows - edges.length)), u = ray(e), p = skull.on(u), d = inside(p) / size;
       const lift = lerp(0.0009, 0.0055, ease(0, 0.03, d)) * size, roomy = hat ? Math.min(lift, 0.3 * hat.room) : lift;
-      sheet.put(skull.on(u, roomy), skull.normal(p), (i / columns) * 9, e * 0.8, 0.45, 0.45, 0.45, ease(-0.003, 0.007, d) * 0.97);
+      sheet.put(skull.on(u, roomy), skull.normal(p), (i / columns) * 9, e * 0.8, 0.6, 0.6, 0.6, ease(-0.003, 0.007, d) * 0.97);
     }
   }
   for (let i = 0; i < columns; i++) for (let j = 0; j + 1 < rows; j++) {
@@ -489,11 +491,11 @@ export function buildScalpHair(skull: Skull, opts: ScalpHairOptions): HairMeshDa
     // A lay for other hair does not fit. Then it hangs as it grew.
     if (made && made.strips.length === opts.moved.length) goAlong(skull, locks, made, opts.moved, ground, 0.012 * size);
   }
-  if (opts.fine && ground) locks.push(...strays(locks, ground, size, { low: 0, medium: 40, high: 90 }[opts.quality ?? 'medium']));
-  for (const l of locks) {
+  const wisps = ground ? strays(locks, ground, size, { low: 0, medium: 40, high: 60 }[opts.quality ?? 'medium']) : [];
+  for (const [i, l] of [...locks, ...wisps].entries()) {
     const long = (l.path.length - 1) * STEP, piece = 0.0125 * detail.step * (knots.length ? 1.25 : 1);
-    if (l.long && long > 0.2) { const dense = Math.round(0.17 / piece); layLock(sheet, l, Math.min(5, detail.sides), dense + Math.ceil((long - 0.17) / (2.8 * piece)), size, dense, opts.fine); }
-    else layLock(sheet, l, detail.sides, clamp(Math.round(long / piece), 3, 28), size, 0, opts.fine);
+    if (l.long && long > 0.2) { const dense = Math.round(0.17 / piece); layLock(sheet, l, i < locks.length ? Math.min(5, detail.sides) : 3, dense + Math.ceil((long - 0.17) / (2.8 * piece)), size, dense); }
+    else layLock(sheet, l, detail.sides, clamp(Math.round(long / piece), 3, 28), size);
   }
   if (ground && cut.braids) for (const k of knots) braid(sheet, ties, skull, ground, k, opts.fall === 'front' || (knots.length > 1 && opts.fall !== 'behind'), cut.braids.width * size * (0.8 + 0.4 * (opts.volume ?? 0.5)), end, detail);
   const hang = ground ? (p: V3): [number, number][] => { const much = ease(eyeY - 0.75 * high, ground.ridge.y + 0.01 * size, p[1]); return much <= 0 ? [[opts.headBone ?? 0, 1]] : [[opts.headBone ?? 0, 1 - much], ...ground.bones(p).map(([bone, w]): [number, number] => [bone, w * much])]; } : undefined;

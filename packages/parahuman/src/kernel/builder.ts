@@ -29,7 +29,7 @@ import type { CapturedOutfit, CapturedPart } from '../capture';
 import { buildMannequinSurfaces } from '../mesh/mannequin';
 import { getBodyKernel, type BodyKernel } from './body-kernel';
 import { buildMpfbHair, buildSkullSampler, type HairMeshData, type MpfbHairBundle, type SkullSampler } from './hair';
-import type { HairLay, HairStrips } from './scalp-hair';
+import { isScalpHair, type HairLay, type HairStrips } from './scalp-hair';
 import { buildMouthInteriorMesh } from './expressions';
 import { BodyField } from './drape';
 import { isLasted } from './lasted-shoes';
@@ -1532,7 +1532,7 @@ export function buildMpfbSurfaces(
   enable8WeightSkinning(materials.skin);
   enable8WeightSkinning(materials.hair);
   for (const m of [materials.locks, materials.scalp, materials.hat, materials.hatBand, materials.hatLining]) enable8WeightSkinning(m);
-  if (params['style.hairStyle'] === 'loose' && settings.textures && !blockout) fineLocks(materials.locks, settings.seed + 6);
+  if (isScalpHair(params['style.hairStyle']) && settings.textures && !blockout) fineLocks(materials.locks, settings.seed + 6);
   // Silk plush shines, wool felt does not.
   materials.hat.roughness = params['outfit.hat'] === 'top-hat' ? 0.42 : 0.92;
   enable8WeightSkinning(materials.brow);

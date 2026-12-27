@@ -1047,7 +1047,7 @@ export function buildMpfbHair(
   if (head && isScalpHair(style)) {
     const ground = isLongHair(style) && worn ? readShoulders(head, worn.meshes, hairEnd(head, style, params['style.hairLength'])) : null;
     const grown: ScalpHairOptions = {
-      ground, moved: worn?.moved, fine: style === 'loose', headBone: worn?.headBone, fall: params['style.hairFall'],
+      ground, moved: worn?.moved, headBone: worn?.headBone, fall: params['style.hairFall'],
       style, part: partMode, length: params['style.hairLength'], volume, wave: params['style.hairWave'], recede: params['style.hairRecede'], quality, hat: hat && hatRoom(head, hat),
     };
     parts.push(...buildScalpHair(head, grown));

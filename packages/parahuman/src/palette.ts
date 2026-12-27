@@ -257,8 +257,8 @@ function makeFineStrands(seed: number, size = 512): { map: DataTexture; normalMa
 
 /** Gives grown hair single strands, frayed ends and a highlight that runs across it. The mesh carries how much of it is left in its colours. */
 export function fineLocks(locks: MeshPhysicalMaterial, seed: number): void {
-  Object.assign(locks, { ...makeFineStrands(seed), alphaTest: 0.5, roughness: 0.55, anisotropy: 0.7, specularIntensity: 0.5, envMapIntensity: 0.35 });
-  locks.normalScale.set(0.7, 0.7);
+  Object.assign(locks, { ...makeFineStrands(seed), alphaTest: 0.5, roughness: 0.42, anisotropy: 0.7, specularIntensity: 0.75, envMapIntensity: 0.35 });
+  locks.normalScale.set(0.35, 0.35);
   locks.needsUpdate = true;
 }
 

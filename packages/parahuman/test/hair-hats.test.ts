@@ -170,7 +170,7 @@ describe('hair grown from the scalp and hats formed on the head', () => {
 
   const DRESSED = { 'outfit.top': 'shirt', 'outfit.neckline': 'standing', 'outfit.cloak': 'coat', 'outfit.lapels': 'notched' } as const;
   it.each(BODIES)('lays long hair on the shoulders of the %s body and over its coat, not through it', (basis) => {
-    const h = make({ ...DRESSED, 'frame.basis': basis, 'style.hairStyle': 'loose' }), skull = readSkull(h.kernel.evaluateMorph(h.params)), high = { low: 12_000, medium: 20_000, high: 45_000 };
+    const h = make({ ...DRESSED, 'frame.basis': basis, 'style.hairStyle': 'loose' }), skull = readSkull(h.kernel.evaluateMorph(h.params)), high = { low: 12_000, medium: 23_000, high: 53_000 };
     const worn = ['body.skin', 'garment.shirt', 'garment.coat'].map((n) => h.meshes[n].geometry), start = performance.now(), ground = readShoulders(skull, worn, hairEnd(skull, 'one-braid', 1.4)), took = performance.now() - start;
     if (process.env.HAIR_REPORT) console.log(basis, 'shoulders', `${Math.round(took)} ms`, ground.ridge, skull.centre[2]);
     // Everything worn, by where it is seen from straight ahead: a point is inside with some of it before and some behind.
