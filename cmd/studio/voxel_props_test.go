@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"image/color"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -205,6 +207,47 @@ func TestExportPropSet(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(filepath.Join(dir, "turns", glb)); string(raw) != "theirs" {
 		t.Error("the GLB of others was changed")
+	}
+
+	// What a picture shows goes with the object that has it, and away with the picture.
+	pictured := func(picture string) string {
+		return strings.Replace(voxelTestModels, `"clips":`, `"pictures": {"sign": `+picture+`}, "clips":`, 1)
+	}
+	put("pictured/module.json", `{"id": "pictured"}`, 0o644)
+	writeTestPNG(t, put("pictured/source/signs.png", "", 0o644), []string{"rrgg", "rrgg"})
+	show := func(models string) (map[string]any, string) {
+		t.Helper()
+		text := strings.TrimSuffix(strings.TrimSpace(models), "]") + `, {"type": "prop_set", "id": "shown", "name": "Shown", "surfaces": "set", "props": {"drum": {"object": "drum"}}}]`
+		return run(put("pictured/source/props.json", text, 0o644), "--output", filepath.Join(dir, "pictured"))
+	}
+	const exitSign = "objects/drum_exit.png"
+	for range 2 { // the second time over its own
+		if result, said := show(pictured(`{"side": "south", "marks": ["s"], "shows": "exit", "image": "signs.png", "region": [2, 0, 2, 2]}`)); said != "" || len(result["images"].([]any)) != 1 {
+			t.Fatalf("a picture: %v %s", result, said)
+		}
+	}
+	if got := definitions("pictured/shown.json"); got[0]["file"] != exitSign || got[1]["pictures"].(map[string]any)["exit"] != "drum_exit" {
+		t.Errorf("a picture's asset: %v", got)
+	}
+	file, err := os.Open(filepath.Join(dir, "pictured", exitSign))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut, err := png.Decode(file)
+	_ = file.Close()
+	if err != nil || cut.Bounds().Dx() != 2 || color.NRGBAModel.Convert(cut.At(0, 0)) != (color.NRGBA{30, 160, 40, 255}) {
+		t.Errorf("a picture is the part that it shows: %v %v", cut, err)
+	}
+	if _, said := show(pictured(`{"side": "south", "marks": ["s"]}`)); !strings.Contains(said, `picture "sign" has no image`) {
+		t.Errorf("a picture without an image: %q", said)
+	}
+	// The same object with other pictures is an asset of the module's own, which uses the file and keeps it.
+	put("pictured/more.json", `[{"type": "asset", "id": "drum_way_in", "media": "cube_object", "file": "objects/drum.cubeobject", "pictures": {"exit": "way_in"}}]`, 0o644)
+	if _, said := show(pictured(`{"side": "south", "marks": ["s"], "shows": "exit", "image": "signs.png"}`)); said != "" {
+		t.Errorf("an object that another asset shows too: %s", said)
+	}
+	if result, said := show(voxelTestModels); said != "" || len(result["removed"].([]any)) != 1 || result["removed"].([]any)[0] != exitSign {
+		t.Errorf("a picture that is gone: %v %s", result, said)
 	}
 
 	fresh := filepath.Join(dir, "fresh")

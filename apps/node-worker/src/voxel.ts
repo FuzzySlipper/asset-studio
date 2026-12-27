@@ -122,10 +122,10 @@ function exportProps(job: Job & { cellMetres?: number; resolution?: number; name
   return { subject: key, ...told(body), name: job.name ?? body.id, resolution: resolutionFor(boxes, cell / body.cube, job.resolution), boxes, notes };
 }
 
-/** A prop set for a module: its text, and the assets it names. Meshes are baked here; the Engine packs the cubes. */
+/** A prop set for a module: its text, and the assets it names. Meshes are baked and pictures cut out here; the Engine packs the cubes. */
 async function exportPropSet(job: Job & { set?: string; module?: string }) {
   const document = documentOf(job);
-  const { objects, meshes, ...rest } = propSetFiles(document, job.set, job.module);
+  const { objects, meshes, images, ...rest } = propSetFiles(document, job.set, job.module);
   const pictures = picturesOf(job);
   const baked = [];
   for (const { asset, file, model } of meshes) {
@@ -133,7 +133,13 @@ async function exportPropSet(job: Job & { set?: string; module?: string }) {
     const { bytes } = await modelGlb(body, setNamed(document, model.surfaces), pictures, { images: shownIn(job, body) });
     baked.push({ asset, file, model: model.id, base64: Buffer.from(bytes).toString('base64') });
   }
-  return { ...rest, objects: objects.map(({ asset, file, model }) => ({ asset, file, model: model.id })), source: JSON.stringify(objects.map(({ model }) => model)), meshes: baked };
+  const cut = [];
+  for (const { asset, file, model, name, picture } of images) {
+    const image = imageOf(job, picture);
+    if (!image) throw new Error(`${model}: its picture "${name}" has no image${picture.image === undefined ? '' : ` at ${picture.image}`}, which the game needs: give it one, or take the picture out`);
+    cut.push({ asset, file, model, base64: await png(cutPicture(picture, image)) });
+  }
+  return { ...rest, objects: objects.map(({ asset, file, model }) => ({ asset, file, model: model.id })), source: JSON.stringify(objects.map(({ model }) => model)), meshes: baked, images: cut };
 }
 
 function importProps(job: Job & { resolution?: number; id?: string; surfaces: string }) {

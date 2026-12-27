@@ -264,7 +264,7 @@ cube that breaks takes its part along. A picture may go over several parts, such
 shows one picture on each of its sides. Where the same cubes have one on their top and one on their underside, their two turns add up to an even
 number, as they do without any. A picture covers its side whole: where the image is transparent, the colour that its file holds there shows, in
 the game as in the lab. In a GLB the surface shows through there instead. `region` (left, top, width and height in pixels) and `flip` show just a part of the image, or its mirror image. The
-Engine knows neither and gets whole files, so `studio voxel cut-pictures` makes each such part a file of its own. `shows` is the name by which the game gives the image, the place's own (`label`) where it is left out; a game may show
+Engine knows neither and gets whole files. Exporting a prop set cuts each picture of a breakable prop out as an image asset, `objects/<asset>_<shows>.png`, and names it in the object's asset; a picture without an image is refused. For models that you pack by hand, `studio voxel cut-pictures` makes each such part a file of its own. `shows` is the name by which the game gives the image, the place's own (`label`) where it is left out; a game may show
 another there. `image`, `region` and `flip` are for the lab, the proof sheets and GLBs. The Engine doesn't read them.
 
 ## CLI

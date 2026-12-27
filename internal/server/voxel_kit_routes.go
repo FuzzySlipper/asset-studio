@@ -440,7 +440,7 @@ func (s *Server) handleExportVoxelProps(rt *ProjectRuntime, ref voxelKitFileRef,
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "set": made.ID, "folder": ref.Export, "files": made.Paths(), "objects": made.Objects, "meshes": made.Meshes,
+		"ok": true, "set": made.ID, "folder": ref.Export, "files": made.Paths(), "objects": made.Objects, "meshes": made.Meshes, "images": made.Images,
 		"elsewhere": made.Elsewhere, "removed": made.Removed, "warnings": made.Warnings,
 	})
 }

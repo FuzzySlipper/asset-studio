@@ -292,6 +292,22 @@ describe('props', () => {
     expect(files.text).toContain('"tags": ["crypt", "cave"]');
   });
 
+  it('name an image for each picture of what breaks', () => {
+    const all = JSON.parse(ART) as Record<string, unknown>[];
+    const label = { side: 'south', marks: ['w'], image: 'wine.png' };
+    all.find(({ type, id }) => type === 'voxel_model' && id === 'crate')!.pictures = { label: { ...label, shows: 'Old wine' }, back: { ...label, side: 'north', shows: 'Old wine' }, lid: { ...label, side: 'top' } };
+    all.find(({ type, id }) => type === 'voxel_model' && id === 'bottle')!.pictures = { label };
+    const files = propSetFiles(readKitDocument([{ path: 'art.json', text: JSON.stringify(all) }]), 'things');
+    expect(files.images.map(({ asset, file, model, name }) => [asset, file, model, name])).toEqual([
+      ['crate_old_wine', 'objects/crate_old_wine.png', 'crate', 'label'],
+      ['crate_lid', 'objects/crate_lid.png', 'crate', 'lid'],
+    ]);
+    const [wine, , crate, bottle] = JSON.parse(files.text);
+    expect(wine).toEqual({ type: 'asset', id: 'crate_old_wine', media: 'image', file: 'objects/crate_old_wine.png', sampling: 'linear' });
+    expect(crate).toEqual({ type: 'asset', id: 'crate', media: 'cube_object', file: 'objects/crate.cubeobject', pictures: { 'Old wine': 'crate_old_wine', lid: 'crate_lid' } });
+    expect(bottle).not.toHaveProperty('pictures');
+  });
+
   it('keep the names of what stays behind when they go to another module', () => {
     const set = JSON.parse(propSetFiles(doc, 'things', 'art').text).pop();
     expect([set.surfaces, set.extends, set.props.lamp.object, set.props.crate.object]).toEqual(['art:moss', 'art:shared', 'other:lamp', 'crate']);

@@ -2,7 +2,7 @@
 import { printJson } from './json-text.js';
 import { localId, writtenOf, type KitDocument, type PropSetSpec, type PropSpec } from './model.js';
 import { madeOf, modelOfProp } from './props.js';
-import type { VoxelModelSpec } from './voxel-model.js';
+import type { PictureSpec, VoxelModelSpec } from './voxel-model.js';
 
 export interface PropSetFiles {
   id: string;
@@ -10,10 +10,27 @@ export interface PropSetFiles {
   objects: { asset: string; file: string; model: VoxelModelSpec }[];
   /** Models to bake into a mesh. */
   meshes: { asset: string; file: string; model: VoxelModelSpec }[];
+  /** What the pictures of the objects show, each to the file of its asset. A mesh has its own baked in. */
+  images: { asset: string; file: string; model: string; name: string; picture: PictureSpec }[];
   /** The text of the module's file: an entry for each asset, then the prop set. */
   text: string;
   /** Assets that props name and that are made elsewhere. */
   elsewhere: string[];
+}
+
+/** The images of an object's pictures, by what the game calls them; places that show the same share one. */
+function imagesOf(asset: string, model: VoxelModelSpec, taken: Set<string>): Record<string, PropSetFiles['images'][number]> {
+  const images: Record<string, PropSetFiles['images'][number]> = {};
+  for (const [name, picture] of Object.entries(model.pictures ?? {})) {
+    const shows = picture.shows ?? name;
+    if (images[shows]) continue;
+    const plain = `${asset}_${shows.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+    let id = plain;
+    for (let more = 2; taken.has(id); more++) id = `${plain}_${more}`;
+    taken.add(id);
+    images[shows] = { asset: id, file: `objects/${id}.png`, model: model.id, name, picture };
+  }
+  return images;
 }
 
 /**
@@ -49,10 +66,18 @@ export function propSetFiles(document: KitDocument, id?: string, module = ''): P
   if (both) throw new Error(`"${both.asset}" is the asset of an object and of a mesh; name the mesh ${both.asset}_model`);
   const extended = own.extends === undefined ? {} : { extends: Array.isArray(own.extends) ? own.extends.map(away) : away(own.extends) };
   const definition = { ...own, ...extended, ...(own.surfaces === undefined ? {} : { surfaces: away(own.surfaces) }), props };
+  const taken = new Set([...objects, ...meshes].map(({ asset }) => asset));
+  const shown = new Map(objects.map(({ asset, model }) => [asset, imagesOf(asset, model, taken)]));
+  const images = [...shown.values()].flatMap((of) => Object.values(of));
+  const picturesOf = (asset: string) => {
+    const named = Object.entries(shown.get(asset)!).map(([shows, image]) => [shows, image.asset]);
+    return named.length ? { pictures: Object.fromEntries(named) } : {};
+  };
   const definitions = [
-    ...objects.map(({ asset, file }) => ({ type: 'asset', id: asset, media: 'cube_object', file })),
+    ...images.map(({ asset, file }) => ({ type: 'asset', id: asset, media: 'image', file, sampling: 'linear' })),
+    ...objects.map(({ asset, file }) => ({ type: 'asset', id: asset, media: 'cube_object', file, ...picturesOf(asset) })),
     ...meshes.map(({ asset, file }) => ({ type: 'asset', id: asset, media: 'mesh', file })),
     definition,
   ];
-  return { id: set.spec.id, objects, meshes, text: `${printJson(definitions, '')}\n`, elsewhere: [...elsewhere].sort() };
+  return { id: set.spec.id, objects, meshes, images, text: `${printJson(definitions, '')}\n`, elsewhere: [...elsewhere].sort() };
 }

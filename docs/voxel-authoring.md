@@ -210,7 +210,7 @@ Colours by the cube are coarse: at 3 cm, a face or a letter is a few squares. Th
 | Way | Where it shows | Good for |
 | --- | --- | --- |
 | a **surface** of its own (`texture`, `size`) for the marks that want it | everywhere, walls and models | wood, cloth, stone: what may repeat |
-| a **picture** on a model | in the lab, on proof sheets and in GLBs. On cube objects only if the game gives the Engine the image | the front of a cupboard, a label, a face |
+| a **picture** on a model | in the lab, on proof sheets, in GLBs, and on cube objects in Rusty Tales | the front of a cupboard, a label, a face |
 | a **textured piece** (`import-piece --texture`) | on walls, for a piece placed by hand in the middle of a cell | a banner, a painting, a sign |
 
 For a picture on a model, in the lab:
@@ -218,12 +218,19 @@ For a picture on a model, in the lab:
 1. Pin the art under "Reference art".
 2. Under "In the game", press "Add a picture", then "Paint its cubes", and paint the cubes that are to show it.
 3. Press "From the reference". The picture is now the part of the art that lies over these cubes.
-4. Before a game takes it, run `studio voxel cut-pictures`, so that it is an image of its own.
+4. Export the prop set. Each picture goes along as an image of its own, and the object's asset names it.
 
 `import-views --pictures` does all of this for the whole model at once.
 
-The Engine draws pictures on cube objects, but a game has to hand it the images (`SetPictures`). **Rusty Tales doesn't yet**, so there a breakable prop shows only its surfaces. To see pictures
-in Tales now, export the prop as a mesh: in the prop set, give it a `mesh` instead of an `object`. It then doesn't break.
+In Rusty Tales the picture is on the prop wherever it stands, and each cube keeps its part of it: a shot leaves a hole, and a corner that breaks off takes its corner of the picture along. The asset says which
+image each picture shows:
+
+```json
+{ "type": "asset", "id": "case", "media": "cube_object", "file": "objects/case.cubeobject", "pictures": { "wine": "case_wine" } }
+```
+
+`wine` is what the model calls the picture (`shows`, or its own name). For the same object with another label, add an asset in a file of your own with the same `file` and other `pictures`. Exporting again leaves
+it alone. A game that uses the Engine's `CubeObjects` itself hands it the images with `SetPictures`; run `studio voxel cut-pictures` for that, so that each is a file of its own.
 
 ### Colours that come out right
 

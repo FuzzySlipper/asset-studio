@@ -40,6 +40,7 @@ type PropSet struct {
 	Files     []Output `json:"-"`
 	Objects   []string `json:"objects"`   // assets of cubes
 	Meshes    []string `json:"meshes"`    // assets of meshes
+	Images    []string `json:"images"`    // assets of what the pictures of the objects show
 	Elsewhere []string `json:"elsewhere"` // assets that it names and does not make
 	Removed   []string `json:"removed"`   // files of the export before that it no longer has, from the folder
 	Rusty     string   `json:"rusty,omitempty"`
@@ -83,7 +84,7 @@ func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (
 	if err := sound(doc, *set); err != nil {
 		return nil, err
 	}
-	out := &PropSet{ID: set.ID, Objects: []string{}, Meshes: []string{}, Elsewhere: []string{}, Removed: []string{}, Warnings: []string{}}
+	out := &PropSet{ID: set.ID, Objects: []string{}, Meshes: []string{}, Images: []string{}, Elsewhere: []string{}, Removed: []string{}, Warnings: []string{}}
 	params := map[string]any{"set": set.ID, "pictures": Pictures(doc, func(id string, err error) {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("texture %s: %v", id, err))
 	}), "images": Images(doc, func(path string, err error) {
@@ -105,6 +106,7 @@ func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (
 		Source    string   `json:"source"`
 		Objects   []asset  `json:"objects"`
 		Meshes    []asset  `json:"meshes"`
+		Images    []asset  `json:"images"`
 		Elsewhere []string `json:"elsewhere"`
 	}
 	if err := Call(ctx, options.RepoRoot, "voxel.exportPropSet", doc, params, &composed); err != nil {
@@ -113,7 +115,7 @@ func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (
 	out.Elsewhere = append(out.Elsewhere, composed.Elsewhere...)
 	name := set.ID + ".json"
 	made := claim{set: set.ID, assets: map[string]string{}, files: map[string]bool{}, elsewhere: map[string]bool{}}
-	for _, one := range append(slices.Clone(composed.Objects), composed.Meshes...) {
+	for _, one := range slices.Concat(composed.Objects, composed.Meshes, composed.Images) {
 		made.assets[one.Asset] = one.File
 		made.files[path.Clean(one.File)] = true
 	}
@@ -124,7 +126,7 @@ func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (
 			made.elsewhere[asset[at+1:]] = true
 		}
 	}
-	before, err := made.over(options.Folder, name, options.Force)
+	before, shared, err := made.over(options.Folder, name, options.Force)
 	if err != nil {
 		return nil, err
 	}
@@ -144,13 +146,18 @@ func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (
 			out.Files = append(out.Files, Output{Path: object.File, Data: data})
 		}
 	}
-	for _, mesh := range composed.Meshes {
-		data, err := base64.StdEncoding.DecodeString(mesh.Base64)
-		if err != nil {
-			return nil, err
+	for _, made := range []struct {
+		assets []asset
+		told   *[]string
+	}{{composed.Meshes, &out.Meshes}, {composed.Images, &out.Images}} {
+		for _, one := range made.assets {
+			data, err := base64.StdEncoding.DecodeString(one.Base64)
+			if err != nil {
+				return nil, err
+			}
+			*made.told = append(*made.told, one.Asset)
+			out.Files = append(out.Files, Output{Path: one.File, Data: data})
 		}
-		out.Meshes = append(out.Meshes, mesh.Asset)
-		out.Files = append(out.Files, Output{Path: mesh.File, Data: data})
 	}
 	for _, file := range out.Files {
 		if !filepath.IsLocal(filepath.FromSlash(file.Path)) {
@@ -163,7 +170,7 @@ func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (
 		}
 	}
 	for file := range before {
-		if _, err := os.Lstat(filepath.Join(options.Folder, filepath.FromSlash(file))); err == nil && !made.files[file] {
+		if _, err := os.Lstat(filepath.Join(options.Folder, filepath.FromSlash(file))); err == nil && !made.files[file] && !shared[file] {
 			out.Removed = append(out.Removed, file)
 		}
 	}
@@ -230,50 +237,57 @@ type claim struct {
 }
 
 // over checks the definitions of a folder before an export goes into it. What it writes over must be of an earlier export
-// of the same set, as madeBefore tells: a folder or a name alone is no proof. No other file beside it may define the same or
-// have an asset with one of its files. It returns the files of the earlier export that no other file has a use for.
-func (c claim) over(folder, name string, force bool) (map[string]bool, error) {
+// of the same set, as madeBefore tells: a folder or a name alone is no proof. No other file beside it may define the same, or
+// have an asset with one of its files unless the earlier export made that file: then it is the same object with other
+// pictures, say. It returns the files of the earlier export, and those that something else has a use for.
+func (c claim) over(folder, name string, force bool) (before, shared map[string]bool, err error) {
 	beside, err := filepath.Glob(filepath.Join(folder, "*.json"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	before, shared := map[string]bool{}, map[string]bool{}
+	var made map[string]string
+	if raw, err := os.ReadFile(filepath.Join(folder, name)); err == nil {
+		if definitions, err := definitionsIn(raw); err == nil {
+			made = madeBefore(folder, definitions, c.set)
+		}
+	}
+	known := map[string]bool{}
+	for _, file := range made {
+		known[path.Clean(file)] = true
+	}
+	before, shared = map[string]bool{}, map[string]bool{}
 	for _, at := range beside {
 		raw, err := os.ReadFile(at)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		same := filepath.Base(at) == name
 		definitions, err := definitionsIn(raw)
 		if err != nil {
 			if same && !force {
-				return nil, fmt.Errorf("%s is there already and is no JSON of ours", at)
+				return nil, nil, fmt.Errorf("%s is there already and is no JSON of ours", at)
 			}
 			continue
-		}
-		var made map[string]string
-		if same {
-			made = madeBefore(folder, definitions, c.set)
 		}
 		for _, one := range definitions {
 			kind, id, file := text(one["type"]), text(one["id"]), text(one["file"])
 			key := kind + " " + id
 			_, ours := c.assets[id]
 			ours = ours && kind == "asset" || key == "prop_set "+c.set
-			owned := kind == "asset" && made[id] != "" && made[id] == file
+			owned := same && kind == "asset" && made[id] != "" && made[id] == file
 			lost := owned && !ours && c.elsewhere[id]
 			switch {
 			case !same && ours:
-				return nil, fmt.Errorf("%s has a definition %q already; the module would have it twice", at, key)
-			case !same && kind == "asset" && file != "" && c.files[path.Clean(file)]:
-				return nil, fmt.Errorf("%s has %s as the file of %q, which this would write over", at, file, key)
+				return nil, nil, fmt.Errorf("%s has a definition %q already; the module would have it twice", at, key)
+			case !same && kind == "asset" && file != "" && c.files[path.Clean(file)] && !known[path.Clean(file)]:
+				return nil, nil, fmt.Errorf("%s has %s as the file of %q, which this would write over", at, file, key)
 			case !same:
 				shared[path.Clean(file)] = true
 			case key == "prop_set "+c.set:
 			case !owned && !force:
-				return nil, fmt.Errorf("%s holds %q, which this would write over and which no earlier export of %s made", at, key, c.set)
+				return nil, nil, fmt.Errorf("%s holds %q, which this would write over and which no earlier export of %s made", at, key, c.set)
 			case lost && !force:
-				return nil, fmt.Errorf("%s holds %q, which a prop still names and no model here makes any more; name another model in the prop, or take it out", at, key)
+				return nil, nil, fmt.Errorf("%s holds %q, which a prop still names and no model here makes any more; name another model in the prop, or take it out", at, key)
 			case owned && !lost:
 				before[path.Clean(file)] = true
 			default:
@@ -281,10 +295,7 @@ func (c claim) over(folder, name string, force bool) (map[string]bool, error) {
 			}
 		}
 	}
-	for file := range shared {
-		delete(before, file)
-	}
-	return before, nil
+	return before, shared, nil
 }
 
 // glbMark is in every GLB of the lab's exporter.
@@ -293,10 +304,11 @@ var glbMark = []byte(`"generator":"Asset Studio voxel lab"`)
 // madeBefore are the assets that an earlier export of a set made, to their files: those its props name, in the places that
 // exports put them, and no GLB that something else wrote.
 func madeBefore(folder string, definitions []map[string]any, set string) map[string]string {
-	files := map[string]string{}
+	files, shows := map[string]string{}, map[string]map[string]any{}
 	for _, one := range definitions {
 		if text(one["type"]) == "asset" {
 			files[text(one["id"])] = text(one["file"])
+			shows[text(one["id"])], _ = one["pictures"].(map[string]any)
 		}
 	}
 	made := map[string]string{}
@@ -310,6 +322,11 @@ func madeBefore(folder string, definitions []map[string]any, set string) map[str
 			// An id with a module or a path in it is none that an export gives.
 			if id := text(prop["object"]); !strings.ContainsAny(id, `:/\`) && files[id] == "objects/"+id+".cubeobject" {
 				made[id] = files[id]
+				for _, picture := range shows[id] {
+					if image := text(picture); strings.HasPrefix(image, id+"_") && files[image] == "objects/"+image+".png" {
+						made[image] = files[image]
+					}
+				}
 			}
 			id := text(prop["mesh"])
 			if model := strings.TrimSuffix(id, "_model"); strings.ContainsAny(id, `:/\`) || files[id] != "meshes/props/"+model+".glb" && files[id] != "meshes/props/"+id+".glb" {

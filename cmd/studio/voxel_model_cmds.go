@@ -261,7 +261,7 @@ func runVoxelExportPropSet(args []string) error {
 	for _, warning := range made.Warnings {
 		fmt.Fprintln(os.Stderr, "warning:", warning)
 	}
-	fmt.Printf("%s -> %s: %d breakable objects, %d meshes\n", made.ID, folder, len(made.Objects), len(made.Meshes))
+	fmt.Printf("%s -> %s: %d breakable objects, %d meshes, %d pictures\n", made.ID, folder, len(made.Objects), len(made.Meshes), len(made.Images))
 	for _, path := range made.Paths() {
 		fmt.Println("  " + path)
 	}
