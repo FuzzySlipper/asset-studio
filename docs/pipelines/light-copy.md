@@ -17,6 +17,9 @@ studio parahuman light-copy figure.glb --out figure-light.glb --triangles 16000 
 
 The original is never written to. Any skinned GLB will do: MetaHuman, GNM and MPFB2 figures have been tried.
 The library is `makeLightCopy` in `@asset-studio/parahuman/light` and needs no server.
+For cloth that can come into view between sampled poses, pass `keepCovered: ['garment.trousers']`
+to the library with the relevant part names. Those surfaces skip hidden triangle removal and still
+share the triangle budget. Linings and stitching are dropped as usual.
 
 ## What it does
 
@@ -40,4 +43,5 @@ The report lists every piece with its loss of shape in millimetres. Read that be
 
 ## Dev Log
 
+- 2026-12-27: Added the library option keepCovered for parts exposed between sample poses. The original visibility pass trimmed the inside of a trouser leg under a moving coat. Keeping garment.trousers through visibility culling, then simplifying it as usual, left just the waist and two hems on both Wandering fits at 14,627 and 14,634 triangles per wardrobe piece, within 14,800. Defaults and CLI flags are unchanged.
 - 2026-12-27: First version, replacing a one-off script. Measured on the five painterly MetaHuman figures: 138,641-170,839 triangles to about 23,900, 19-23 draws to 4, 21.5-28.7 MB to about 5.2 MB, 15-26 s each on a busy workstation. An MPFB2 figure went from 44,140 to 23,903 triangles and a GNM one from 37,422 to 15,860.

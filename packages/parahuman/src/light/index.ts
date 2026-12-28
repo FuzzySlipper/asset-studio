@@ -19,6 +19,8 @@ export interface LightCopyOptions {
   picture?: number;
   /** Take painted shadow strokes off the lids and lips, which show once the face moves. Default true. */
   cleanFace?: boolean;
+  /** Skip hidden-triangle removal on these named parts. They still share the normal triangle budget. */
+  keepCovered?: readonly string[];
   /** Pictures already unpacked, by their number in the GLB. PNGs that are missing here are unpacked as needed. */
   pictures?: ReadonlyMap<number, RasterImage>;
   decode?: (bytes: Uint8Array, mimeType: string) => RasterImage;
@@ -150,7 +152,7 @@ export async function makeLightCopy(bytes: Uint8Array, options: LightCopyOptions
   }
   const hair = parts.filter((p) => p.role === 'hair'), strands = hair.length ? seen(hair, [looks[0]], { spacing: 0.0013 * s, cell: 0.0026 * s, slack: 0.0022 * s, facing: 0.12, spread: false }) : [];
   parts = parts.map((p, i) => {
-    if (p.material.alphaMode === 'BLEND') return p;
+    if (p.material.alphaMode === 'BLEND' || options.keepCovered?.includes(p.name)) return p;
     const reach = (p.role === 'body' || p.role === 'hair' || p.role === 'cloth' ? 0.01 : 0.004) * s, wide = withMargin(p, visible[i], reach), fine = strands[hair.indexOf(p)];
     return { ...p, whole: p.tri, tri: pick(p.tri, fine ? wide.map((v, t) => v & fine[t]) : wide) };
   }).filter((p) => p.tri.length);

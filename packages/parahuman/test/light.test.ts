@@ -100,8 +100,12 @@ describe('a light copy', { timeout: 60_000 }, () => {
     }
   });
 
-  it('leaves out skin that the clothes hide, but not the skin beside them', async () => {
-    const { glb } = await makeLightCopy(figure().bytes, { triangles: 8000, decode }), read = new GlbReader(glb);
+  it.each([
+    { keepCovered: undefined, retainsHiddenSkin: false },
+    { keepCovered: ['garment.tunic'], retainsHiddenSkin: false },
+    { keepCovered: ['body'], retainsHiddenSkin: true },
+  ])('keeps covered points only on the named parts, keepCovered=$keepCovered', async ({ keepCovered, retainsHiddenSkin }) => {
+    const { glb, report } = await makeLightCopy(figure().bytes, { triangles: 8000, decode, keepCovered }), read = new GlbReader(glb);
     let hidden = 0, bare = 0;
     for (const m of read.doc.meshes!) {
       const p = read.read(m.primitives[0].attributes.POSITION);
@@ -110,8 +114,9 @@ describe('a light copy', { timeout: 60_000 }, () => {
         if (p[i + 1] < 0.3) bare++;
       }
     }
-    expect(hidden).toBe(0);
+    expect(hidden > 0).toBe(retainsHiddenSkin);
     expect(bare).toBeGreaterThan(20);
+    expect(report.triangles.after).toBeLessThanOrEqual(8000);
   });
 
   it('gathers paint and plain colours into one picture', async () => {
