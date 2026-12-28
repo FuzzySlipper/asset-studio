@@ -122,6 +122,21 @@ describe('hair grown from the scalp and hats formed on the head', () => {
     expect(width(buildScalpHair(child, { style: 'short' })[0]) / child.half[0]).toBeCloseTo(width(buildScalpHair(skull, { style: 'short' })[0]) / skull.half[0], 0.7);
   });
 
+  it.each(BODIES)('lays the bun on the %s head', (basis) => {
+    const skull = headOf(basis);
+    for (const [quality, rings, sides] of [['low', 26, 3], ['medium', 40, 4], ['high', 64, 6]] as const) {
+      // The three strands of the coil come last. On every side of it something reaches down to the hair.
+      const p = buildScalpHair(skull, { style: 'low-bun', quality })[0].positions, coil = Array.from(p.slice(-3 * 3 * (rings + 1) * (sides + 1)));
+      const at = coil.reduce((m, x, i) => { m[i % 3] += (3 * x) / coil.length; return m; }, [0, 0, 0]), low = new Array<number>(8).fill(Infinity);
+      for (let i = 0; i < coil.length; i += 3) {
+        const side = Math.floor(((Math.atan2(coil[i + 1] - at[1], coil[i] - at[0]) / (2 * Math.PI) + 1) % 1) * 8);
+        low[side] = Math.min(low[side], skull.over([coil[i], coil[i + 1], coil[i + 2]]) / skull.size);
+      }
+      expect(Math.max(...low)).toBeLessThan(0.02);
+      expect(Math.min(...low)).toBeGreaterThan(0);
+    }
+  });
+
   it.each(BODIES)('keeps the hair of the %s head inside every hat', (basis) => {
     const skull = headOf(basis);
     for (const shape of HATS) {
@@ -272,6 +287,11 @@ describe('hair grown from the scalp and hats formed on the head', () => {
     for (const style of LONG) for (const quality of ['low', 'medium', 'high'] as const) for (const more of (quality === 'low' ? [{}, { fall: 'front', length: 1.4, wave: 1 }, { fall: 'behind', length: 0.55, volume: 1 }] : [{}]) as Partial<ScalpHairOptions>[]) {
       const from = performance.now(), parts = buildScalpHair(skull, { style, quality, ground, headBone: 5000, ...more }), name = `${basis} ${style} ${quality} ${JSON.stringify(more)}`, took = performance.now() - from;
       expect(tris(parts), name).toBeLessThan(high[quality]);
+      // A side of a lock with no width across the texture shows one column of it, whose strands end in steps.
+      const { indices: t, uvs } = parts[0];
+      let blank = 0;
+      for (let i = 0; i < t.length; i += 3) if (uvs[t[i] * 2] === uvs[t[i + 1] * 2] && uvs[t[i] * 2] === uvs[t[i + 2] * 2]) blank++;
+      expect(blank, name).toBe(0);
       const [locks] = parts, { ids, shares } = locks.bones!, end = hairEnd(skull, style, more.length), count = locks.positions.length / 3;
       if (quality !== 'low') continue;
       let through = 0, below = 0, lowest = Infinity, wrong = 0;

@@ -343,7 +343,8 @@ function braid(sheet: Sheet, ties: Sheet, skull: Skull, ground: Shoulders, knot:
 
 /** A lock swells from its root and runs out to a point. Its underside is flatter than its top. */
 function layLock(sheet: Sheet, lock: Lock, sides: number, rings: number, size: number, dense = 0): void {
-  const last = lock.path.length - 1, base = sheet.count, start = sides === 3 ? Math.PI / 2 : 0, broad = sides === 3 ? 1.15 : 1;
+  // With an odd number of sides one corner lies on top. Otherwise a whole side has one place across the texture, and its strands end in steps.
+  const last = lock.path.length - 1, base = sheet.count, start = sides % 2 ? Math.PI / 2 : 0, broad = sides === 3 ? 1.15 : 1;
   const pick = (from: V3[], f: number): V3 => { const i = Math.min(last - 1, Math.floor(f)); return add(scale(from[i], 1 - f + i), from[i + 1], f - i); };
   const along = lock.path.reduce((s, q, i) => (i ? s + Math.hypot(...sub(q, lock.path[i - 1])) : 0), 0) / size;
   // The first `dense` rings go round the head, the others are further apart.
@@ -376,12 +377,14 @@ function layLock(sheet: Sheet, lock: Lock, sides: number, rings: number, size: n
 
 /** Three strands twisted and coiled into a bun. */
 function coil(sheet: Sheet, skull: Skull, knot: V3, r: number, rings: number, sides: number): void {
-  const n = skull.normal(knot), x = unit(cross([0, 1, 0], n)), y = cross(n, x), centre = add(knot, n, 0.1 * r), twist = 0.0042 * skull.size;
+  const n = skull.normal(knot), x = unit(cross([0, 1, 0], n)), y = cross(n, x), twist = 0.0042 * skull.size;
+  // The head curves away under the bun, most of all towards the neck. Each turn lies down on the hair there, though a bun keeps some of its shape.
+  const down = (p: V3): V3 => add(p, n, -Math.min(0.6 * r, Math.max(0, skull.over(p) - 0.008 * skull.size)));
   for (let strand = 0; strand < 3; strand++) {
     const path: V3[] = [], up: V3[] = [];
     for (let i = 0; i <= 64; i++) {
       const f = i / 64, turn = f * 2.6 * 2 * Math.PI + 0.5, own = f * 2.6 * 9 + (strand * 2 * Math.PI) / 3, d = add(scale(x, Math.cos(turn)), y, Math.sin(turn));
-      path.push(add(add(centre, d, r * (1 - 0.72 * f) + twist * Math.cos(own)), n, r * (0.1 + 0.62 * Math.sqrt(f)) + twist * Math.sin(own)));
+      path.push(add(down(add(knot, d, r * (1 - 0.72 * f) + twist * Math.cos(own))), n, r * (0.1 + 0.62 * Math.sqrt(f)) + twist * Math.sin(own)));
       up.push(unit(add(n, d, 0.5)));
     }
     layLock(sheet, { path, up, width: r * 0.42, thick: 0.71, shade: 0.3 + 0.2 * strand, tip: 0.6, held: 'all' }, sides, rings, skull.size);

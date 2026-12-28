@@ -10,7 +10,7 @@ import { traceEdges } from '../src/paint/edges';
 import { figureScene } from '../src/paint/figure';
 import { readRelief } from '../src/paint/relief';
 import { tailorsForm } from '../src/kernel/tailors-form';
-import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
+import { initGnmPackFromDir, initMetaHumanPackFromDir, initMpfbPacksFromDir } from '../src/node';
 
 const coat: Partial<HumanParams> = {
   'outfit.top': 'shirt', 'outfit.bottom': 'trousers', 'outfit.shoes': 'barefoot', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.cloak': 'coat',
@@ -63,11 +63,12 @@ function volume(piece: Mesh): number {
 }
 
 // The GNM body is not in the repository. Without it the same checks run on MPFB2.
-let gnm: 'gnm' | 'mpfb' = 'mpfb';
+let gnm: 'gnm' | 'mpfb' = 'mpfb', metahuman = false;
 
 beforeAll(async () => {
   await initMpfbPacksFromDir();
   if (initGnmPackFromDir()) gnm = 'gnm';
+  metahuman = !!initMetaHumanPackFromDir();
 }, 60_000);
 
 // Building figures blocks the worker; let it report before the next one.
@@ -108,6 +109,31 @@ describe('tailored pieces', () => {
     if (neckline === 'standing') expect(volume(h.meshes['garment.shirt.pieces'])).toBeGreaterThan(0);
     h.dispose();
   }, 60_000);
+
+  it.each((['mpfb', 'gnm', 'metahuman'] as const).flatMap((b) => [0, 1].map((g) => [b, g] as const)))('seat a shirt collar on the neck of %s %i, under the chin and over the edge of the shirt', async (basis, gender) => {
+    if ((basis === 'gnm' && gnm !== 'gnm') || (basis === 'metahuman' && !metahuman)) return;
+    for (const neckline of ['standing', 'turndown'] as const) {
+      const h = createHuman({ params: { ...coat, 'outfit.cloak': 'none', 'outfit.neckline': neckline, 'frame.basis': basis, 'body.gender': gender }, quality: 'low', textures: false });
+      const c = h.meshes['garment.shirt.pieces'].geometry.attributes.position, shirt = weldSurface(h.meshes['garment.shirt'].geometry.attributes.position.array as Float32Array, Uint32Array.from(h.meshes['garment.shirt'].geometry.index!.array));
+      const points = Array.from({ length: c.count }, (_, v) => new Vector3().fromBufferAttribute(c, v)), middle = points.reduce((m, p) => m + p.z / points.length, 0), foot = Math.min(...points.map((p) => p.y));
+      // It rises to the nape. Taken for a part of the neck, a chin would carry the front up with it.
+      const top = (front: boolean): number => Math.max(...points.filter((p) => Math.abs(p.x) < 0.03 && p.z > middle === front).map((p) => p.y));
+      expect(top(false) - top(true)).toBeGreaterThan(basis === 'metahuman' ? 0.025 : 0.008);
+      // No skin between the edge of the shirt and the collar.
+      const q = new Vector3();
+      let gap = 0;
+      for (const loop of boundaryLoops(shirt.points.length / 3, shirt.tris)) for (const v of loop) {
+        q.fromArray(shirt.points, v * 3);
+        if (Math.abs(q.x) < 0.13 && q.y > foot - 0.03) gap = Math.max(gap, Math.min(...points.map((p) => p.distanceTo(q))));
+      }
+      expect(gap).toBeGreaterThan(0);
+      expect(gap).toBeLessThan(0.0075);
+      // The fold comes down outside its stand from the top, not through it: three points of stand to every twelve of fold.
+      if (neckline === 'turndown') for (let v = 0; v < 45 * 15; v += 15) expect(points[v + 2].y - points[v + 3].y).toBeLessThan(0.011);
+      h.dispose();
+      await new Promise((done) => setTimeout(done, 5));
+    }
+  }, 120_000);
 
   it('are only cut when asked for', () => {
     const plain = createHuman({ params: { ...coat, 'frame.basis': 'mpfb' }, quality: 'low', textures: false });

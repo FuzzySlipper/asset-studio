@@ -527,6 +527,29 @@ function finish(name: string, meshes: Readonly<Meshes>, params: HumanParams, sha
   return out;
 }
 
+/** The height at which the chin starts to jut out over the throat, read off the profile. */
+function chinFrom(skin: BufferGeometry, neck: Vector3, heightM: number): number {
+  const p = skin.attributes.position.array, t = skin.index!.array, cuts: [number, number, number, number][] = [], top = neck.y + 0.08 * heightM;
+  for (let f = 0; f < t.length; f += 3) {
+    const at: number[] = [];
+    for (let k = 0; k < 3; k++) {
+      const a = t[f + k] * 3, b = t[f + ((k + 1) % 3)] * 3;
+      if (p[a] > 0 === p[b] > 0) continue;
+      const m = p[a] / (p[a] - p[b]);
+      at.push(p[a + 1] + (p[b + 1] - p[a + 1]) * m, p[a + 2] + (p[b + 2] - p[a + 2]) * m);
+    }
+    if (at.length === 4 && Math.min(at[1], at[3]) > neck.z + 0.01) cuts.push(at as [number, number, number, number]);
+  }
+  let throat = Infinity;
+  for (let y = neck.y - 0.03 * heightM; y < top; y += 0.001 * heightM) {
+    const front = cuts.reduce((m, [y0, z0, y1, z1]) => ((y0 > y) === (y1 > y) ? m : Math.min(m, z0 + ((z1 - z0) * (y - y0)) / (y1 - y0))), Infinity);
+    if (front === Infinity) continue;
+    throat = Math.min(throat, front);
+    if (front > throat + 0.02 * heightM) return y;
+  }
+  return top;
+}
+
 /** Cut the pieces for a garment as it hangs now. The garment is pressed under its collar on the way. */
 function cut(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape: (mesh: Mesh) => BufferGeometry): Map<string, BufferGeometry> {
   const out = new Map<string, BufferGeometry>(), style = { ...pieceStyle(params, name.split('.')[1]), thickness: clothThickness(name, params), ...((params['outfit.bracers'] ?? 'none') !== 'none' ? { cuffs: 'plain' as const } : {}) }, garment = meshes[name], geo = garment.geometry;
@@ -539,6 +562,8 @@ function cut(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape:
   const neck = rest('neck_01'), pelvis = rest('pelvis');
   if (!neck || !pelvis) return out;
   const heightM = params['frame.height'], inner: number[] = [], over: ReturnType<typeof contactSurface>[] = [], laid: typeof over = [];
+  // The chin juts out over a collar and is no reason to widen it.
+  const chin = Math.min(neck.y + 0.03 * heightM, chinFrom(shape(meshes['body.skin']), neck, heightM) - 0.002 * heightM);
   for (const [id, mesh] of Object.entries(meshes)) {
     const under = id.replace(/\.pieces$/, ''), worn = !top && under !== name && (TOP.test(under) || under === 'garment.waistcoat');
     if (id !== 'body.skin' && !worn) continue;
@@ -548,11 +573,11 @@ function cut(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape:
     if (name === 'garment.coat' && id === 'garment.waistcoat.pieces') laid.push(contactSurface(p, Uint32Array.from(t)));
     for (let f = 0; f < t.length; f += 3) {
       const y = [0, 1, 2].map((k) => p[t[f + k] * 3 + 1]);
-      // The chin juts out over a collar and is no reason to widen it.
-      if (Math.max(...y) < neck.y - 0.06 * heightM || (id === 'body.skin' && Math.max(...y) > neck.y + 0.03 * heightM)) continue;
+      if (Math.max(...y) < neck.y - 0.06 * heightM || (id === 'body.skin' && Math.max(...y) > chin)) continue;
       for (let k = 0; k < 3; k++) for (let d = 0; d < 3; d++) inner.push(p[t[f + k] * 3 + d]);
     }
   }
+
   const flat = { positions: geo.attributes.position.array, uv: geo.attributes.uv.array, index: geo.index.array };
   const body = {
     heightM, inner, neck: [0, neck.y, neck.z] as [number, number, number], waistY: pelvis.y + 0.1 * heightM, hipY: pelvis.y - 0.02 * heightM,

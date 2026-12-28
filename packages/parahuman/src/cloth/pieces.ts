@@ -375,7 +375,7 @@ class Beneath {
 }
 
 /** Even out a grid of points, as stiff cloth does, without letting it sink into what it lies on. */
-function press(grid: { p: V3; spot: Spot; least: number; held?: boolean }[][], rounds: number): void {
+function press(grid: { p: V3; spot: Spot; least: number; held?: boolean }[][], rounds: number, keep?: (i: number, p: V3) => V3 | null | undefined): void {
   const rows = grid.length, cols = grid[0].length;
   for (let r = 0; r < rounds; r++) {
     const last = grid.map((row) => row.map((c) => c.p));
@@ -391,6 +391,12 @@ function press(grid: { p: V3; spot: Spot; least: number; held?: boolean }[][], r
       const q: V3 = [0, 0, 0];
       for (const v of near) for (let d = 0; d < 3; d++) q[d] += v[d] / near.length;
       for (let d = 0; d < 3; d++) q[d] = mix(last[i][j][d], q[d], 0.5);
+      // High over the edge, the slope of the cloth down there says nothing about which side is out.
+      const stood = keep?.(i, q);
+      if (stood) {
+        c.p = stood;
+        continue;
+      }
       const h = (q[0] - c.spot.p[0]) * c.spot.n[0] + (q[1] - c.spot.p[1]) * c.spot.n[1] + (q[2] - c.spot.p[2]) * c.spot.n[2];
       if (h < c.least) for (let d = 0; d < 3; d++) q[d] += c.spot.n[d] * (c.least - h);
       c.p = q;
@@ -632,6 +638,8 @@ interface Row {
   lead: { p: V3; flat: number }[];
   /** How far the cloth keeps to its lead before it lies down, 0..1 of the row. */
   fall?: number;
+  /** Holds a point outside the stand that the row folds over. Nothing below the foot of the stand. */
+  keep?: (p: V3) => V3 | null;
 }
 
 function layStrip(cloth: FlatCloth, rows: Row[], out: V2[][] | null, o: { rounds: number; capStart?: boolean; capEnd?: boolean }): Slab {
@@ -662,7 +670,7 @@ function layStrip(cloth: FlatCloth, rows: Row[], out: V2[][] | null, o: { rounds
     });
     return cells;
   });
-  press(grid, o.rounds);
+  press(grid, o.rounds, (i, p) => rows[i].keep?.(p));
   // Triangles face away from the cloth, whichever way round the rows were laid.
   let facing = 0;
   for (let i = 0; i + 1 < grid.length; i++) for (let j = grid[0].length - 3; j + 1 < grid[0].length; j++) {
@@ -1039,7 +1047,12 @@ export function cutCollar(input: PieceCloth, collar: 'standing' | 'turndown', bu
   const beneath = body.inner ? new Beneath(body.inner, body.neck, k) : null;
   let seat = neckLine(stations.map((e) => e.p), t, 0);
   if (beneath) for (let pass = 0; pass < 3; pass++) seat = neckLine(seat.map((p) => beneath.out(p, beneath.short(p, 0.004))), t, 0);
-  settleUnder(cloth, stations, seat, 0.045 * k, beneath);
+  // Closer points than the softening reaches, seam corners included, or the edge slips out from under the collar between them.
+  const fine = resample(run, 0, whole, Math.ceil(whole / 0.0014)), moved = seat.map((p, i) => [0, 1, 2].map((d) => p[d] - stations[i].p[d]));
+  settleUnder(cloth, fine, fine.map((e) => {
+    const x = clamp((e.s - gap) / (whole - 2 * gap), 0, 1) * steps, i = Math.min(steps - 1, Math.floor(x));
+    return [0, 1, 2].map((d) => e.p[d] + mix(moved[i][d], moved[i + 1][d], x - i)) as V3;
+  }), 0.045 * k, beneath);
   reseat(cloth, stations);
   const centre = [0, 1, 2].map((d) => seat.reduce((a, p) => a + p[d], 0) / seat.length);
   const out = seat.map((p) => unit3([p[0] - centre[0], 0, p[2] - centre[2]]));
@@ -1082,7 +1095,16 @@ export function cutCollar(input: PieceCloth, collar: 'standing' | 'turndown', bu
       const lift = stand * (1 - 0.42 * ease(0.45, 1, Math.abs(t[i])));
       const cells = across(11, width);
       const lead = [at(i, -0.004, 0), at(i, lift * 0.65, 0.0005), at(i, lift, 0.0035)].map((p) => ({ p, flat: 0 }));
-      return { panel: e.panel, at: cells.map((d): V2 => [e.at[0] + dir[0] * width * d, e.at[1] + dir[1] * width * d]), s: e.s, lead, fall: clamp((1.05 * lift) / width, 0.05, 0.62), height: cells.map((d) => 0.0022 + 0.0008 * d) };
+      // Where the neck of the shirt is wider than the chest below it, the way down to the cloth would lead through the stand.
+      const away = (p: V3): number => (p[0] - seat[i][0]) * out[i][0] + (p[2] - seat[i][2]) * out[i][2];
+      const keep = (p: V3): V3 | null => {
+        const [foot, middle, top] = lead.map((l) => l.p), y = p[1];
+        if (y < foot[1]) return null;
+        const stood = y > middle[1] ? mix(away(middle), away(top), clamp((y - middle[1]) / (top[1] - middle[1] || 1), 0, 1)) : mix(away(foot), away(middle), (y - foot[1]) / (middle[1] - foot[1] || 1));
+        const short = stood + 0.0018 * k - away(p);
+        return short > 0 ? [p[0] + out[i][0] * short, y, p[2] + out[i][2] * short] : p;
+      };
+      return { panel: e.panel, at: cells.map((d): V2 => [e.at[0] + dir[0] * width * d, e.at[1] + dir[1] * width * d]), s: e.s, lead, fall: clamp((1.05 * lift) / width, 0.05, 0.62), keep, height: cells.map((d) => 0.0022 + 0.0008 * d) };
     });
     rows[0].lead.forEach((_, j) => even(rows.map((r) => r.lead[j].p), 6).forEach((p, i) => (rows[i].lead[j].p = p)));
     own.push(layStrip(cloth, rows, null, { rounds: 14, capStart: true, capEnd: true }));
