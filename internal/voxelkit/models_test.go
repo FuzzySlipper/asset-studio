@@ -50,9 +50,19 @@ func TestSoundModelsAndPropsHaveNoProblems(t *testing.T) {
 	}
 }
 
+func TestFullSizeModel(t *testing.T) {
+	// A filled corner in the last column, row and layer must survive validation.
+	rows := strings.Repeat(`"`+strings.Repeat(".", 256)+`",`, 255) + `"` + strings.Repeat(".", 255) + `s"`
+	model := fmt.Sprintf(`{"type":"voxel_model","id":"house","surfaces":"set","cube":0.0625,
+		"size":[256,256,256],"legend":{"s":"stone"},"layers":[{"times":256,"rows":[%s]}]}`, rows)
+	if report := read(t, model, soundSet).Validate(); len(report.Problems) != 0 {
+		t.Fatalf("full size: %+v", report.Problems)
+	}
+}
+
 func TestProblemsOfModels(t *testing.T) {
 	for _, test := range []struct{ from, to, path, says string }{
-		{`"size": [3, 2, 3]`, `"size": [3, 2, 300]`, ".size", "1 to 128"},
+		{`"size": [3, 2, 3]`, `"size": [3, 2, 257]`, ".size", "1 to 256"},
 		{`"size": [3, 2, 3]`, `"size": [4, 2, 3]`, ".layers[0].rows[0]", "4, not 3"},
 		{`"size": [3, 2, 3]`, `"size": [3, 3, 3]`, ".layers[0].rows", "3, not 2"},
 		{`"times": 2`, `"times": 3`, ".layers", "4 high"},

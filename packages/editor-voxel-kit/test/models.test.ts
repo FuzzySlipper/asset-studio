@@ -760,6 +760,18 @@ describe('MagicaVoxel files', () => {
   new DataView(main.buffer).setUint32(8, inner.length, true);
   const file = Uint8Array.from([...new TextEncoder().encode('VOX '), ...words(150), ...main, ...inner]);
 
+  it('keeps the cube at 255 on a 256-cell axis', () => {
+    const build = (edge: number) => {
+      const shape = chunk('SIZE', words(edge, 1, 1));
+      const ends = chunk('XYZI', new Uint8Array([2,0,0,0, 0,0,0,1, 255,0,0,2]));
+      const data = Uint8Array.from([...file.subarray(0,20), ...shape, ...ends, ...chunk('RGBA', palette)]);
+      new DataView(data.buffer).setUint32(16, data.length - 20, true);
+      return importVox(data, 'house', SET, {}, { cube: 0.0625 }).body.grid;
+    };
+    expect(build(256).size).toEqual([256, 1, 1]);
+    expect(() => build(257)).toThrow('256 a side');
+  });
+
   it('stand upright, look the same way, and take the nearest surfaces', () => {
     const { body: model, colors } = importVox(file, 'thing', SET, {}, { cube: 0.0625 });
     expect(model.grid.size).toEqual([2, 3, 2]);

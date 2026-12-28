@@ -14,7 +14,7 @@ import (
 )
 
 // MaxModel is the most cubes along a side of a model.
-const MaxModel = 128
+const MaxModel = 256
 
 // mostVariant is the last of the looks a cube may have in the game.
 const mostVariant = 8191

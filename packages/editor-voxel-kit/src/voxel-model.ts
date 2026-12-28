@@ -163,7 +163,7 @@ export interface PlacedShape {
 export const DEFAULT_CUBE = CELL_METRES / DEFAULT_RESOLUTION;
 export const HALF_CUBE = DEFAULT_CUBE / 2;
 /** The most cubes along a side of a model. */
-export const MAX_MODEL = 128;
+export const MAX_MODEL = 256;
 export const BODY = 'body';
 export const MOTIONS: readonly MotionName[] = ['bob', 'pulse', 'spin', 'wobble', 'burst', 'shatter'];
 
