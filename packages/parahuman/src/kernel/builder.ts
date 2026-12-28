@@ -33,7 +33,7 @@ import { isScalpHair, type HairLay, type HairStrips } from './scalp-hair';
 import { buildMouthInteriorMesh } from './expressions';
 import { BodyField } from './drape';
 import { isLasted } from './lasted-shoes';
-import { buildBodySurfaceIndex, transferGarmentWeights } from './garments';
+import { buildBodySurfaceIndex, shareSeamWeights, transferGarmentWeights } from './garments';
 import type { DrapedGarmentResult, PatternBootStyle, PatternBottomStyle, PatternTunicStyle } from './pattern-garments';
 import {
   drapeFullWardrobe,
@@ -1185,6 +1185,8 @@ function buildDrapedGarmentMesh(
         }
       }
     }
+    // The legs are sewn to each other along the rise. Bound apart, the seam would open as soon as the figure is posed.
+    shareSeamWeights(garment.positions, transferredIdx, transferredW);
   } else {
     // Cloaks, tabards, and belts skin strictly to torso/pelvis bones so tails/belts never split between legs;
     // Tops exclude hands (5,6), head (1,2), and feet (9,10) so wrist cuffs never bind to fingers and collars never bind to the jaw.

@@ -171,6 +171,28 @@ export interface TransferredWeights {
   rigidBone?: number;
 }
 
+/** Give every copy of a sewn point the same four joints, the mean of what its copies had. */
+export function shareSeamWeights(positions: Float32Array, idx: Uint16Array, w: Float32Array): void {
+  const copies = new Map<string, number[]>();
+  for (let v = 0; v < positions.length / 3; v++) {
+    const key = [0, 1, 2].map((c) => Math.round(positions[v * 3 + c] * 1e5)).join();
+    const all = copies.get(key);
+    if (all) all.push(v);
+    else copies.set(key, [v]);
+  }
+  for (const all of copies.values()) {
+    if (all.length < 2) continue;
+    const mean = new Map<number, number>();
+    for (const v of all) for (let k = v * 4; k < v * 4 + 4; k++) if (w[k] > 0) mean.set(idx[k], (mean.get(idx[k]) ?? 0) + w[k]);
+    const top = [...mean].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, 4), sum = top.reduce((t, [, x]) => t + x, 0);
+    if (sum <= 0) continue;
+    for (const v of all) for (let k = 0; k < 4; k++) {
+      idx[v * 4 + k] = top[k]?.[0] ?? 0;
+      w[v * 4 + k] = (top[k]?.[1] ?? 0) / sum;
+    }
+  }
+}
+
 /**
  * Transfer body skin weights onto any external or modular garment mesh via
  * nearest-triangle barycentric lookup and seam-welded neighbor smoothing.

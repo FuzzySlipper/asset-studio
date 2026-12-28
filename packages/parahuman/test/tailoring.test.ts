@@ -2,8 +2,10 @@ import './node-file-reader';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { Vector3, type Mesh, type MeshStandardMaterial } from 'three';
 import { applyNedoDrape, createHuman, exportVdtmProfile, nedoSource, resetNedoDrape, type HumanModel, type HumanParams } from '../src/index';
-import { SurfaceGrid, weldSurface } from '../src/cloth/geometry';
-import { encodeWords } from '../src/nedo';
+import { boundaryLoops, SurfaceGrid, weldSurface } from '../src/cloth/geometry';
+import type { ClothScene } from '../src/cloth/types';
+import { weldPatternMesh } from '../src/kernel/cloth-constraints';
+import { encodeWords, settleNedoDrape } from '../src/nedo';
 import { traceEdges } from '../src/paint/edges';
 import { figureScene } from '../src/paint/figure';
 import { readRelief } from '../src/paint/relief';
@@ -368,6 +370,22 @@ describe('trousers and belts', () => {
     const at = [0, 1, 2].flatMap((k) => { const a = t[k], b = t[(k + 1) % 3]; return (a.y - y) * (b.y - y) < 0 ? [a.clone().lerp(b, (y - a.y) / (b.y - a.y))] : []; });
     return at.length === 2 && at[0].x > 0 ? sum + at[0].distanceTo(at[1]) : sum;
   }, 0);
+
+  it.each(['mpfb', 'gnm'] as const)('stay sewn between the legs when the figure is posed on %s', async (basis) => {
+    const h = worn(basis, {}), bone = (name: string) => h.skeleton.skeleton.getBoneByName(name)!;
+    bone('thigh_l').rotateX(0.3).rotateZ(0.1);
+    bone('thigh_r').rotateX(-0.3).rotateZ(-0.1);
+    // The settle starts from this scene. A seam that has come open here stays open.
+    let scene: ClothScene | undefined;
+    await expect(settleNedoDrape(h, (async (s: ClothScene) => { scene = s; throw new Error('far enough'); }) as never)).rejects.toThrow('far enough');
+    const part = scene!.parts.find((p) => p.name === 'garment.trousers')!;
+    const points = Float32Array.from(scene!.positions.slice(part.vertStart * 3, (part.vertStart + part.vertCount) * 3));
+    const tris = Uint32Array.from(scene!.indices.slice(part.triStart * 3, (part.triStart + part.triCount) * 3), (v) => v - part.vertStart);
+    const sewn = weldPatternMesh(points, tris, { seamPairs: part.clothConstraints!.seamPairs });
+    // The waist and two hems.
+    expect(boundaryLoops(sewn.simPositions.length / 3, sewn.simTriangles)).toHaveLength(3);
+    h.dispose();
+  }, 60_000);
 
   it.each(['mpfb', 'gnm'] as const)('pass between the legs with room for the thighs on %s', (basis) => {
     const usual = worn(basis, {}), full = worn(basis, { 'outfit.fullness': 1.5 });
