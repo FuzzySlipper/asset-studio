@@ -48,6 +48,9 @@ const BREAKS: Record<PaintKind, readonly (readonly [number, number])[]> = {
   metal: [[-0.006, -0.03], [0.02, 0.032], [-0.012, 0.004], [0.004, 0.014]],
   skin: [[0.024, 0.013], [0.004, 0.026], [-0.024, 0.002], [0.01, -0.017]],
 };
+/** Felt is one colour all through, and a hat is small enough to be seen whole. Rose beside olive, which enlivens a coat,
+ * is camouflage there, so it gets near neighbours and less of them: slate, russet, straw, moss. */
+const FELT = { breaks: [[-0.008, -0.022], [0.018, 0.012], [0.005, 0.03], [-0.01, 0.014]], share: 0.55 } as const;
 /** Patches of colour run with the hang of the cloth, this many times longer than wide. Round ones read as camouflage. */
 const STREAK: Record<PaintKind, number> = { cloth: 3, leather: 1.6, metal: 1.4, skin: 1 };
 /** Width of a colour patch in metres. */
@@ -292,7 +295,7 @@ export class SurfaceRules {
   private colour(lab: Vec3, p: Vec3, n: Vec3, v: number, zones: FaceZones | null, edge: number, mixed: (field: Float32Array) => number, r: () => number, out: Vec3): Vec3 {
     const { kind } = this.s;
     const { dials, style, frame } = this.k;
-    const set = BREAKS[kind];
+    const felt = kind === 'cloth' && this.s.formed, set = felt ? FELT.breaks : BREAKS[kind];
     let pick = 0, top = -Infinity;
     for (let i = 0; i < set.length; i++) {
       const w = mixed(this.patches[i]) + 0.34 * r();
@@ -303,7 +306,7 @@ export class SurfaceRules {
     }
     // Broken colour shows in the half-tones. Deep shadow and full light stay pure.
     const half = clamp(1 - 0.75 * Math.abs(2 * clamp(v, 0, 1) - 1.05) ** 2, 0.1, 1);
-    let much = this.lively * style.breaks * dials.breaks * half * (0.25 + 0.9 * r()) * (0.55 + 0.6 * lab[0]);
+    let much = this.lively * (felt ? FELT.share : 1) * style.breaks * dials.breaks * half * (0.25 + 0.9 * r()) * (0.55 + 0.6 * lab[0]);
     let da = 0, db = 0;
     if (kind === 'skin') {
       const { flush, sallow, veins } = dials;

@@ -131,14 +131,17 @@ export function readSkull(morph: Pick<MorphEvaluation, 'skinPositions' | 'landma
 /** Room a hat leaves for the hair under it. Heights are those of its band over the eyes, front and back. */
 export interface HatRoom { front: number; back: number; room: number }
 
-/** Presses whatever lies on the head flat enough for a hat to go over it. Needed for hair that was not grown for the hat. */
-export function pressUnder(skull: Skull, hat: HatRoom, positions: Float32Array): void {
+/**
+ * Presses whatever lies on the head flat enough for a hat to go over it. Needed for hair that was not grown for the hat.
+ * It starts `from` below the band and is done `full` below it.
+ */
+export function pressUnder(skull: Skull, hat: HatRoom, positions: Float32Array | number[], from = 0.05, full = 0.016): void {
   for (let i = 0; i < positions.length; i += 3) {
-    const p: V3 = [positions[i], positions[i + 1], positions[i + 2]], much = ease(-0.05 * skull.size, -0.016 * skull.size, p[1] - bandHeight(skull, hat, p[2]));
+    const p: V3 = [positions[i], positions[i + 1], positions[i + 2]], much = ease(-from * skull.size, -full * skull.size, p[1] - bandHeight(skull, hat, p[2]));
     if (much <= 0) continue;
     const d = sub(p, skull.centre), l = Math.hypot(...d), u = scale(d, 1 / (l || 1)), tall = l - skull.radius(u), most = 0.75 * hat.room;
     // Keeps what was higher on top, so that layers do not fall through each other.
-    if (tall > 0) positions.set(skull.on(u, lerp(tall, most * (1 - Math.exp(-tall / most)), much)), i);
+    if (tall > 0) [positions[i], positions[i + 1], positions[i + 2]] = skull.on(u, lerp(tall, most * (1 - Math.exp(-tall / most)), much));
   }
 }
 

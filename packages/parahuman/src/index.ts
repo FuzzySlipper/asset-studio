@@ -11,7 +11,7 @@ export type { HumanQuality, SurfaceMode, FaceBuild, BodySeam, Surfaces } from '.
 export { isLasted } from './kernel/lasted-shoes';
 export { previewWearShown } from './preview-wear';
 export { isScalpHair } from './kernel/scalp-hair';
-export { hatRoom, isHat } from './kernel/hatter';
+export { HATS, hatRoom, isHat } from './kernel/hatter';
 export { pressUnder, readSkull } from './kernel/skull';
 export {
   DEFAULT_PARAMS,

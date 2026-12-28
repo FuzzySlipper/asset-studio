@@ -9,7 +9,7 @@
 import type { HumanQuality } from '../surfaces';
 import type { HairMeshData } from './hair';
 import type { Shoulders } from './shoulders';
-import { add, bandHeight, clamp, cross, dot, ease, lerp, scale, sub, unit, type HatRoom, type Skull, type V3 } from './skull';
+import { add, bandHeight, clamp, cross, dot, ease, lerp, pressUnder, scale, sub, unit, type HatRoom, type Skull, type V3 } from './skull';
 
 export const SCALP_HAIR = ['short', 'side-parted', 'low-bun', 'loose', 'one-braid', 'two-braids'] as const;
 /** Styles that reach the shoulders. */
@@ -515,6 +515,8 @@ export function buildScalpHair(skull: Skull, opts: ScalpHairOptions): HairMeshDa
     if (l.long && long > 0.2) { const dense = Math.round(0.17 / piece); layLock(sheet, l, i < locks.length ? Math.min(5, detail.sides) : 3, dense + Math.ceil((long - 0.17) / (2.8 * piece)), size, dense); }
     else layLock(sheet, l, detail.sides, clamp(Math.round(long / piece), 3, 28), size);
   }
+  // Loose hair is combed towards the shoulders, not towards the hat, and would come up through the brim beside the band.
+  if (opts.hat && ground) pressUnder(skull, opts.hat, sheet.positions, 0.022, 0.003);
   if (ground && cut.braids) for (const k of knots) braid(sheet, ties, skull, ground, k, opts.fall === 'front' || (knots.length > 1 && opts.fall !== 'behind'), cut.braids.width * size * (0.8 + 0.4 * (opts.volume ?? 0.5)), end, detail);
   const hang = ground ? (p: V3): [number, number][] => { const much = ease(eyeY - 0.75 * high, ground.ridge.y + 0.01 * size, p[1]); return much <= 0 ? [[opts.headBone ?? 0, 1]] : [[opts.headBone ?? 0, 1 - much], ...ground.bones(p).map(([bone, w]): [number, number] => [bone, w * much])]; } : undefined;
   if (cut.bun) for (const knot of knots) coil(sheet, skull, knot, cut.bun.size * size * (0.6 + 0.4 * (opts.length ?? 1)), detail.coil, detail.sides);

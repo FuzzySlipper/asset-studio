@@ -57,7 +57,7 @@ const REMOVED_FLOATING_HAIR_STYLES: ReadonlySet<string> = new Set([
   'mohawk',
 ]);
 
-export type HatStyle = 'none' | 'top-hat' | 'wide-brim';
+export type HatStyle = 'none' | 'top-hat' | 'wide-brim' | 'bowler' | 'slouch';
 export type HairPart = 'style' | 'center' | 'left' | 'right' | 'swept';
 export type HairFall = 'style' | 'behind' | 'front';
 export type HairBangs = 'none' | 'wispy' | 'curtain' | 'full';
@@ -1353,6 +1353,8 @@ export const PARAMS: readonly ParamDef[] = [
       { value: 'none', label: 'None' },
       { value: 'top-hat', label: 'Top hat' },
       { value: 'wide-brim', label: 'Wide brim' },
+      { value: 'bowler', label: 'Bowler' },
+      { value: 'slouch', label: 'Slouch hat' },
     ],
   },
   n('outfit.hatCrown', 'Crown height', 'outfit', 'Hat', 1, 0.5, 1.5, 0.05,

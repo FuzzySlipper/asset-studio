@@ -44,6 +44,8 @@ Tick **Paint this character**, pick a style, then move dials. A quick coat (1024
 - Garment textures and face layers still work: strokes pick their colours up from them. While paint is on, face layers are composited over flat skin, and brows, lips or beard shadow are not drawn where a layer already has them.
 - Settle cloth first. Loose, settled cloth has real folds, and the folds are what the strokes follow.
 
+Felt hats are painted with their own, closer set of colours, because the hues that enliven a coat look like camouflage on something that small. See [Making a hat](../parahuman/hats.md).
+
 ### Patterns and trims
 
 The **Patterns and trims** section lists each garment the figure wears.

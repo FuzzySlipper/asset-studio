@@ -1536,7 +1536,7 @@ export function buildMpfbSurfaces(
   for (const m of [materials.locks, materials.scalp, materials.hat, materials.hatBand, materials.hatLining]) enable8WeightSkinning(m);
   if (isScalpHair(params['style.hairStyle']) && settings.textures && !blockout) fineLocks(materials.locks, settings.seed + 6);
   // Silk plush shines, wool felt does not.
-  materials.hat.roughness = params['outfit.hat'] === 'top-hat' ? 0.42 : 0.92;
+  materials.hat.roughness = params['outfit.hat'] === 'top-hat' ? 0.55 : 0.92;
   enable8WeightSkinning(materials.brow);
   enable8WeightSkinning(materials.facialHair);
   enable8WeightSkinning(materials.top);
