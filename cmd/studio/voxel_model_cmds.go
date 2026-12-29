@@ -113,8 +113,12 @@ func runVoxelExportGlb(args []string) error {
 	seed := set.Int("seed", 1, "Deterministic seed for foliage card and ground skirt placement")
 	asJSON := set.Bool("json", false, "Emit JSON output")
 	_ = set.Parse(flags)
+	explicit := flagSetExplicit(set)
 	if len(pos) != 1 {
 		return fmt.Errorf("export-glb: expected one file")
+	}
+	if explicit["foliage-style"] && *foliageStyle != "cascading" && *foliageStyle != "domed" {
+		return fmt.Errorf("export-glb: --foliage-style must be cascading or domed, not %q", *foliageStyle)
 	}
 	if *scale < 0 || *scale > 1 {
 		return fmt.Errorf("export-glb: --scale is metres across a cube, above 0 and at most 1, not %g", *scale)
@@ -130,6 +134,7 @@ func runVoxelExportGlb(args []string) error {
 	if err != nil {
 		return err
 	}
+	hasModelFoliage, hasModelSkirt := modelHasTreeLayers(doc, *model)
 	params := map[string]any{"pictures": voxelPictures(doc), "images": voxelImages(doc), "subject": *model, "out": outAbs, "rigged": *rigged}
 	if *scale > 0 {
 		params["cube"] = *scale
@@ -141,35 +146,49 @@ func runVoxelExportGlb(args []string) error {
 		params["file"] = *file
 	}
 	wood := map[string]any{}
-	if *pruneFloating {
-		wood["prune_floating"] = true
+	if explicit["prune-floating"] {
+		wood["prune_floating"] = *pruneFloating
 	}
-	if *outwardNormals >= 0 {
+	if explicit["outward-normals"] && *outwardNormals >= 0 {
 		wood["outward_normal_blend"] = *outwardNormals
 	}
 	if len(wood) > 0 {
 		params["wood"] = wood
 	}
-	if *foliageAtlas != "" {
+	fSpec := map[string]any{}
+	if explicit["foliage-grid"] {
 		cols, rows, err := parseAtlasGrid(*foliageGrid)
 		if err != nil {
 			return fmt.Errorf("export-glb --foliage-grid: %w", err)
 		}
+		fSpec["grid"] = []int{cols, rows}
+	}
+	if explicit["foliage-style"] {
+		fSpec["style"] = *foliageStyle
+	}
+	if explicit["seed"] && (*foliageAtlas != "" || hasModelFoliage) {
+		fSpec["seed"] = *seed
+	}
+	if *foliageAtlas != "" {
 		img, err := voxelexport.ReadImage(*foliageAtlas)
 		if err != nil {
 			return fmt.Errorf("export-glb --foliage-atlas: %w", err)
 		}
-		fSpec := map[string]any{"atlas": filepath.Base(*foliageAtlas), "grid": []int{cols, rows}, "seed": *seed}
-		if *foliageStyle != "" {
-			fSpec["style"] = *foliageStyle
-		}
-		params["foliage"] = fSpec
+		fSpec["atlas"] = filepath.Base(*foliageAtlas)
 		params["foliageAtlas"] = voxelexport.PixelsOf(img)
-	} else if *foliageStyle != "" {
-		params["foliage"] = map[string]any{"style": *foliageStyle, "seed": *seed}
 	}
-	if *groundSkirt {
-		params["groundSkirt"] = map[string]any{"enabled": true, "seed": *seed}
+	if len(fSpec) > 0 && (*foliageAtlas != "" || hasModelFoliage) {
+		params["foliage"] = fSpec
+	}
+	skirt := map[string]any{}
+	if explicit["ground-skirt"] {
+		skirt["enabled"] = *groundSkirt
+	}
+	if explicit["seed"] && (*groundSkirt || hasModelSkirt) {
+		skirt["seed"] = *seed
+	}
+	if len(skirt) > 0 && (*groundSkirt || hasModelSkirt) {
+		params["groundSkirt"] = skirt
 	}
 	var result voxelGlbResult
 	if err := callVoxelWorker("voxel.exportGlb", doc, params, &result); err != nil {
@@ -229,6 +248,7 @@ func runVoxelBuildTree(args []string) error {
 	seed := fs.Int("seed", 1, "Deterministic placement seed")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flags)
+	explicit := flagSetExplicit(fs)
 	if len(pos) != 1 {
 		return fmt.Errorf("%s: expected one model JSON file", command)
 	}
@@ -243,18 +263,30 @@ func runVoxelBuildTree(args []string) error {
 	if err != nil {
 		return err
 	}
+	hasModelFoliage, hasModelSkirt := modelHasTreeLayers(doc, *model)
 	params := map[string]any{
 		"pictures": voxelPictures(doc),
 		"images":   voxelImages(doc),
 		"subject":  *model,
 		"out":      outAbs,
 		"rigged":   false,
-		"wood": map[string]any{
-			"prune_floating":       !*noPrune,
-			"outward_normal_blend": *outwardNormals,
-			"root_heel_ao":         *rootHeelAO,
-			"under_canopy_ao":      *underCanopyAO,
-		},
+		"treeMode": true,
+	}
+	wood := map[string]any{}
+	if explicit["no-prune-floating"] {
+		wood["prune_floating"] = !*noPrune
+	}
+	if explicit["outward-normals"] {
+		wood["outward_normal_blend"] = *outwardNormals
+	}
+	if explicit["root-heel-ao"] {
+		wood["root_heel_ao"] = *rootHeelAO
+	}
+	if explicit["under-canopy-ao"] {
+		wood["under_canopy_ao"] = *underCanopyAO
+	}
+	if len(wood) > 0 {
+		params["wood"] = wood
 	}
 	if *scale > 0 {
 		params["cube"] = *scale
@@ -266,18 +298,26 @@ func runVoxelBuildTree(args []string) error {
 		params["file"] = *file
 	}
 
-	foliage := map[string]any{"style": *style, "seed": *seed}
-	if *foliageAtlas != "" {
+	foliage := map[string]any{}
+	if explicit["style"] {
+		foliage["style"] = *style
+	}
+	if explicit["seed"] {
+		foliage["seed"] = *seed
+	}
+	if explicit["foliage-grid"] {
 		cols, rows, err := parseAtlasGrid(*foliageGrid)
 		if err != nil {
 			return fmt.Errorf("%s --foliage-grid: %w", command, err)
 		}
+		foliage["grid"] = []int{cols, rows}
+	}
+	if *foliageAtlas != "" {
 		img, err := voxelexport.ReadImage(*foliageAtlas)
 		if err != nil {
 			return fmt.Errorf("%s --foliage-atlas: %w", command, err)
 		}
 		foliage["atlas"] = filepath.Base(*foliageAtlas)
-		foliage["grid"] = []int{cols, rows}
 		params["foliageAtlas"] = voxelexport.PixelsOf(img)
 	}
 	if *cardSize != "" {
@@ -292,7 +332,7 @@ func runVoxelBuildTree(args []string) error {
 		}
 		foliage["card_size"] = []float64{w, h}
 	}
-	if *cardsPerClump > 0 {
+	if explicit["cards-per-clump"] && *cardsPerClump > 0 {
 		foliage["cards_per_clump"] = *cardsPerClump
 	}
 	if *aoGradient != "" {
@@ -307,36 +347,37 @@ func runVoxelBuildTree(args []string) error {
 		}
 		foliage["ao_gradient"] = []float64{lo, hi}
 	}
-	// Only send foliage override if either CLI atlas was given or the model declares foliage.
-	hasModelFoliage := false
-	for _, m := range doc.Models {
-		if (*model == "" || m.ID == *model) && m.JSON["foliage"] != nil {
-			hasModelFoliage = true
-			break
-		}
-	}
-	if *foliageAtlas != "" || hasModelFoliage {
+	if len(foliage) > 0 && (*foliageAtlas != "" || hasModelFoliage) {
 		params["foliage"] = foliage
 	}
 
-	if *groundSkirt || *skirtTexture != "" {
-		skirt := map[string]any{
-			"enabled": true,
-			"radius":  *skirtRadius,
-			"seed":    *seed,
+	skirtActive := *groundSkirt || *skirtTexture != "" || hasModelSkirt
+	if skirtActive {
+		skirt := map[string]any{}
+		if explicit["ground-skirt"] {
+			skirt["enabled"] = *groundSkirt
 		}
-		if flowers := voxelList(*wildflowers); len(flowers) > 0 {
-			skirt["wildflower_colors"] = flowers
+		if explicit["skirt-radius"] {
+			skirt["radius"] = *skirtRadius
+		}
+		if explicit["seed"] {
+			skirt["seed"] = *seed
+		}
+		if explicit["wildflowers"] {
+			skirt["wildflower_colors"] = voxelList(*wildflowers)
 		}
 		if *skirtTexture != "" {
 			img, err := voxelexport.ReadImage(*skirtTexture)
 			if err != nil {
 				return fmt.Errorf("%s --skirt-texture: %w", command, err)
 			}
+			skirt["enabled"] = true
 			skirt["texture"] = filepath.Base(*skirtTexture)
 			params["groundSkirtTexture"] = voxelexport.PixelsOf(img)
 		}
-		params["groundSkirt"] = skirt
+		if len(skirt) > 0 {
+			params["groundSkirt"] = skirt
+		}
 	}
 
 	var result voxelGlbResult
@@ -779,4 +820,22 @@ func containsText(list []string, sought string) bool {
 		}
 	}
 	return false
+}
+
+func flagSetExplicit(fs *flag.FlagSet) map[string]bool {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return set
+}
+
+func modelHasTreeLayers(doc *voxelkit.Document, modelID string) (hasFoliage, hasSkirt bool) {
+	if doc == nil {
+		return false, false
+	}
+	for _, m := range doc.Models {
+		if modelID == "" || m.ID == modelID {
+			return m.JSON["foliage"] != nil, m.JSON["ground_skirt"] != nil
+		}
+	}
+	return false, false
 }

@@ -37,6 +37,8 @@ export interface GlbOptions {
   groundSkirt?: GroundSkirtSpec;
   /** Optional custom RGBA texture PNG for ground skirt. */
   groundSkirtTexture?: PixelPicture;
+  /** When true (e.g. `build-tree`), fill missing wood shading/pruning fields with tree defaults without overriding authored body.wood. */
+  treeMode?: boolean;
 }
 
 export interface ModelGlb {
@@ -132,10 +134,15 @@ export async function modelGlb(body: ModelBody, set: SurfaceSetSpec | null, pict
 
   const foliageSpec: FoliageLayerSpec | undefined = body.foliage || options.foliage ? { ...body.foliage, ...options.foliage } as FoliageLayerSpec : undefined;
   const skirtSpec: GroundSkirtSpec | undefined = body.groundSkirt || options.groundSkirt ? { ...body.groundSkirt, ...options.groundSkirt } : undefined;
+  const defaultWood: WoodExportSpec | undefined = options.treeMode
+    ? { prune_floating: true, outward_normal_blend: 0.55, root_heel_ao: 0.68, under_canopy_ao: 0.62 }
+    : foliageSpec
+      ? { prune_floating: true }
+      : undefined;
   const woodSpec: WoodExportSpec | undefined =
-    body.wood || options.wood || foliageSpec
+    defaultWood || body.wood || options.wood
       ? {
-          prune_floating: foliageSpec ? true : undefined,
+          ...defaultWood,
           ...body.wood,
           ...options.wood,
         }

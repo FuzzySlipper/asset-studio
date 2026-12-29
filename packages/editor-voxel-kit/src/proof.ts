@@ -323,7 +323,14 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
   }, (path) => (job.images?.[path] ? { url: job.images[path], nearest: false } : null));
   const files = (path: string) => job.images?.[path] ?? null;
   const props = document_.models.length + document_.shapes.length;
-  if (job.model !== undefined || (props && !document_.sets.length)) {
+  const wantDefaultModel =
+    props > 0 &&
+    job.relief === undefined &&
+    job.piece === undefined &&
+    job.style === undefined &&
+    job.kit === undefined &&
+    (!document_.sets.length || job.alphaProof === true);
+  if (job.model !== undefined || wantDefaultModel) {
     const subject = findSubject(document_, job.model);
     const photographer = new Photographer(subject.set, textures, job.light ?? {}, files);
     try {

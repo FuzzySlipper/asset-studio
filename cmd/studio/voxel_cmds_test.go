@@ -307,6 +307,55 @@ func TestVoxelBuildTreeAndGlbProofing(t *testing.T) {
 		t.Fatalf("expected 0 foliage matte warnings on generated tree GLB, got %+v", validated)
 	}
 
+	// Model with authored foliage (domed, seed 42, grid 2x2) and wood (prune_floating: false, outward_normal_blend: 0.25):
+	// build-tree without override flags must preserve authored settings instead of overriding them with defaults,
+	// while explicit --seed / --foliage-grid flags override model-provided atlases in both build-tree and export-glb.
+	const authoredTreeModel = `[
+  {"type": "surface_set", "id": "forest", "surfaces": {"bark": {"color": "#6b4a2f", "roughness": 0.92}}},
+  {"type": "voxel_model", "id": "oak", "surfaces": "forest", "cube": 0.0625, "size": [4, 4, 8],
+    "legend": {"b": "bark"},
+    "wood": {"prune_floating": false, "outward_normal_blend": 0.25, "root_heel_ao": 0.72, "under_canopy_ao": 0.66},
+    "foliage": {"atlas": "leaf_atlas.png", "grid": [2, 2], "style": "domed", "cards_per_clump": 8, "seed": 42},
+    "layers": [
+      {"times": 2, "rows": [".bb.", "bbbb", "bbbb", ".bb."]},
+      {"times": 2, "rows": ["....", ".bb.", ".bb.", "...."]},
+      {"times": 1, "rows": ["b...", ".bb.", ".bb.", "...."]},
+      {"times": 3, "rows": ["....", ".bb.", ".bb.", "...."]}
+    ]}
+]`
+	if err := os.WriteFile(at("oak_authored.json"), []byte(authoredTreeModel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	builtAuthored := runCLI("voxel", "build-tree", at("oak_authored.json"), "--out", at("oak_bt.glb"))
+	exportedAuthored := runCLI("voxel", "export-glb", at("oak_authored.json"), "--out", at("oak_eg.glb"))
+	if builtAuthored["prunedVoxels"] != nil && builtAuthored["prunedVoxels"] != 0.0 {
+		t.Fatalf("build-tree overrode authored wood.prune_floating=false: %+v", builtAuthored)
+	}
+	btBytes, err := os.ReadFile(at("oak_bt.glb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	egBytes, err := os.ReadFile(at("oak_eg.glb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(btBytes, egBytes) {
+		t.Fatalf("build-tree without override flags differed from authored export-glb (%d vs %d bytes); expected authored style/seed/wood preserved", len(btBytes), len(egBytes))
+	}
+	_ = exportedAuthored
+
+	// Explicit --seed and --foliage-grid overrides on model-provided atlas must take effect in BOTH build-tree and export-glb.
+	runCLI("voxel", "build-tree", at("oak_authored.json"), "--out", at("oak_bt_override.glb"), "--seed", "99", "--foliage-grid", "1x1")
+	runCLI("voxel", "export-glb", at("oak_authored.json"), "--out", at("oak_eg_override.glb"), "--seed", "99", "--foliage-grid", "1x1")
+	btOver, _ := os.ReadFile(at("oak_bt_override.glb"))
+	egOver, _ := os.ReadFile(at("oak_eg_override.glb"))
+	if bytes.Equal(btBytes, btOver) {
+		t.Fatalf("build-tree --seed 99 --foliage-grid 1x1 had no effect on model-provided atlas")
+	}
+	if !bytes.Equal(btOver, egOver) {
+		t.Fatalf("build-tree and export-glb produced different GLBs for identical --seed 99 --foliage-grid 1x1 overrides")
+	}
+
 	// Verify alpha & silhouette proofing when embed bundle + headless browser are available.
 	if _, err := os.Stat(filepath.Join(repoRoot, "dist", "embed", "voxel-kit-lab.bundle.mjs")); err == nil {
 		cmd := exec.Command(bin, "voxel", "render", at("oak.glb"), "--out", at("oak_proof.png"), "--json")
@@ -325,6 +374,60 @@ func TestVoxelBuildTreeAndGlbProofing(t *testing.T) {
 		}
 		if rdoc["kind"] != "glb" || rdoc["ok"] != true {
 			t.Fatalf("unexpected glb proof result: %+v", rdoc)
+		}
+
+		// Explicit --alpha-proof on a JSON file with both surface_set and voxel_model (no --model flag)
+		// must select the default model and include the sky + checkerboard/black alpha panels (not overview).
+		cmd2 := exec.Command(bin, "voxel", "render", at("oak_authored.json"), "--alpha-proof", "--out", at("oak_alpha.png"), "--json")
+		cmd2.Dir = repoRoot
+		cmd2.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out2, err := cmd2.CombinedOutput()
+		if err != nil {
+			t.Fatalf("voxel render oak_authored.json --alpha-proof failed: %v\n%s", err, out2)
+		}
+		var rdoc2 map[string]any
+		if err := json.Unmarshal(out2, &rdoc2); err != nil {
+			t.Fatalf("alpha-proof JSON: %v\n%s", err, out2)
+		}
+		if rdoc2["kind"] != "model" || rdoc2["subject"] != "oak" {
+			t.Fatalf("expected --alpha-proof on oak_authored.json to render model 'oak', got %+v", rdoc2)
+		}
+		// Alpha proof sheet has 4 rows of 380px tiles: 2 standard model rows + sky row + alpha checkerboard/black/silhouette row (height = 1772px).
+		if h, _ := rdoc2["height"].(float64); h < 1600 {
+			t.Fatalf("expected --alpha-proof sheet to include sky + alpha proof rows (height >= 1600), got height=%v (%+v)", h, rdoc2)
+		}
+		// Directly verify the zoomed checkerboard (#b8bcc4 / #6c737e) and pure-black (#000000) alpha proof panels appear on the bottom row.
+		alphaRaw, err := os.ReadFile(at("oak_alpha.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		alphaImg, err := png.Decode(bytes.NewReader(alphaRaw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ab := alphaImg.Bounds()
+		rowTop := ab.Max.Y - 16 - 380
+		foundCheckerLight, foundCheckerDark, foundPureBlack := false, false, false
+		for y := rowTop + 4; y < rowTop+36; y++ {
+			for x := 16 + 4; x < 16+36; x++ {
+				r, g, b, _ := alphaImg.At(x, y).RGBA()
+				r8, g8, b8 := uint8(r>>8), uint8(g>>8), uint8(b>>8)
+				if r8 == 0xb8 && g8 == 0xbc && b8 == 0xc4 {
+					foundCheckerLight = true
+				}
+				if r8 == 0x6c && g8 == 0x73 && b8 == 0x7e {
+					foundCheckerDark = true
+				}
+			}
+			for x := 16 + 380 + 16 + 4; x < 16+380+16+36; x++ {
+				r, g, b, _ := alphaImg.At(x, y).RGBA()
+				if r == 0 && g == 0 && b == 0 {
+					foundPureBlack = true
+				}
+			}
+		}
+		if !foundCheckerLight || !foundCheckerDark || !foundPureBlack {
+			t.Fatalf("expected checkerboard and pure-black alpha proof panels in bottom row (light=%v dark=%v black=%v)", foundCheckerLight, foundCheckerDark, foundPureBlack)
 		}
 	}
 }

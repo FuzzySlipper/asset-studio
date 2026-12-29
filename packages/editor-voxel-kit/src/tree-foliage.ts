@@ -553,8 +553,9 @@ export function buildFoliageCards(
           const py = ccy + yShare * ry;
           const pz = ccz + Math.sin(theta) * rz * rShare;
 
-          // Horizontal tangent right vector around the clump perimeter
-          const right: [number, number, number] = [-Math.sin(theta), 0, Math.cos(theta)];
+          // Horizontal tangent right vector around the clump perimeter, oriented so cross(right, up)
+          // points upward (+cos(pitch) Y) and outward (+sin(pitch) radial) on the sun-facing top face.
+          const right: [number, number, number] = [Math.sin(theta), 0, -Math.cos(theta)];
           // Outward radial vector in XZ
           const outX = Math.cos(theta);
           const outZ = Math.sin(theta);

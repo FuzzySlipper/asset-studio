@@ -111,6 +111,7 @@ async function exportGlb(
     foliageAtlas?: Sent;
     groundSkirt?: GroundSkirtSpec;
     groundSkirtTexture?: Sent;
+    treeMode?: boolean;
   },
 ) {
   const subject = findSubject(documentOf(job), job.subject, job.cube);
@@ -136,6 +137,7 @@ async function exportGlb(
     foliageAtlas,
     groundSkirt: skirtSpec,
     groundSkirtTexture,
+    treeMode: job.treeMode,
   });
   const { bytes, ...rest } = glb;
   if (job.out) fs.writeFileSync(job.out, bytes);

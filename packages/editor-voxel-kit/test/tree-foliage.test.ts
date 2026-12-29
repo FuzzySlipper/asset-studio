@@ -124,13 +124,38 @@ describe('hybrid micro-voxel tree + foliage-card exporter', () => {
 
     const clumps = [{ center: [0, 1.2, 0] as [number, number, number], radius: [0.6, 0.4, 0.6] as [number, number, number] }];
     for (const style of ['cascading', 'domed'] as const) {
-      const cards = buildFoliageCards(clumps, { atlas: 'leaves.png', grid: [2, 2], style, cards_per_clump: 12, ao_gradient: [0.55, 1.0], seed: 7 }, 32, 32);
-      expect(cards.cardCount).toBe(12);
-      expect(cards.indices.length).toBe(12 * 6);
+      const cards = buildFoliageCards(clumps, { atlas: 'leaves.png', grid: [2, 2], style, cards_per_clump: 14, ao_gradient: [0.55, 1.0], seed: 7 }, 32, 32);
+      expect(cards.cardCount).toBe(14);
+      expect(cards.indices.length).toBe(14 * 6);
       // Normals are unit-length spherical canopy normals.
       for (let i = 0; i < cards.normals.length; i += 3) {
         expect(Math.hypot(cards.normals[i], cards.normals[i + 1], cards.normals[i + 2])).toBeCloseTo(1, 4);
       }
+      // Every triangle's geometric winding must face outward (matching summed spherical shading normals)
+      // and for cascading cards every front face must point upward (+Y) so Three.js never backface-flips sunlit tops.
+      let opposingTriangles = 0;
+      let downwardCascading = 0;
+      for (let ti = 0; ti < cards.indices.length; ti += 3) {
+        const i0 = cards.indices[ti];
+        const i1 = cards.indices[ti + 1];
+        const i2 = cards.indices[ti + 2];
+        const e1x = cards.positions[i1 * 3] - cards.positions[i0 * 3];
+        const e1y = cards.positions[i1 * 3 + 1] - cards.positions[i0 * 3 + 1];
+        const e1z = cards.positions[i1 * 3 + 2] - cards.positions[i0 * 3 + 2];
+        const e2x = cards.positions[i2 * 3] - cards.positions[i0 * 3];
+        const e2y = cards.positions[i2 * 3 + 1] - cards.positions[i0 * 3 + 1];
+        const e2z = cards.positions[i2 * 3 + 2] - cards.positions[i0 * 3 + 2];
+        const gx = e1y * e2z - e1z * e2y;
+        const gy = e1z * e2x - e1x * e2z;
+        const gz = e1x * e2y - e1y * e2x;
+        const sx = cards.normals[i0 * 3] + cards.normals[i1 * 3] + cards.normals[i2 * 3];
+        const sy = cards.normals[i0 * 3 + 1] + cards.normals[i1 * 3 + 1] + cards.normals[i2 * 3 + 1];
+        const sz = cards.normals[i0 * 3 + 2] + cards.normals[i1 * 3 + 2] + cards.normals[i2 * 3 + 2];
+        if (gx * sx + gy * sy + gz * sz <= 0) opposingTriangles += 1;
+        if (style === 'cascading' && gy <= 0) downwardCascading += 1;
+      }
+      expect(opposingTriangles).toBe(0);
+      expect(downwardCascading).toBe(0);
       // Vertical AO gradient stays within [0.55, 1.0].
       let minAo = Infinity;
       let maxAo = -Infinity;
