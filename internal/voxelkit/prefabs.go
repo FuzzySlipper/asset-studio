@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/FuzzySlipper/asset-studio/internal/formats/glb"
+	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 )
 
 // Overlays are prefabs and effects of the game that the lab shows on a model, such as leaves on a trunk. They are in the
@@ -349,7 +352,7 @@ func (c checker) checkOverlays(d *Document, spec map[string]any) {
 	}
 }
 
-// checkShown warns of what an overlay would show and the lab has not.
+// checkShown warns of what an overlay would show and the lab has not, and lints foliage GLBs and alpha-cutout atlases.
 func (c checker) checkShown(prefabs *PrefabFile, one PrefabDefinition, at string, seen map[string]bool) {
 	id := text(one.JSON["id"])
 	if seen[id] {
@@ -359,6 +362,42 @@ func (c checker) checkShown(prefabs *PrefabFile, one PrefabDefinition, at string
 	for _, path := range one.files() {
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			c.warn(at, "There is no %s, which '%s' shows.", path, id)
+		} else if strings.EqualFold(filepath.Ext(path), ".glb") {
+			if matWarns, err := glb.LintFoliageFile(path); err == nil {
+				for _, mw := range matWarns {
+					c.warn(at, "%s (%s): %s", filepath.Base(path), id, mw.Message)
+				}
+			}
+		}
+	}
+	if one.JSON["type"] == kindPrefab {
+		materials, _ := one.JSON["materials"].(map[string]any)
+		for _, matName := range names(materials) {
+			mat, _ := materials[matName].(map[string]any)
+			isFoliage := mat["foliage_lighting"] == true
+			isMask := text(mat["alpha_mode"]) == "mask"
+			if !isFoliage && !isMask {
+				continue
+			}
+			if r, ok := numberOf(mat["roughness"]); ok && r < 0.95 {
+				c.warn(at, "'%s' foliage/mask material %q sets roughness=%.2f (< 0.95); matte foliage should use roughness >= 0.95.", id, matName, r)
+			}
+			if m, ok := numberOf(mat["metalness"]); ok && m > 0 {
+				c.warn(at, "'%s' foliage/mask material %q sets metalness=%.2f (> 0); matte foliage should use metalness 0.", id, matName, m)
+			}
+			if texID := text(mat["texture"]); texID != "" {
+				if texDef := prefabs.Find(kindAsset, texID); texDef != nil {
+					for _, texPath := range texDef.files() {
+						if strings.EqualFold(filepath.Ext(texPath), ".png") {
+							if rep, err := imgops.LintAtlasFile(texPath, imgops.AtlasLintOptions{Cols: 1, Rows: 1, MinGutter: 2}); err == nil {
+								for _, w := range rep.Warnings {
+									c.warn(at, "%s (%s.%s): %s", filepath.Base(texPath), id, matName, w)
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	for _, sought := range shownBy(one.JSON) {

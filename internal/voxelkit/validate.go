@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
+
+var hexColor = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
 
 // MaxBorder is the widest border the Engine takes, in half cubes.
 const MaxBorder = 8
@@ -251,6 +254,7 @@ func (c checker) checkSet(d *Document, set map[string]any) {
 		default:
 			c.problem(path+".relief", "\"relief\" is the name of a relief or an object with a \"picture\".")
 		}
+		c.checkSurfaceFields(surface, path)
 		c.checkWorn(reliefs, surfaces, surface, path)
 		if texture, _ := c.text(surface, "texture", path, false); texture != "" {
 			if picture, known := d.Textures[localID(texture)]; known {
@@ -265,6 +269,88 @@ func (c checker) checkSet(d *Document, set map[string]any) {
 	for _, name := range names(reliefs) {
 		if !used[name] {
 			c.warn(".reliefs."+name, "No surface of this set has it.")
+		}
+	}
+}
+
+// checkSurfaceFields matches `tales module validate` checks on surface_set entries, including tone-gated fields
+// such as "metalness" (which is only read by the voxel_tones shader when "tones" is present).
+func (c checker) checkSurfaceFields(surface map[string]any, path string) {
+	if color, there := c.text(surface, "color", path, false); there && !hexColor.MatchString(color) {
+		c.problem(path+".color", "'%s' is not a colour as #rgb or #rrggbb.", color)
+	}
+	glow, hasGlow := c.text(surface, "glow", path, false)
+	if hasGlow && !hexColor.MatchString(glow) {
+		c.problem(path+".glow", "'%s' is not a colour as #rgb or #rrggbb.", glow)
+	}
+	glowPicture := false
+	if raw, there := surface["glow_picture"]; there {
+		var ok bool
+		if glowPicture, ok = raw.(bool); !ok {
+			c.problem(path+".glow_picture", "\"glow_picture\" is true or false.")
+		} else if glowPicture && text(surface["texture"]) == "" {
+			c.warn(path+".glow_picture", "\"glow_picture\" has no effect without \"texture\".")
+		}
+	}
+	if strength, there := c.number(surface, "glow_strength", path); there {
+		if strength < 0 {
+			c.problem(path+".glow_strength", "glow_strength is 0 or more, not %g.", strength)
+		}
+		if !hasGlow && !glowPicture {
+			c.warn(path+".glow_strength", "\"glow_strength\" has no effect without \"glow\" or \"glow_picture\".")
+		}
+	}
+	if roughness, there := c.number(surface, "roughness", path); there && (roughness < 0 || roughness > 1) {
+		c.problem(path+".roughness", "roughness runs from 0 to 1, not %g.", roughness)
+	}
+	if sizeVal, there := surface["size"]; there {
+		list, ok := sizeVal.([]any)
+		valid := ok && len(list) == 2
+		for i := 0; valid && i < 2; i++ {
+			n, numOK := numberOf(list[i])
+			if !numOK || n <= 0 {
+				valid = false
+			}
+		}
+		if !valid {
+			c.problem(path+".size", "\"size\" is a list of two numbers above 0.")
+		}
+	}
+
+	tones, hasTones := c.object(surface, "tones", path, false)
+	if metalness, there := c.number(surface, "metalness", path); there {
+		if metalness < 0 || metalness > 1 {
+			c.problem(path+".metalness", "metalness runs from 0 to 1, not %g.", metalness)
+		}
+		if _, tonesKeyPresent := surface["tones"]; !tonesKeyPresent {
+			c.problem(path+".metalness", "Only a surface with \"tones\" reads \"metalness\".")
+		}
+	}
+	if hasTones {
+		c.checkTones(tones, path+".tones")
+	}
+}
+
+func (c checker) checkTones(tones map[string]any, path string) {
+	for _, field := range []string{"cube", "patch", "stretch", "grain"} {
+		if v, there := c.number(tones, field, path); there && v < 0 {
+			c.problem(path+"."+field, "%s is 0 or more, not %g.", field, v)
+		}
+	}
+	for _, field := range []string{"grime_amount", "odd_share", "odd_clump"} {
+		if v, there := c.number(tones, field, path); there && (v < 0 || v > 1) {
+			c.problem(path+"."+field, "%s runs from 0 to 1, not %g.", field, v)
+		}
+	}
+	if stretchSize, there := c.number(tones, "stretch_size", path); there && stretchSize <= 0 {
+		c.problem(path+".stretch_size", "stretch_size is above 0, not %g.", stretchSize)
+	}
+	if patchSize, there := c.pair(tones, "patch_size", path); there && (patchSize[0] < 1 || patchSize[1] < 1) {
+		c.problem(path+".patch_size", "patch_size is at least [1, 1], not [%d, %d].", patchSize[0], patchSize[1])
+	}
+	for _, field := range []string{"dark", "light", "grime", "odd"} {
+		if col, there := c.text(tones, field, path, false); there && !hexColor.MatchString(col) {
+			c.problem(path+"."+field, "'%s' is not a colour as #rgb or #rrggbb.", col)
 		}
 	}
 }

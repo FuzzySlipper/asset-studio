@@ -1,7 +1,7 @@
 /** Styles: a wall dressed with all a style has, floor and ceiling before it, and the list of its pieces. */
 import { button, check, coalesced, fill, h, options } from './dom.js';
 import type { LabContext, LabTab } from './lab.js';
-import { firstSurface, partsOf } from './model.js';
+import { defaultWallSurface, partsOf } from './model.js';
 import { bayScene } from './scenes.js';
 import { StageRow, type ViewState } from './view.js';
 
@@ -66,7 +66,8 @@ export class StyleTab implements LabTab {
     this.editor.classList.toggle('blank', !this.id || !set);
     if (!this.id || !set) return this.id;
     const names = Object.keys(set.spec.surfaces);
-    const kept = (name: string | null) => (name && names.includes(name) ? name : firstSurface(set.spec));
+    const fallback = defaultWallSurface(this.lab.document, this.lab.kit?.spec ?? null, set.spec, styles[this.id]);
+    const kept = (name: string | null) => (name && names.includes(name) ? name : fallback);
     options(this.walls, names, kept(this.wall));
     options(this.floors, names, kept(this.floor ?? this.wall));
     this.title.textContent = this.id;

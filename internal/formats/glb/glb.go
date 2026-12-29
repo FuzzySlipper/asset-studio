@@ -28,6 +28,7 @@ type Report struct {
 	JointCount     int      `json:"jointCount"`
 	Animations     []string `json:"animations"`
 	Generator      string   `json:"generator,omitempty"`
+	Warnings       []string `json:"warnings,omitempty"`
 }
 
 type gltfDoc struct {
@@ -132,6 +133,12 @@ func InspectBytes(data []byte) (*Report, error) {
 			name = fmt.Sprintf("clip_%d", i)
 		}
 		rep.Animations = append(rep.Animations, name)
+	}
+	if matWarns, err := lintFoliageJSON(jsonChunk); err == nil && len(matWarns) > 0 {
+		rep.Warnings = make([]string, 0, len(matWarns))
+		for _, w := range matWarns {
+			rep.Warnings = append(rep.Warnings, w.Message)
+		}
 	}
 	return rep, nil
 }

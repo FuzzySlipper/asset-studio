@@ -151,3 +151,79 @@ func glbJSON(t *testing.T, path string) map[string]any {
 	}
 	return root
 }
+
+func TestVoxelValidateGlbAtlasAndImgOpsLintDilate(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+
+	// 1. Create a 2x2 leaf atlas with boundary bleed, isolated 1px island, and undilated black edges.
+	atlas := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	leaf := color.NRGBA{R: 50, G: 140, B: 45, A: 255}
+	for y := 4; y < 12; y++ {
+		for x := 4; x < 12; x++ {
+			atlas.SetNRGBA(x, y, leaf)
+		}
+	}
+	atlas.SetNRGBA(16, 6, leaf) // touches quadrant x=16 AND isolated
+	f, err := os.Create(at("leaves.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, atlas); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	runCLI := func(args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(bin, append(args, "--json")...)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v failed: %v\n%s", args, err, out)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatalf("%v JSON: %v\n%s", args, err, out)
+		}
+		return doc
+	}
+
+	// studio voxel validate leaves.png --grid 2x2 --gutter 2 flags warnings.
+	vAtlas := runCLI("voxel", "validate", at("leaves.png"), "--grid", "2x2", "--gutter", "2")
+	if warns, _ := vAtlas["warnings"].([]any); len(warns) < 2 {
+		t.Fatalf("expected atlas lint warnings from voxel validate, got %+v", vAtlas)
+	}
+
+	// studio imgops lint-atlas --despeckle --dilate-rgb fixes it.
+	fixed := runCLI("imgops", "lint-atlas", at("leaves.png"), "--grid", "2x2", "--gutter", "2", "--despeckle", "--dilate-rgb", "--out", at("leaves_fixed.png"))
+	if fixed["removedIslands"] != 1.0 || fixed["dilated"] != true {
+		t.Fatalf("unexpected lint-atlas fix result: %+v", fixed)
+	}
+	vFixed := runCLI("voxel", "validate", at("leaves_fixed.png"), "--grid", "2x2", "--gutter", "2")
+	if vFixed["pass"] != true {
+		t.Fatalf("expected fixed atlas to pass voxel validate, got %+v", vFixed)
+	}
+
+	// 2. Write a minimal GLB with non-matte alpha-masked foliage material and verify voxel validate catches it.
+	jsonBody := []byte(`{"asset":{"version":"2.0"},"materials":[{"name":"foliage","alphaMode":"MASK","pbrMetallicRoughness":{"roughnessFactor":0.6,"metallicFactor":0.2}}]}`)
+	for len(jsonBody)%4 != 0 {
+		jsonBody = append(jsonBody, ' ')
+	}
+	var glbBuf bytes.Buffer
+	_ = binary.Write(&glbBuf, binary.LittleEndian, uint32(0x46546C67))
+	_ = binary.Write(&glbBuf, binary.LittleEndian, uint32(2))
+	_ = binary.Write(&glbBuf, binary.LittleEndian, uint32(12+8+len(jsonBody)))
+	_ = binary.Write(&glbBuf, binary.LittleEndian, uint32(len(jsonBody)))
+	_ = binary.Write(&glbBuf, binary.LittleEndian, uint32(0x4E4F534A))
+	glbBuf.Write(jsonBody)
+	if err := os.WriteFile(at("shiny_tree.glb"), glbBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vGlb := runCLI("voxel", "validate", at("shiny_tree.glb"))
+	if warns, _ := vGlb["warnings"].([]any); len(warns) != 2 {
+		t.Fatalf("expected 2 matte foliage warnings for shiny_tree.glb, got %+v", vGlb)
+	}
+}

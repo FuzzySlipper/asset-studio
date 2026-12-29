@@ -454,6 +454,35 @@ export function firstSurface(set: SurfaceSetSpec): string {
   return names.find((name) => !worn.has(name)) ?? names[0] ?? 'main';
 }
 
+/**
+ * Default wall/`main` surface for a kit/style preview: checks `style.materials.main`, then `kit.materials.main`,
+ * then a matching tileset's `surfaces.wall`, before falling back to the surface set's first surface.
+ */
+export function defaultWallSurface(
+  document: KitDocument | null,
+  kit: VoxelKitSpec | null,
+  set: SurfaceSetSpec,
+  style?: StyleSpec | null,
+): string {
+  const valid = (name: string | undefined): string | null => (name && Object.hasOwn(set.surfaces, name) ? name : null);
+  const fromStyle = valid(style?.materials?.main);
+  if (fromStyle) return fromStyle;
+  const fromKit = valid(kit?.materials?.main);
+  if (fromKit) return fromKit;
+  if (document) {
+    const tileset =
+      (kit && document.allTilesets.find((one) => one.spec.kit && localId(one.spec.kit) === kit.id && valid(one.spec.surfaces?.wall))) ??
+      document.allTilesets.find((one) => {
+        if (!valid(one.spec.surfaces?.wall)) return false;
+        if (one.spec.surface_set) return localId(one.spec.surface_set) === set.id;
+        return !kit || !one.spec.kit || localId(one.spec.kit) === kit.id;
+      });
+    const fromTileset = valid(tileset?.spec.surfaces?.wall);
+    if (fromTileset) return fromTileset;
+  }
+  return firstSurface(set);
+}
+
 /** What a style is made up of, part by part. */
 export function partsOf(style: StyleSpec): { part: string; pieces: { piece: string; note: string }[] }[] {
   const one = (piece: string | undefined, note = '') => (piece ? [{ piece, note }] : []);

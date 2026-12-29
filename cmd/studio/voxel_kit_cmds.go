@@ -9,15 +9,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FuzzySlipper/asset-studio/internal/formats/glb"
+	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
 )
 
 const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
 
-  validate <file.json> [--surfaces FILE] [--json]
+  validate <file.json|model.glb|atlas.png> [--surfaces FILE] [--grid CxR] [--gutter N] [--json]
       Check voxel_model, voxel_kit, voxel_tileset, prop_set and surface_set definitions, and the prop_shapes of areas.
-      What they name or extend may be in another JSON file of the same folder or module, or in the module beside it that
-      the reference names.
+      Also lints standalone .glb alpha-masked foliage materials (matte roughness/metalness) and .png alpha-cutout atlases
+      (cell boundary gutters, isolated 1px alpha islands, and RGB edge dilation).
   render <file.json> --out sheet.png [--model ID | --relief ID | --piece ID | --style ID] [--json]
          [--ref IMAGE] [--ref-side IMAGE] [--ref-back IMAGE] [--ref-top IMAGE] [--refs] [--surfaces FILE]
          [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--no-overlays] [--seed N]
@@ -104,16 +106,104 @@ func runVoxelKit(args []string) error {
 	}
 }
 
+func parseAtlasGrid(spec string) (int, int, error) {
+	spec = strings.TrimSpace(strings.ToLower(spec))
+	if spec == "" {
+		return 1, 1, nil
+	}
+	parts := strings.Split(spec, "x")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("expected CxR grid such as 2x2, got %q", spec)
+	}
+	c, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	r, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || c < 1 || r < 1 {
+		return 0, 0, fmt.Errorf("expected positive CxR grid such as 2x2, got %q", spec)
+	}
+	return c, r, nil
+}
+
 func runVoxelKitValidate(args []string) error {
-	flags, pos := splitFlagsAndPositionals(args, takesValues("surfaces"))
+	flags, pos := splitFlagsAndPositionals(args, takesValues("surfaces", "grid", "gutter"))
 	fs := flag.NewFlagSet("voxel validate", flag.ExitOnError)
 	surfaces := fs.String("surfaces", "", "File with the surface set, where it is not found by itself")
+	grid := fs.String("grid", "", "Atlas cell grid CxR when validating a .png atlas (e.g. 2x2; default 1x1)")
+	gutter := fs.Int("gutter", 2, "Minimum transparent cell gutter in pixels when validating a .png atlas")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flags)
 	if len(pos) != 1 {
 		return fmt.Errorf("validate: expected one file")
 	}
-	doc, err := voxelkit.LoadWith(pos[0], voxelkit.Options{Surfaces: *surfaces})
+	target := pos[0]
+	switch strings.ToLower(filepath.Ext(target)) {
+	case ".glb":
+		rep, err := glb.InspectFile(target)
+		if err != nil {
+			if *asJSON {
+				_ = writeJSON(map[string]any{"ok": false, "error": err.Error()})
+				os.Exit(1)
+			}
+			return err
+		}
+		matWarns, _ := glb.LintFoliageFile(target)
+		warnings := make([]voxelkit.Problem, 0, len(matWarns))
+		for _, mw := range matWarns {
+			warnings = append(warnings, voxelkit.Problem{
+				File:    target,
+				Path:    fmt.Sprintf("$.materials[%d]", mw.Index),
+				Message: mw.Message,
+			})
+		}
+		if *asJSON {
+			return writeJSON(map[string]any{
+				"ok":       true,
+				"file":     target,
+				"glb":      rep,
+				"problems": []voxelkit.Problem{},
+				"warnings": warnings,
+			})
+		}
+		for _, w := range warnings {
+			fmt.Printf("warning %s %s\n    %s\n", filepath.Base(w.File), w.Path, w.Message)
+		}
+		fmt.Printf("GLB %s: %d meshes, %d tris, %d materials: 0 problems, %d warnings\n",
+			filepath.Base(target), rep.MeshCount, rep.TriangleCount, rep.MaterialCount, len(warnings))
+		return nil
+
+	case ".png":
+		cols, rows, err := parseAtlasGrid(*grid)
+		if err != nil {
+			return fmt.Errorf("validate: --grid: %w", err)
+		}
+		rep, err := imgops.LintAtlasFile(target, imgops.AtlasLintOptions{Cols: cols, Rows: rows, MinGutter: *gutter})
+		if err != nil {
+			if *asJSON {
+				_ = writeJSON(map[string]any{"ok": false, "error": err.Error()})
+				os.Exit(1)
+			}
+			return err
+		}
+		warnings := make([]voxelkit.Problem, 0, len(rep.Warnings))
+		for _, msg := range rep.Warnings {
+			warnings = append(warnings, voxelkit.Problem{File: target, Path: "$", Message: msg})
+		}
+		if *asJSON {
+			return writeJSON(map[string]any{
+				"ok":       true,
+				"pass":     rep.Pass,
+				"atlas":    rep,
+				"problems": []voxelkit.Problem{},
+				"warnings": warnings,
+			})
+		}
+		for _, w := range warnings {
+			fmt.Printf("warning %s\n    %s\n", filepath.Base(w.File), w.Message)
+		}
+		fmt.Printf("atlas %s (%dx%d, grid %dx%d, gutter %dpx): %d warnings\n",
+			filepath.Base(target), rep.Width, rep.Height, rep.Cols, rep.Rows, rep.MinGutter, len(warnings))
+		return nil
+	}
+	doc, err := voxelkit.LoadWith(target, voxelkit.Options{Surfaces: *surfaces})
 	if err != nil {
 		if *asJSON {
 			_ = writeJSON(map[string]any{"ok": false, "error": err.Error()})

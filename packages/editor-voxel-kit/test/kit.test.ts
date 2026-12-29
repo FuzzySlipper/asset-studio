@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   VoxelPiece,
   bayScene,
+  defaultWallSurface,
   firstStyleOf,
   frontOf,
   meshFaces,
@@ -117,5 +118,51 @@ describe('scenes', () => {
     }
     // The volume its triangles enclose is that of its half cubes, which holds only for a closed mesh wound outward.
     expect(volume).toBeCloseTo(count(sceneHalves(scene, set, true).cells) * 0.0625 ** 3, 5);
+  });
+
+  it('resolves default wall surface from style/kit materials.main and tileset surfaces.wall before firstSurface', () => {
+    const multiSet: SurfaceSetSpec = {
+      type: 'surface_set',
+      id: 'w7_set',
+      surfaces: { maze_brick: {}, town_cobble: {}, keep_stone: {}, style_plaster: {} },
+    };
+    const townKit: VoxelKitSpec = {
+      type: 'voxel_kit',
+      id: 'w7_town_kit',
+      surfaces: 'w7_set',
+      materials: { main: 'town_cobble' },
+      pieces: { wall: { rows: ['#'], legend: { '#': [{ from: 0, to: 1, surface: 'main' }] } } },
+      styles: {
+        w7_town: {},
+        w7_plaster: { materials: { main: 'style_plaster' } },
+      },
+    };
+    const bareKit: VoxelKitSpec = {
+      type: 'voxel_kit',
+      id: 'w7_keep_kit',
+      surfaces: 'w7_set',
+      pieces: { wall: { rows: ['#'], legend: { '#': [{ from: 0, to: 1, surface: 'main' }] } } },
+      styles: { w7_keep: {} },
+    };
+    const doc = readKitDocument([
+      {
+        path: 'w7.json',
+        text: JSON.stringify([
+          multiSet,
+          townKit,
+          bareKit,
+          { type: 'voxel_tileset', id: 'keep_tiles', name: 'Keep', kit: 'w7_keep_kit', surfaces: { wall: 'keep_stone' } },
+        ]),
+      },
+    ]);
+    // Kit materials.main overrides firstSurface (maze_brick -> town_cobble).
+    expect(defaultWallSurface(doc, townKit, multiSet, townKit.styles.w7_town)).toBe('town_cobble');
+    // Style materials.main takes highest precedence over kit materials.main.
+    expect(defaultWallSurface(doc, townKit, multiSet, townKit.styles.w7_plaster)).toBe('style_plaster');
+    // Tileset surfaces.wall applies when kit does not declare materials.main.
+    expect(defaultWallSurface(doc, bareKit, multiSet, bareKit.styles.w7_keep)).toBe('keep_stone');
+    // bayScene uses kit.materials.main automatically when options.wall is omitted.
+    const townBay = bayScene(townKit, multiSet, 'w7_town', { length: 2, worn: false })!;
+    expect(townBay.surfaces[0]).toBe('town_cobble');
   });
 });

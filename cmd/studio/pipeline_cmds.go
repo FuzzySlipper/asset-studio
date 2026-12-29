@@ -551,6 +551,9 @@ func runGLB(args []string) error {
 		}
 		fmt.Printf("GLB v%d: %d meshes, %d verts, %d tris, %d joints, %d clips (%d bytes)\n",
 			rep.Version, rep.MeshCount, rep.VertexCount, rep.TriangleCount, rep.JointCount, len(rep.Animations), rep.TotalBytes)
+		for _, w := range rep.Warnings {
+			fmt.Printf("  warning: %s\n", w)
+		}
 		return nil
 
 	case "palette-cells":
@@ -590,7 +593,7 @@ func runGLB(args []string) error {
 }
 
 func runImgOps(args []string) error {
-	const usage = "usage: studio imgops <cutout|sheet|montage|batch-expand> [flags]"
+	const usage = "usage: studio imgops <cutout|sheet|montage|batch-expand|lint-atlas|dilate-rgb> [flags]"
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -600,12 +603,26 @@ func runImgOps(args []string) error {
 	outPath := fs.String("out", "", "Output file path")
 	tol := fs.Int("tolerance", 12, "Flood cutout RGB tolerance")
 	cols := fs.Int("cols", 0, "Grid columns (0=auto)")
+	rows := fs.Int("rows", 0, "Grid rows (0=auto)")
+	grid := fs.String("grid", "", "Atlas grid as CxR (e.g. 2x2)")
+	gutter := fs.Int("gutter", 2, "Minimum transparent gutter around every atlas cell edge (px)")
+	dilateRGB := fs.Bool("dilate-rgb", false, "Flood-fill transparent texels with nearest opaque RGB while preserving strict binary alpha")
+	despeckle := fs.Bool("despeckle", false, "Strip isolated 1px alpha islands before dilation")
+	threshold := fs.Int("threshold", 128, "Binary alpha cutoff threshold [1..255] for --dilate-rgb")
+	iterations := fs.Int("iterations", 0, "RGB dilation rings (0 = flood-fill all transparent pixels)")
+	padding := fs.Int("padding", 2, "Cell padding in pixels for sheet packing")
 	thumb := fs.Int("thumb", 128, "Contact sheet thumbnail size")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	flagArgs, posArgs := splitFlagsAndPositionals(args[1:], map[string]bool{
 		"--out": true, "-out": true,
 		"--tolerance": true, "-tolerance": true,
 		"--cols": true, "-cols": true,
+		"--rows": true, "-rows": true,
+		"--grid": true, "-grid": true,
+		"--gutter": true, "-gutter": true,
+		"--threshold": true, "-threshold": true,
+		"--iterations": true, "-iterations": true,
+		"--padding": true, "-padding": true,
 		"--thumb": true, "-thumb": true,
 	})
 	_ = fs.Parse(flagArgs)
@@ -614,25 +631,28 @@ func runImgOps(args []string) error {
 	switch sub {
 	case "cutout":
 		if len(posArgs) < 1 || *outPath == "" {
-			return fmt.Errorf("usage: studio imgops cutout <in.png> --out <out.png> [--tolerance 12]")
+			return fmt.Errorf("usage: studio imgops cutout <in.png> --out <out.png> [--tolerance 12] [--dilate-rgb]")
 		}
 		im, err := imgops.ReadPNG(posArgs[0])
 		if err != nil {
 			return err
 		}
 		res := imgops.Despeckle(imgops.FloodCutout(im, uint8(*tol)), 2)
+		if *dilateRGB {
+			res = imgops.DilateRGB(res, uint8(clampInt(*threshold, 1, 255)), *iterations)
+		}
 		if err := imgops.WritePNG(*outPath, res); err != nil {
 			return err
 		}
 		if *asJSON {
-			return writeJSON(map[string]any{"ok": true, "out": *outPath})
+			return writeJSON(map[string]any{"ok": true, "out": *outPath, "dilated": *dilateRGB})
 		}
 		fmt.Printf("Cutout saved -> %s\n", *outPath)
 		return nil
 
 	case "sheet":
 		if len(posArgs) < 1 || *outPath == "" {
-			return fmt.Errorf("usage: studio imgops sheet <frame1.png ...> --out <sheet.png> [--cols 0]")
+			return fmt.Errorf("usage: studio imgops sheet <frame1.png ...> --out <sheet.png> [--cols 0] [--padding 2] [--dilate-rgb]")
 		}
 		var names []string
 		var imgs []image.Image
@@ -644,9 +664,12 @@ func runImgOps(args []string) error {
 			names = append(names, strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)))
 			imgs = append(imgs, im)
 		}
-		sheet, atlas, err := imgops.PackSpriteSheet(names, imgs, *cols, 2, filepath.Base(*outPath))
+		sheet, atlas, err := imgops.PackSpriteSheet(names, imgs, *cols, *padding, filepath.Base(*outPath))
 		if err != nil {
 			return err
+		}
+		if *dilateRGB {
+			sheet = imgops.DilateRGB(sheet, uint8(clampInt(*threshold, 1, 255)), *iterations)
 		}
 		if err := imgops.WritePNG(*outPath, sheet); err != nil {
 			return err
@@ -655,9 +678,106 @@ func runImgOps(args []string) error {
 		rawAtlas, _ := json.MarshalIndent(atlas, "", "  ")
 		_ = os.WriteFile(jsonPath, append(rawAtlas, '\n'), 0o644)
 		if *asJSON {
-			return writeJSON(map[string]any{"sheet": *outPath, "atlas": jsonPath, "meta": atlas.Meta})
+			return writeJSON(map[string]any{"sheet": *outPath, "atlas": jsonPath, "meta": atlas.Meta, "dilated": *dilateRGB})
 		}
 		fmt.Printf("Packed %d frames -> %s (%dx%d)\n", len(imgs), *outPath, atlas.Meta.Size.W, atlas.Meta.Size.H)
+		return nil
+
+	case "lint-atlas":
+		if len(posArgs) < 1 {
+			return fmt.Errorf("usage: studio imgops lint-atlas <atlas.png> [--grid 2x2 | --cols C --rows R] [--gutter 2] [--dilate-rgb] [--despeckle] [--out fixed.png] [--json]")
+		}
+		c, r := *cols, *rows
+		if *grid != "" {
+			var err error
+			c, r, err = parseAtlasGrid(*grid)
+			if err != nil {
+				return fmt.Errorf("lint-atlas --grid: %w", err)
+			}
+		}
+		if c < 1 {
+			c = 1
+		}
+		if r < 1 {
+			r = 1
+		}
+		im, err := imgops.ReadPNG(posArgs[0])
+		if err != nil {
+			return err
+		}
+		rep := imgops.LintAtlas(posArgs[0], im, imgops.AtlasLintOptions{
+			Cols:      c,
+			Rows:      r,
+			MinGutter: *gutter,
+		})
+		fixedPath := ""
+		removedIslands := 0
+		if *dilateRGB || *despeckle {
+			if *outPath == "" {
+				return fmt.Errorf("lint-atlas: --out FILE.png is required when --dilate-rgb or --despeckle is set")
+			}
+			cur := im
+			if *despeckle {
+				cleaned, n := imgops.StripIsolatedAlpha(cur, 1)
+				cur = cleaned
+				removedIslands = n
+			}
+			if *dilateRGB {
+				cur = imgops.DilateRGB(cur, uint8(clampInt(*threshold, 1, 255)), *iterations)
+			}
+			if err := imgops.WritePNG(*outPath, cur); err != nil {
+				return err
+			}
+			fixedPath = *outPath
+		}
+		if *asJSON {
+			out := map[string]any{"ok": true, "report": rep}
+			if fixedPath != "" {
+				out["out"] = fixedPath
+				out["dilated"] = *dilateRGB
+				out["removedIslands"] = removedIslands
+			}
+			return writeJSON(out)
+		}
+		fmt.Printf("Atlas %s (%dx%d, grid %dx%d, min gutter %dpx): pass=%v\n",
+			posArgs[0], rep.Width, rep.Height, rep.Cols, rep.Rows, rep.MinGutter, rep.Pass)
+		for _, w := range rep.Warnings {
+			fmt.Printf("  warning: %s\n", w)
+		}
+		if fixedPath != "" {
+			fmt.Printf("Fixed atlas saved -> %s (despeckled=%d, dilated=%v)\n", fixedPath, removedIslands, *dilateRGB)
+		}
+		return nil
+
+	case "dilate-rgb":
+		if len(posArgs) < 1 || *outPath == "" {
+			return fmt.Errorf("usage: studio imgops dilate-rgb <in.png> --out <out.png> [--threshold 128] [--iterations 0] [--despeckle] [--json]")
+		}
+		im, err := imgops.ReadPNG(posArgs[0])
+		if err != nil {
+			return err
+		}
+		removedIslands := 0
+		cur := im
+		if *despeckle {
+			cleaned, n := imgops.StripIsolatedAlpha(cur, 1)
+			cur = cleaned
+			removedIslands = n
+		}
+		dilated := imgops.DilateRGB(cur, uint8(clampInt(*threshold, 1, 255)), *iterations)
+		if err := imgops.WritePNG(*outPath, dilated); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(map[string]any{
+				"ok": true, "out": *outPath,
+				"width": dilated.Bounds().Dx(), "height": dilated.Bounds().Dy(),
+				"threshold": clampInt(*threshold, 1, 255), "iterations": *iterations,
+				"removedIslands": removedIslands,
+			})
+		}
+		fmt.Printf("RGB-dilated binary-alpha PNG -> %s (%dx%d, removed %d islands)\n",
+			*outPath, dilated.Bounds().Dx(), dilated.Bounds().Dy(), removedIslands)
 		return nil
 
 	case "montage":
@@ -700,6 +820,16 @@ func runImgOps(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown imgops subcommand %q (expected cutout|sheet|montage|batch-expand)", sub)
+		return fmt.Errorf("unknown imgops subcommand %q (expected cutout|sheet|montage|batch-expand|lint-atlas|dilate-rgb)", sub)
 	}
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }

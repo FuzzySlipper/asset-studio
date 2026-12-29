@@ -4,7 +4,7 @@ import { button, coalesced, fill, h, keepText, options, rebuilt } from './dom.js
 import { imageList } from './image-list.js';
 import { pieceReferences, putLegend, putPieceReferences, putPieceRows, removeLegend } from './edits.js';
 import type { LabContext, LabTab } from './lab.js';
-import { firstSurface, stylesOf, surfaceOfRole, type LayerSpec, type PieceSpec, type StyleSpec } from './model.js';
+import { defaultWallSurface, stylesOf, surfaceOfRole, type LayerSpec, type PieceSpec, type StyleSpec } from './model.js';
 import { GridPainter } from './painter.js';
 import { frontOf } from './piece.js';
 import { pieceScene } from './scenes.js';
@@ -125,7 +125,8 @@ export class PieceTab implements LabTab {
   private worn(): { style: StyleSpec | null; main: string } {
     const [kit, set] = [this.lab.kit!.spec, this.lab.set!.spec];
     const of = this.style && kit.styles[this.style] ? this.style : this.id ? stylesOf(kit, this.id)[0] : undefined;
-    return { style: of ? kit.styles[of] : null, main: this.main && set.surfaces[this.main] ? this.main : firstSurface(set) };
+    const style = of ? kit.styles[of] : null;
+    return { style, main: this.main && set.surfaces[this.main] ? this.main : defaultWallSurface(this.lab.document, kit, set, style) };
   }
 
   private refresh(): void {

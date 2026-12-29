@@ -1,5 +1,6 @@
 /** Proof sheets of a kit, for `studio voxel-kit render` and for posting where nobody can turn the view. */
 import {
+  defaultWallSurface,
   firstStyleOf,
   firstSurface,
   readKitDocument,
@@ -299,7 +300,7 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
       return await overviewSheet(photographer, null, set, job, document_);
     }
     if (job.piece !== undefined) return await pieceSheet(photographer, kit, set, job, job.piece, document_);
-    if (job.style !== undefined) return await styleSheet(photographer, kit, set, job, job.style);
+    if (job.style !== undefined) return await styleSheet(photographer, kit, set, job, job.style, document_);
     return await overviewSheet(photographer, kit, set, job, document_);
   } finally {
     photographer.dispose();
@@ -364,7 +365,7 @@ async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
   if (!spec) throw known('piece', id, Object.keys(kit.pieces));
   const style = job.style !== undefined ? kit.styles[job.style] : firstStyleOf(kit, id);
   if (job.style !== undefined && !style) throw known('style', job.style, Object.keys(kit.styles));
-  const surface = job.surface ?? firstSurface(set);
+  const surface = job.surface ?? defaultWallSurface(document_, kit, set, style);
   const { height } = pieceReferences(document_, kit.id, id);
   const scene = pieceScene(kit, set, id, { style, main: surface, worn: job.worn, foot: height });
   if (!scene) throw new Error(`piece "${id}" has no rows`);
@@ -383,8 +384,10 @@ async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
   return { canvas, kind: 'piece', subject: id, surface, notes: [] };
 }
 
-async function styleSheet(photographer: Photographer, kit: VoxelKitSpec, set: SurfaceSetSpec, job: ProofJob, id: string): Promise<ProofSheet> {
-  const surface = job.surface ?? firstSurface(set);
+async function styleSheet(photographer: Photographer, kit: VoxelKitSpec, set: SurfaceSetSpec, job: ProofJob, id: string, document_: KitDocument): Promise<ProofSheet> {
+  const style = kit.styles[id];
+  if (!style) throw known('style', id, Object.keys(kit.styles));
+  const surface = job.surface ?? defaultWallSurface(document_, kit, set, style);
   const scene = bayScene(kit, set, id, { wall: surface, seed: job.seed, worn: job.worn, ceiling: false });
   if (!scene) throw known('style', id, Object.keys(kit.styles));
   const [front] = await photographer.take(scene, 1160, 620, 'on', [{ azimuthDeg: 0, pitchDeg: 6 }]);
@@ -465,7 +468,7 @@ async function modelSheet(photographer: Photographer, subject: Subject, job: Pro
 }
 
 async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | null, set: SurfaceSetSpec, job: ProofJob, document_: KitDocument): Promise<ProofSheet> {
-  const surface = job.surface ?? firstSurface(set);
+  const surface = job.surface ?? defaultWallSurface(document_, kit, set);
   const tiles: Tile[] = [];
   const edge = 190;
   for (const [id, relief] of Object.entries(set.reliefs ?? {})) {

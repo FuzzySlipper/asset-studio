@@ -4,7 +4,7 @@ import { Palette, VoxelGrid, type Size3 } from './grid.js';
 import {
   CELL_METRES,
   DEFAULT_RESOLUTION,
-  firstSurface,
+  defaultWallSurface,
   reliefOf,
   surfaceOfRole,
   type StyleSpec,
@@ -293,7 +293,7 @@ export function pieceScene(kit: VoxelKitSpec, set: SurfaceSetSpec, id: string, o
   const width = Math.max(1, options.width ?? (piece.columns.count ? Math.max(wide, piece.width) : runs ? Math.max(piece.width, 2 * resolution) : piece.width));
   const height = Math.max(1, options.height ?? (piece.rows.count ? Math.max(high, piece.height) : piece.height));
   const [margin, back] = [3, Math.max(piece.deep, 1) + 2];
-  const main = options.main ?? firstSurface(set);
+  const main = options.main ?? defaultWallSurface(null, kit, set, options.style ?? null);
   const palette = new Palette();
   const grid = new VoxelGrid([width + 2 * margin, height + 2 * margin, back + piece.proud + 1]);
   grid.fill([0, 0, 0], [grid.size[0], grid.size[1], back], palette.slot(main));
@@ -332,7 +332,7 @@ export function bayScene(kit: VoxelKitSpec, set: SurfaceSetSpec, styleId: string
   if (!style) return null;
   const r = kit.resolution ?? DEFAULT_RESOLUTION;
   const [cells, tall, away] = [options.length ?? 6, options.height ?? 3, options.depth ?? 2];
-  const wallSurface = options.wall ?? firstSurface(set);
+  const wallSurface = options.wall ?? defaultWallSurface(null, kit, set, style);
   const floorSurface = options.floor ?? wallSurface;
   const [length, height] = [cells * r, Math.round(tall * r)];
   // Room behind the face and under the floor for whatever the kit cuts into them.

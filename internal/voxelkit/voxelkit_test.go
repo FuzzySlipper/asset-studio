@@ -397,3 +397,37 @@ func TestSnippetIsAnEntryOfASet(t *testing.T) {
 		}
 	}
 }
+
+func TestSurfaceSetTonesMetalnessParity(t *testing.T) {
+	// Surface setting metalness without "tones" must fail validation (matching tales module validate).
+	bad := read(t, `{"type": "surface_set", "id": "w7", "surfaces": {
+		"window_glass": {"color": "#88aacc", "roughness": 0.2, "metalness": 0.15},
+		"bad_rough": {"roughness": 1.4},
+		"bad_color": {"color": "not_hex"},
+		"bad_tones": {"metalness": 0.2, "tones": {"cube": -0.5, "odd_share": 2, "patch_size": [0, 1], "dark": "xyz"}}
+	}}`).Validate()
+	expectProblem := func(path, substr string) {
+		t.Helper()
+		for _, p := range bad.Problems {
+			if p.Path == path && strings.Contains(p.Message, substr) {
+				return
+			}
+		}
+		t.Errorf("expected problem at %s containing %q; got %+v", path, substr, bad.Problems)
+	}
+	expectProblem("$[0].surfaces.window_glass.metalness", `Only a surface with "tones" reads "metalness"`)
+	expectProblem("$[0].surfaces.bad_rough.roughness", "0 to 1")
+	expectProblem("$[0].surfaces.bad_color.color", "#rgb or #rrggbb")
+	expectProblem("$[0].surfaces.bad_tones.tones.cube", "0 or more")
+	expectProblem("$[0].surfaces.bad_tones.tones.odd_share", "0 to 1")
+	expectProblem("$[0].surfaces.bad_tones.tones.patch_size", "[1, 1]")
+	expectProblem("$[0].surfaces.bad_tones.tones.dark", "#rgb or #rrggbb")
+
+	// Surface setting metalness WITH "tones": {} is valid.
+	good := read(t, `{"type": "surface_set", "id": "w7", "surfaces": {
+		"window_glass": {"color": "#88aacc", "roughness": 0.2, "metalness": 0.15, "tones": {}}
+	}}`).Validate()
+	if len(good.Problems) != 0 {
+		t.Fatalf("expected valid tones+metalness surface, got problems: %+v", good.Problems)
+	}
+}
