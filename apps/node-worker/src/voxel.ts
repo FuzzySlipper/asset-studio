@@ -32,6 +32,8 @@ import {
   withoutBackdrop,
   writeBoxes,
   type BoxSpec,
+  type FoliageLayerSpec,
+  type GroundSkirtSpec,
   type KitDocument,
   type ModelBody,
   type PictureSpec,
@@ -40,6 +42,7 @@ import {
   type SurfaceSetSpec,
   type ViewName,
   type VoxelModelSpec,
+  type WoodExportSpec,
 } from '@asset-studio/editor-voxel-kit/models';
 
 /** Pixels, RGBA in base64. */
@@ -98,10 +101,42 @@ const told = (body: ModelBody) => ({
   cube: body.cube,
 });
 
-async function exportGlb(job: Job & { rigged?: boolean; texels?: number; file?: string }) {
+async function exportGlb(
+  job: Job & {
+    rigged?: boolean;
+    texels?: number;
+    file?: string;
+    wood?: WoodExportSpec;
+    foliage?: FoliageLayerSpec;
+    foliageAtlas?: Sent;
+    groundSkirt?: GroundSkirtSpec;
+    groundSkirtTexture?: Sent;
+  },
+) {
   const subject = findSubject(documentOf(job), job.subject, job.cube);
   const { body, set, key } = subject;
-  const glb = await modelGlb(body, set, picturesOf(job), { rigged: job.rigged, texels: job.texels, images: shownIn(job, body) });
+  const foliageSpec = body.foliage || job.foliage ? ({ ...body.foliage, ...job.foliage } as FoliageLayerSpec) : undefined;
+  const skirtSpec = body.groundSkirt || job.groundSkirt ? ({ ...body.groundSkirt, ...job.groundSkirt } as GroundSkirtSpec) : undefined;
+  let foliageAtlas = job.foliageAtlas ? received(job.foliageAtlas) : undefined;
+  if (!foliageAtlas && foliageSpec?.atlas) {
+    const sent = job.images?.[besideFile('', foliageSpec.atlas)];
+    if (sent) foliageAtlas = received(sent);
+  }
+  let groundSkirtTexture = job.groundSkirtTexture ? received(job.groundSkirtTexture) : undefined;
+  if (!groundSkirtTexture && skirtSpec?.texture) {
+    const sent = job.images?.[besideFile('', skirtSpec.texture)];
+    if (sent) groundSkirtTexture = received(sent);
+  }
+  const glb = await modelGlb(body, set, picturesOf(job), {
+    rigged: job.rigged,
+    texels: job.texels,
+    images: shownIn(job, body),
+    wood: job.wood,
+    foliage: foliageSpec,
+    foliageAtlas,
+    groundSkirt: skirtSpec,
+    groundSkirtTexture,
+  });
   const { bytes, ...rest } = glb;
   if (job.out) fs.writeFileSync(job.out, bytes);
   const notes: string[] = [];

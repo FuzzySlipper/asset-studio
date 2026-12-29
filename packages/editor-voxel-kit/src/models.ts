@@ -3,6 +3,7 @@ export * from './voxel-model.js';
 export * from './model-edits.js';
 export * from './motions.js';
 export * from './bake.js';
+export * from './tree-foliage.js';
 export * from './model-glb.js';
 export * from './vox.js';
 export * from './matcher.js';

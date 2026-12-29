@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 )
 
 // MaxModel is the most cubes along a side of a model.
@@ -156,6 +158,7 @@ func (c checker) checkModel(d *Document, model Definition) {
 	}
 	lit := c.checkLamps(spec, legend, used)
 	c.checkPictures(spec, legend, used)
+	c.checkHybridTreeLayers(spec, legend)
 	c.checkReferences(spec)
 	c.checkOverlays(d, spec)
 	for mark := range used {
@@ -493,14 +496,84 @@ func (d *Document) Images() map[string]string {
 	return images
 }
 
-// PictureImages are those of Images that lie over the cubes of models.
+// PictureImages are those of Images that lie over the cubes of models (plus foliage atlases and ground-skirt textures).
 func (d *Document) PictureImages() map[string]string {
 	images := map[string]string{}
+	addRel := func(rel string) {
+		if rel == "" || filepath.IsAbs(rel) {
+			return
+		}
+		if full := filepath.Join(filepath.Dir(d.Files[0].Path), filepath.FromSlash(rel)); isFile(full) {
+			images[filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel)))] = full
+		}
+	}
 	for _, model := range d.Models {
 		pictures, _ := model.JSON["pictures"].(map[string]any)
 		d.addImages(images, pictures)
+		if foliage, ok := model.JSON["foliage"].(map[string]any); ok {
+			addRel(text(foliage["atlas"]))
+		}
+		if skirt, ok := model.JSON["ground_skirt"].(map[string]any); ok {
+			addRel(text(skirt["texture"]))
+		}
 	}
 	return images
+}
+
+// checkHybridTreeLayers validates optional hybrid micro-voxel wood / foliage-card / ground-skirt export specs on a voxel_model.
+func (c checker) checkHybridTreeLayers(spec, legend map[string]any) {
+	if wood, there := c.object(spec, "wood", "", false); there {
+		if blend, has := c.number(wood, "outward_normal_blend", ".wood"); has && (blend < 0 || blend > 2) {
+			c.problem(".wood.outward_normal_blend", "outward_normal_blend runs from 0 to 2, not %g.", blend)
+		}
+		for _, field := range []string{"root_heel_ao", "under_canopy_ao"} {
+			if ao, has := c.number(wood, field, ".wood"); has && (ao < 0 || ao > 1) {
+				c.problem(".wood."+field, "%s runs from 0 to 1, not %g.", field, ao)
+			}
+		}
+	}
+	if foliage, there := c.object(spec, "foliage", "", false); there {
+		atlas, _ := c.text(foliage, "atlas", ".foliage", true)
+		if style, has := c.text(foliage, "style", ".foliage", false); has && style != "cascading" && style != "domed" {
+			c.problem(".foliage.style", "'%s' is not a foliage card style; use cascading or domed.", style)
+		}
+		cols, rows := 2, 2
+		if grid, has := c.pair(foliage, "grid", ".foliage"); has {
+			if grid[0] < 1 || grid[1] < 1 {
+				c.problem(".foliage.grid", "grid is at least [1, 1], not [%d, %d].", grid[0], grid[1])
+			} else {
+				cols, rows = grid[0], grid[1]
+			}
+		}
+		if marks, has := c.list(foliage, "anchor_marks", ".foliage", false); has {
+			for i, m := range marks {
+				ms := text(m)
+				if _, ok := legend[ms]; !ok {
+					c.warn(fmt.Sprintf(".foliage.anchor_marks[%d]", i), "'%v' is not a mark of the model's legend.", m)
+				}
+			}
+		}
+		if atlas != "" {
+			full := filepath.Join(filepath.Dir(c.file), filepath.FromSlash(atlas))
+			if filepath.IsAbs(atlas) || !isFile(full) {
+				c.warn(".foliage.atlas", "No foliage atlas image found at %s.", full)
+			} else if strings.EqualFold(filepath.Ext(full), ".png") {
+				if rep, err := imgops.LintAtlasFile(full, imgops.AtlasLintOptions{Cols: cols, Rows: rows, MinGutter: 2}); err == nil {
+					for _, w := range rep.Warnings {
+						c.warn(".foliage.atlas", "%s: %s", filepath.Base(full), w)
+					}
+				}
+			}
+		}
+	}
+	if skirt, there := c.object(spec, "ground_skirt", "", false); there {
+		if tex, has := c.text(skirt, "texture", ".ground_skirt", false); has && tex != "" {
+			full := filepath.Join(filepath.Dir(c.file), filepath.FromSlash(tex))
+			if filepath.IsAbs(tex) || !isFile(full) {
+				c.warn(".ground_skirt.texture", "No ground skirt texture found at %s.", full)
+			}
+		}
+	}
 }
 
 func (d *Document) addImages(images map[string]string, of map[string]any) {

@@ -22,6 +22,8 @@ export interface BakeOptions {
   jointOf?: ArrayLike<number>;
   /** What the model's pictures show, by their names. Those that are not here are left out. */
   images?: Readonly<Record<string, PixelPicture>>;
+  /** Max run length in cubes for greedy face merging (default 48; set 1 for per-voxel exposed faces). */
+  maxRun?: number;
 }
 
 export interface BakedModel {
@@ -58,8 +60,9 @@ interface Quad {
 }
 
 /** Rectangles of one material and joint that cover every face that shows. */
-export function greedyFaces(grid: VoxelGrid, slotOf: (slot: number) => number, jointOf?: ArrayLike<number>): Quad[] {
+export function greedyFaces(grid: VoxelGrid, slotOf: (slot: number) => number, jointOf?: ArrayLike<number>, maxRun = LONGEST): Quad[] {
   const quads: Quad[] = [];
+  const limit = Math.max(1, maxRun);
   const index = (at: readonly number[]) => at[0] + grid.size[0] * (at[1] + grid.size[1] * at[2]);
   for (let side = 0; side < 6; side += 1) {
     const [axis, step] = [side >> 1, side & 1 ? -1 : 1];
@@ -88,13 +91,13 @@ export function greedyFaces(grid: VoxelGrid, slotOf: (slot: number) => number, j
           const key = mask[column + wide * row];
           if (!key) continue;
           let across = 1;
-          while (across < LONGEST && column + across < wide && mask[column + across + wide * row] === key) across += 1;
+          while (across < limit && column + across < wide && mask[column + across + wide * row] === key) across += 1;
           let up = 1;
           const same = (line: number) => {
             for (let x = column; x < column + across; x += 1) if (mask[x + wide * line] !== key) return false;
             return true;
           };
-          while (up < LONGEST && row + up < high && same(row + up)) up += 1;
+          while (up < limit && row + up < high && same(row + up)) up += 1;
           for (let line = row; line < row + up; line += 1) mask.fill(0, column + wide * line, column + across + wide * line);
           const cube: Size3 = [0, 0, 0];
           [cube[axis], cube[u], cube[v]] = [level, column, row];
@@ -232,7 +235,7 @@ export function bakeModel(body: ModelBody, set: SurfaceSetSpec | null, pictures:
   const texels = options.texels ?? DEFAULT_TEXELS;
   const { grid, corner, cube } = body;
   const surfaces = [...new Set(body.marks.map((mark) => mark.surface))];
-  const quads = greedyFaces(grid, (slot) => surfaces.indexOf(body.marks[slot - 1].surface) + 1, options.jointOf);
+  const quads = greedyFaces(grid, (slot) => surfaces.indexOf(body.marks[slot - 1].surface) + 1, options.jointOf, options.maxRun);
   const order = Object.keys(set?.surfaces ?? {});
 
   /** Where a side is on its picture, in cubes: pictures stand upright on sides, and lie with the north up. */

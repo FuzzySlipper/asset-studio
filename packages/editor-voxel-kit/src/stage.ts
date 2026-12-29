@@ -38,6 +38,8 @@ export interface StageOptions {
   /** Where the pictures and meshes of overlays are. */
   files?: FileSource;
   background?: string;
+  /** Enable transparent WebGL clear buffer for alpha/silhouette proofing. */
+  alpha?: boolean;
   /** No controls and no loop of its own: `render` draws it, as the proofs do. */
   still?: boolean;
 }
@@ -128,7 +130,7 @@ export class VoxelStage implements ViewportHandle {
   ) {
     this.textures = options.textures ?? (() => Promise.resolve(null));
     this.overlays = new OverlayGroup(options.files ?? (() => null));
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: options.alpha ?? false, preserveDrawingBuffer: true });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -413,6 +415,51 @@ export class VoxelStage implements ViewportHandle {
     return { size: box.getSize(new THREE.Vector3()).toArray(), centre: box.getCenter(new THREE.Vector3()).toArray() };
   }
 
+  /** Sets the canvas background colour, or null for transparent alpha clear (used in alpha/silhouette proofing). */
+  setBackground(color: string | null): void {
+    if (color === null) {
+      this.three.background = null;
+      this.renderer.setClearColor(0x000000, 0);
+    } else {
+      this.three.background = new THREE.Color(color);
+      this.renderer.setClearColor(color, 1);
+    }
+    this.invalidate();
+  }
+
+  /** Frames the currently loaded GLB cleanly, optionally zooming into its upper canopy/silhouette region. */
+  fitGlb(margin = 1.08, view?: { azimuthDeg: number; pitchDeg: number }, focusUpper = false): boolean {
+    if (!this.model) return false;
+    this.model.root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(this.model.root);
+    if (box.isEmpty()) return false;
+    if (view) this.setCamera({ azimuthDeg: view.azimuthDeg, pitchDeg: view.pitchDeg });
+    const sizeVec = box.getSize(new THREE.Vector3());
+    const centreVec = box.getCenter(new THREE.Vector3());
+    if (focusUpper) {
+      centreVec.y = box.min.y + sizeVec.y * 0.64;
+      sizeVec.multiplyScalar(0.58);
+    }
+    const { azimuthDeg, pitchDeg } = this.getCamera();
+    const [azimuth, pitch] = [azimuthDeg, pitchDeg].map(THREE.MathUtils.degToRad);
+    const out = new THREE.Vector3(Math.sin(azimuth) * Math.cos(pitch), Math.sin(pitch), Math.cos(azimuth) * Math.cos(pitch));
+    const right = new THREE.Vector3(Math.cos(azimuth), 0, -Math.sin(azimuth));
+    const up = new THREE.Vector3().crossVectors(out, right);
+    const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    let distance = 0;
+    for (let at = 0; at < 8; at += 1) {
+      const corner = new THREE.Vector3(
+        (at & 1 ? 0.5 : -0.5) * sizeVec.x,
+        (at & 2 ? 0.5 : -0.5) * sizeVec.y,
+        (at & 4 ? 0.5 : -0.5) * sizeVec.z,
+      );
+      const away = Math.max(Math.abs(corner.dot(up)) / half, Math.abs(corner.dot(right)) / half / this.camera.aspect);
+      distance = Math.max(distance, away + corner.dot(out));
+    }
+    this.setCamera({ distance: Math.max(0.2, distance * margin * 1.12), target: centreVec.toArray() });
+    return true;
+  }
+
   /** The floor, its metre cells, and a ruler, for what stands free. */
   setGround(on: boolean): void {
     this.groundOn = on;
@@ -472,6 +519,7 @@ export class VoxelStage implements ViewportHandle {
       });
       this.model = { root: loaded.scene, mixer: new THREE.AnimationMixer(loaded.scene), clips: loaded.animations };
       this.three.add(loaded.scene);
+      this.placeSun();
     }
     this.invalidate();
     return loaded?.animations.map((clip) => clip.name) ?? [];
@@ -609,9 +657,21 @@ export class VoxelStage implements ViewportHandle {
 
   /** The sun looks at the whole scene from its side, and its shadows cover no more than that. */
   private placeSun(): void {
-    const { size, centre: middle } = this.scene ? this.extent(this.scene) : { size: [2, 3, 1], centre: [0, 0, 0] as Size3 };
+    let size: Size3 = [2, 3, 1];
+    let middle: Size3 = [0, 0, 0];
+    if (this.scene) {
+      const ext = this.extent(this.scene);
+      size = ext.size;
+      middle = ext.centre;
+    } else if (this.model) {
+      const box = new THREE.Box3().setFromObject(this.model.root);
+      if (!box.isEmpty()) {
+        size = box.getSize(new THREE.Vector3()).toArray() as Size3;
+        middle = box.getCenter(new THREE.Vector3()).toArray() as Size3;
+      }
+    }
     // What stands free throws its shadow on the ground beside it.
-    const radius = (Math.hypot(size[0], size[1], size[2]) / 2) * (this.scene?.free ? 1.7 : 1) + 0.1;
+    const radius = (Math.hypot(size[0], size[1], size[2]) / 2) * (this.scene?.free || this.model ? 1.7 : 1) + 0.1;
     const [azimuth, elevation] = [this.light.azimuthDeg, this.light.elevationDeg].map(THREE.MathUtils.degToRad);
     const centre = new THREE.Vector3(...middle);
     this.sun.target.position.copy(centre);

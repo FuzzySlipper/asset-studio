@@ -227,3 +227,104 @@ func TestVoxelValidateGlbAtlasAndImgOpsLintDilate(t *testing.T) {
 		t.Fatalf("expected 2 matte foliage warnings for shiny_tree.glb, got %+v", vGlb)
 	}
 }
+
+func TestVoxelBuildTreeAndGlbProofing(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	if _, err := os.Stat(filepath.Join(repoRoot, "apps", "node-worker", "dist", "main.js")); err != nil {
+		t.Skip("the Node worker is not built")
+	}
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+
+	// Clean 2x2 leaf atlas with 3px gutters.
+	atlas := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	leaf := color.NRGBA{R: 54, G: 138, B: 46, A: 255}
+	for row := 0; row < 2; row++ {
+		for col := 0; col < 2; col++ {
+			for y := row*16 + 3; y < row*16+13; y++ {
+				for x := col*16 + 3; x < col*16+13; x++ {
+					atlas.SetNRGBA(x, y, leaf)
+				}
+			}
+		}
+	}
+	f, err := os.Create(at("leaf_atlas.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, atlas); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	const treeModel = `[
+  {"type": "surface_set", "id": "forest", "surfaces": {"bark": {"color": "#6b4a2f", "roughness": 0.92}}},
+  {"type": "voxel_model", "id": "oak", "surfaces": "forest", "cube": 0.0625, "size": [4, 4, 8],
+    "legend": {"b": "bark"},
+    "layers": [
+      {"times": 2, "rows": [".bb.", "bbbb", "bbbb", ".bb."]},
+      {"times": 2, "rows": ["....", ".bb.", ".bb.", "...."]},
+      {"times": 1, "rows": ["b...", ".bb.", ".bb.", "...."]},
+      {"times": 3, "rows": ["....", ".bb.", ".bb.", "...."]}
+    ]}
+]`
+	if err := os.WriteFile(at("oak.json"), []byte(treeModel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runCLI := func(args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(bin, append(args, "--json")...)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v failed: %v\n%s", args, err, out)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatalf("%v JSON: %v\n%s", args, err, out)
+		}
+		return doc
+	}
+
+	built := runCLI("voxel", "build-tree", at("oak.json"), "--out", at("oak.glb"),
+		"--foliage-atlas", at("leaf_atlas.png"), "--foliage-grid", "2x2",
+		"--style", "cascading", "--cards-per-clump", "8", "--ground-skirt")
+	if built["primitives"] != 3.0 {
+		t.Fatalf("expected 3 primitives (wood + foliage + skirt), got %+v", built)
+	}
+	if built["prunedVoxels"] != 1.0 {
+		t.Fatalf("expected 1 floating voxel pruned, got %+v", built)
+	}
+	if fc, _ := built["foliageCards"].(float64); fc < 8 {
+		t.Fatalf("expected >=8 foliage cards, got %+v", built)
+	}
+
+	// Generated tree GLB must pass matte foliage validation with ZERO warnings!
+	validated := runCLI("voxel", "validate", at("oak.glb"))
+	if warns, _ := validated["warnings"].([]any); len(warns) != 0 {
+		t.Fatalf("expected 0 foliage matte warnings on generated tree GLB, got %+v", validated)
+	}
+
+	// Verify alpha & silhouette proofing when embed bundle + headless browser are available.
+	if _, err := os.Stat(filepath.Join(repoRoot, "dist", "embed", "voxel-kit-lab.bundle.mjs")); err == nil {
+		cmd := exec.Command(bin, "voxel", "render", at("oak.glb"), "--out", at("oak_proof.png"), "--json")
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			if strings.Contains(strings.ToLower(string(out)), "chrom") {
+				t.Skip("no browser available for GLB render proof")
+			}
+			t.Fatalf("voxel render oak.glb failed: %v\n%s", err, out)
+		}
+		var rdoc map[string]any
+		if err := json.Unmarshal(out, &rdoc); err != nil {
+			t.Fatalf("render JSON: %v\n%s", err, out)
+		}
+		if rdoc["kind"] != "glb" || rdoc["ok"] != true {
+			t.Fatalf("unexpected glb proof result: %+v", rdoc)
+		}
+	}
+}

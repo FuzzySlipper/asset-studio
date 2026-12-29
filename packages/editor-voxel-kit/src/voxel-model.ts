@@ -8,6 +8,7 @@ import { CELL_METRES, DEFAULT_RESOLUTION } from './model.js';
 import type { Region } from './pixels.js';
 import type { OverlaySpec } from './overlays.js';
 import type { ReferencesSpec } from './references.js';
+import type { FoliageLayerSpec, GroundSkirtSpec, WoodExportSpec } from './tree-foliage.js';
 
 /** [east, south, up], as `prop_shapes` have it. */
 export type East = [number, number, number];
@@ -134,6 +135,12 @@ export interface VoxelModelSpec {
   references?: ReferencesSpec;
   /** Prefabs of the game that are seen with it. For the lab only. */
   overlays?: OverlaySpec[];
+  /** Micro-voxel wood export options (floating-voxel pruning, blended outward normals, root/canopy AO). */
+  wood?: WoodExportSpec;
+  /** Pixel-art foliage-card canopy layer exported as Primitive 1 in hybrid multi-primitive GLBs. */
+  foliage?: FoliageLayerSpec;
+  /** Optional organic radial root-shadow / wildflower-tuft ground skirt exported as Primitive 2. */
+  ground_skirt?: GroundSkirtSpec;
 }
 
 /** One box of a prop, in cells from the middle of its cell at the floor. Without a surface it cuts. */
@@ -187,6 +194,9 @@ export interface ModelBody {
   clips: Record<string, ClipSpec>;
   lamps?: Record<string, LampSpec>;
   pictures?: Record<string, PictureSpec>;
+  wood?: WoodExportSpec;
+  foliage?: FoliageLayerSpec;
+  groundSkirt?: GroundSkirtSpec;
 }
 
 const isEmpty = (mark: string | undefined): boolean => mark === undefined || mark === '.' || mark === ' ';
@@ -286,7 +296,21 @@ export function readModel(spec: VoxelModelSpec, cube = spec.cube ?? DEFAULT_CUBE
     }
   }
   const [x, z, y] = place(spec.min) ?? defaultMin(spec.size);
-  return { id: spec.id, cube, stands: spec.stands, corner: [x, y, z], grid, marks, parts: soundParts(spec.parts), clips: soundClips(spec.clips), lamps: soundLamps(spec.lamps), pictures: soundPictures(spec.pictures) };
+  return {
+    id: spec.id,
+    cube,
+    stands: spec.stands,
+    corner: [x, y, z],
+    grid,
+    marks,
+    parts: soundParts(spec.parts),
+    clips: soundClips(spec.clips),
+    lamps: soundLamps(spec.lamps),
+    pictures: soundPictures(spec.pictures),
+    ...(isObject(spec.wood) ? { wood: spec.wood as WoodExportSpec } : {}),
+    ...(isObject(spec.foliage) ? { foliage: spec.foliage as FoliageLayerSpec } : {}),
+    ...(isObject(spec.ground_skirt) ? { groundSkirt: spec.ground_skirt as GroundSkirtSpec } : {}),
+  };
 }
 
 /** The layers that draw a grid, equal ones above each other as one. */

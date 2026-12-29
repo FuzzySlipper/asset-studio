@@ -70,25 +70,31 @@ func outPath(command, given string) (string, error) {
 }
 
 type voxelGlbResult struct {
-	Subject   string            `json:"subject"`
-	Bytes     int               `json:"bytes"`
-	Cubes     int               `json:"cubes"`
-	Grid      [3]int            `json:"grid"`
-	Cube      float64           `json:"cube"`
-	Rigged    bool              `json:"rigged"`
-	Triangles int               `json:"triangles"`
-	Vertices  int               `json:"vertices"`
-	Materials []string          `json:"materials"`
-	Joints    []string          `json:"joints"`
-	Clips     []json.RawMessage `json:"clips"`
-	Atlas     [2]int            `json:"atlas"`
-	Size      [3]float64        `json:"size"`
-	Asset     json.RawMessage   `json:"asset"`
-	Notes     []string          `json:"notes"`
+	Subject      string            `json:"subject"`
+	Bytes        int               `json:"bytes"`
+	Cubes        int               `json:"cubes"`
+	Grid         [3]int            `json:"grid"`
+	Cube         float64           `json:"cube"`
+	Rigged       bool              `json:"rigged"`
+	Triangles    int               `json:"triangles"`
+	Vertices     int               `json:"vertices"`
+	Primitives   int               `json:"primitives"`
+	Materials    []string          `json:"materials"`
+	Joints       []string          `json:"joints"`
+	Clips        []json.RawMessage `json:"clips"`
+	Atlas        [2]int            `json:"atlas"`
+	Size         [3]float64        `json:"size"`
+	PrunedVoxels int               `json:"prunedVoxels,omitempty"`
+	FoliageCards int               `json:"foliageCards,omitempty"`
+	Asset        json.RawMessage   `json:"asset"`
+	Notes        []string          `json:"notes"`
 }
 
 func runVoxelExportGlb(args []string) error {
-	flags, pos := splitFlagsAndPositionals(args, takesValues("out", "model", "shape", "scale", "texels", "surfaces", "file"))
+	flags, pos := splitFlagsAndPositionals(args, takesValues(
+		"out", "model", "shape", "scale", "texels", "surfaces", "file",
+		"outward-normals", "foliage-atlas", "foliage-grid", "foliage-style", "seed",
+	))
 	set := flag.NewFlagSet("voxel export-glb", flag.ExitOnError)
 	out := set.String("out", "", "GLB to write (required)")
 	model := set.String("model", "", "voxel_model or prop to export (default: the first of the file)")
@@ -98,6 +104,13 @@ func runVoxelExportGlb(args []string) error {
 	texels := set.Int("texels", 0, "Pixels across a cube, 1 to 32 (default 4, or as many as its pictures need up to 16)")
 	surfaces := set.String("surfaces", "", "File with the surface set, where it is not found by itself")
 	file := set.String("file", "", "Where the module will have the GLB, for the printed asset entry")
+	pruneFloating := set.Bool("prune-floating", false, "Prune disconnected floating voxels before meshing")
+	outwardNormals := set.Float64("outward-normals", -1, "Blend wood face normals with radial outward normal (e.g. 0.55)")
+	foliageAtlas := set.String("foliage-atlas", "", "Optional pixel-art leaf-spray atlas PNG to export as foliage-card Primitive 1")
+	foliageGrid := set.String("foliage-grid", "2x2", "Foliage atlas cell grid CxR (default 2x2)")
+	foliageStyle := set.String("foliage-style", "", "Foliage card style: cascading or domed")
+	groundSkirt := set.Bool("ground-skirt", false, "Include organic radial root-shadow/wildflower ground skirt (Primitive 2)")
+	seed := set.Int("seed", 1, "Deterministic seed for foliage card and ground skirt placement")
 	asJSON := set.Bool("json", false, "Emit JSON output")
 	_ = set.Parse(flags)
 	if len(pos) != 1 {
@@ -127,6 +140,37 @@ func runVoxelExportGlb(args []string) error {
 	if *file != "" {
 		params["file"] = *file
 	}
+	wood := map[string]any{}
+	if *pruneFloating {
+		wood["prune_floating"] = true
+	}
+	if *outwardNormals >= 0 {
+		wood["outward_normal_blend"] = *outwardNormals
+	}
+	if len(wood) > 0 {
+		params["wood"] = wood
+	}
+	if *foliageAtlas != "" {
+		cols, rows, err := parseAtlasGrid(*foliageGrid)
+		if err != nil {
+			return fmt.Errorf("export-glb --foliage-grid: %w", err)
+		}
+		img, err := voxelexport.ReadImage(*foliageAtlas)
+		if err != nil {
+			return fmt.Errorf("export-glb --foliage-atlas: %w", err)
+		}
+		fSpec := map[string]any{"atlas": filepath.Base(*foliageAtlas), "grid": []int{cols, rows}, "seed": *seed}
+		if *foliageStyle != "" {
+			fSpec["style"] = *foliageStyle
+		}
+		params["foliage"] = fSpec
+		params["foliageAtlas"] = voxelexport.PixelsOf(img)
+	} else if *foliageStyle != "" {
+		params["foliage"] = map[string]any{"style": *foliageStyle, "seed": *seed}
+	}
+	if *groundSkirt {
+		params["groundSkirt"] = map[string]any{"enabled": true, "seed": *seed}
+	}
 	var result voxelGlbResult
 	if err := callVoxelWorker("voxel.exportGlb", doc, params, &result); err != nil {
 		return err
@@ -141,8 +185,176 @@ func runVoxelExportGlb(args []string) error {
 	for _, note := range result.Notes {
 		fmt.Fprintln(os.Stderr, "note:", note)
 	}
-	fmt.Printf("%s -> %s: %d cubes, %d triangles, %d materials, %dx%d picture, %.1f kB, %.3f m high\n",
-		result.Subject, outAbs, result.Cubes, result.Triangles, len(result.Materials), result.Atlas[0], result.Atlas[1], float64(result.Bytes)/1000, result.Size[2])
+	extra := ""
+	if result.FoliageCards > 0 || result.PrunedVoxels > 0 {
+		extra = fmt.Sprintf(", %d primitives, %d foliage cards, %d pruned", result.Primitives, result.FoliageCards, result.PrunedVoxels)
+	}
+	fmt.Printf("%s -> %s: %d cubes, %d triangles, %d materials%s, %dx%d picture, %.1f kB, %.3f m high\n",
+		result.Subject, outAbs, result.Cubes, result.Triangles, len(result.Materials), extra, result.Atlas[0], result.Atlas[1], float64(result.Bytes)/1000, result.Size[2])
+	fmt.Println(string(result.Asset))
+	return nil
+}
+
+// runVoxelBuildTree exports a hybrid micro-voxel wood + cascading/domed pixel-art foliage-card + optional ground-skirt GLB.
+func runVoxelBuildTree(args []string) error {
+	const command = "build-tree"
+	flags, pos := splitFlagsAndPositionals(args, takesValues(
+		"out", "model", "shape", "surfaces", "scale", "texels", "file",
+		"foliage-atlas", "foliage-grid", "style", "card-size", "cards-per-clump",
+		"ao-gradient", "outward-normals", "root-heel-ao", "under-canopy-ao",
+		"wildflowers", "skirt-radius", "skirt-texture", "seed",
+	))
+	fs := flag.NewFlagSet("voxel build-tree", flag.ExitOnError)
+	out := fs.String("out", "", "Output multi-primitive .glb path (required)")
+	model := fs.String("model", "", "voxel_model id (default: first model in file)")
+	fs.StringVar(model, "shape", "", "Alias for --model")
+	surfaces := fs.String("surfaces", "", "File with the surface set, where it is not found by itself")
+	scale := fs.Float64("scale", 0, "Optional metres across a cube override")
+	texels := fs.Int("texels", 0, "Pixels across a wood cube, 1..32")
+	file := fs.String("file", "", "Asset file path for printed Rusty Tales asset entry")
+	foliageAtlas := fs.String("foliage-atlas", "", "Pixel-art leaf-spray atlas PNG (required unless declared in model.foliage.atlas)")
+	foliageGrid := fs.String("foliage-grid", "2x2", "Foliage atlas cell grid CxR (default 2x2)")
+	style := fs.String("style", "cascading", "Foliage card style: cascading (flat-topped horizontal sprays) or domed")
+	cardSize := fs.String("card-size", "", "Foliage card W,H in metres (e.g. 0.44,0.34)")
+	cardsPerClump := fs.Int("cards-per-clump", 0, "Cards per foliage clump (default 14)")
+	aoGradient := fs.String("ao-gradient", "", "Vertical canopy AO gradient BOTTOM,TOP (e.g. 0.58,1.0)")
+	outwardNormals := fs.Float64("outward-normals", 0.55, "Wood outward normal blend factor: normalize(face_n + outward * blend)")
+	rootHeelAO := fs.Float64("root-heel-ao", 0.68, "Wood root-heel vertex AO at y=0 [0..1]")
+	underCanopyAO := fs.Float64("under-canopy-ao", 0.62, "Wood under-canopy vertex AO [0..1]")
+	noPrune := fs.Bool("no-prune-floating", false, "Disable automatic disconnected floating-voxel pruning")
+	groundSkirt := fs.Bool("ground-skirt", false, "Include organic radial root-shadow / wildflower ground skirt (Primitive 2)")
+	skirtRadius := fs.Float64("skirt-radius", 0.85, "Ground skirt outer radius in metres")
+	skirtTexture := fs.String("skirt-texture", "", "Optional custom RGBA PNG for ground skirt")
+	wildflowers := fs.String("wildflowers", "#e8d054,#e8eef5", "Comma-separated wildflower hex colors for ground skirt tufts (empty disables)")
+	seed := fs.Int("seed", 1, "Deterministic placement seed")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(flags)
+	if len(pos) != 1 {
+		return fmt.Errorf("%s: expected one model JSON file", command)
+	}
+	if *style != "cascading" && *style != "domed" {
+		return fmt.Errorf("%s: --style must be cascading or domed, not %q", command, *style)
+	}
+	outAbs, err := outPath(command, *out)
+	if err != nil {
+		return err
+	}
+	doc, err := loadVoxelSubject(command, pos[0], *surfaces, *model)
+	if err != nil {
+		return err
+	}
+	params := map[string]any{
+		"pictures": voxelPictures(doc),
+		"images":   voxelImages(doc),
+		"subject":  *model,
+		"out":      outAbs,
+		"rigged":   false,
+		"wood": map[string]any{
+			"prune_floating":       !*noPrune,
+			"outward_normal_blend": *outwardNormals,
+			"root_heel_ao":         *rootHeelAO,
+			"under_canopy_ao":      *underCanopyAO,
+		},
+	}
+	if *scale > 0 {
+		params["cube"] = *scale
+	}
+	if *texels > 0 {
+		params["texels"] = *texels
+	}
+	if *file != "" {
+		params["file"] = *file
+	}
+
+	foliage := map[string]any{"style": *style, "seed": *seed}
+	if *foliageAtlas != "" {
+		cols, rows, err := parseAtlasGrid(*foliageGrid)
+		if err != nil {
+			return fmt.Errorf("%s --foliage-grid: %w", command, err)
+		}
+		img, err := voxelexport.ReadImage(*foliageAtlas)
+		if err != nil {
+			return fmt.Errorf("%s --foliage-atlas: %w", command, err)
+		}
+		foliage["atlas"] = filepath.Base(*foliageAtlas)
+		foliage["grid"] = []int{cols, rows}
+		params["foliageAtlas"] = voxelexport.PixelsOf(img)
+	}
+	if *cardSize != "" {
+		parts := strings.Split(*cardSize, ",")
+		if len(parts) != 2 {
+			return fmt.Errorf("%s: --card-size must be W,H in metres", command)
+		}
+		w, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		h, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		if err1 != nil || err2 != nil || w <= 0 || h <= 0 {
+			return fmt.Errorf("%s: invalid --card-size %q", command, *cardSize)
+		}
+		foliage["card_size"] = []float64{w, h}
+	}
+	if *cardsPerClump > 0 {
+		foliage["cards_per_clump"] = *cardsPerClump
+	}
+	if *aoGradient != "" {
+		parts := strings.Split(*aoGradient, ",")
+		if len(parts) != 2 {
+			return fmt.Errorf("%s: --ao-gradient must be BOTTOM,TOP in [0..1]", command)
+		}
+		lo, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		hi, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		if err1 != nil || err2 != nil || lo < 0 || hi > 1 {
+			return fmt.Errorf("%s: invalid --ao-gradient %q", command, *aoGradient)
+		}
+		foliage["ao_gradient"] = []float64{lo, hi}
+	}
+	// Only send foliage override if either CLI atlas was given or the model declares foliage.
+	hasModelFoliage := false
+	for _, m := range doc.Models {
+		if (*model == "" || m.ID == *model) && m.JSON["foliage"] != nil {
+			hasModelFoliage = true
+			break
+		}
+	}
+	if *foliageAtlas != "" || hasModelFoliage {
+		params["foliage"] = foliage
+	}
+
+	if *groundSkirt || *skirtTexture != "" {
+		skirt := map[string]any{
+			"enabled": true,
+			"radius":  *skirtRadius,
+			"seed":    *seed,
+		}
+		if flowers := voxelList(*wildflowers); len(flowers) > 0 {
+			skirt["wildflower_colors"] = flowers
+		}
+		if *skirtTexture != "" {
+			img, err := voxelexport.ReadImage(*skirtTexture)
+			if err != nil {
+				return fmt.Errorf("%s --skirt-texture: %w", command, err)
+			}
+			skirt["texture"] = filepath.Base(*skirtTexture)
+			params["groundSkirtTexture"] = voxelexport.PixelsOf(img)
+		}
+		params["groundSkirt"] = skirt
+	}
+
+	var result voxelGlbResult
+	if err := callVoxelWorker("voxel.exportGlb", doc, params, &result); err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(struct {
+			OK  bool   `json:"ok"`
+			Out string `json:"out"`
+			voxelGlbResult
+		}{true, outAbs, result})
+	}
+	for _, note := range result.Notes {
+		fmt.Fprintln(os.Stderr, "note:", note)
+	}
+	fmt.Printf("%s -> %s: %d primitives (%d cubes, %d pruned, %d foliage cards), %d tris, materials=%v, %.1f kB\n",
+		result.Subject, outAbs, result.Primitives, result.Cubes, result.PrunedVoxels, result.FoliageCards, result.Triangles, result.Materials, float64(result.Bytes)/1000)
 	fmt.Println(string(result.Asset))
 	return nil
 }

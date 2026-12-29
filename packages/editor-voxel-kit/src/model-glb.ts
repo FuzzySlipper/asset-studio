@@ -3,8 +3,21 @@ import { DEFAULT_TEXELS, bakeModel, type PixelPicture } from './bake.js';
 import type { SurfaceSetSpec } from './model.js';
 import { clipsOf, restOf, rigOf, type Rig } from './motions.js';
 import { texelsOf } from './picture-cut.js';
-import { encodeRgbPng, joined } from './png.js';
+import { encodeRgbPng, encodeRgbaPng, joined } from './png.js';
 import { linearHex } from './tones.js';
+import {
+  buildFoliageCards,
+  buildGroundSkirt,
+  dilatePictureRgb,
+  extractAnchorClumps,
+  pruneFloatingVoxels,
+  resolveFoliageClumps,
+  shadeWoodVertices,
+  type FoliageLayerSpec,
+  type GroundSkirtSpec,
+  type ResolvedClump,
+  type WoodExportSpec,
+} from './tree-foliage.js';
 import { boundsOf, type ModelBody } from './voxel-model.js';
 
 export interface GlbOptions {
@@ -14,6 +27,16 @@ export interface GlbOptions {
   texels?: number;
   /** What the model's pictures show, by their names. */
   images?: Readonly<Record<string, PixelPicture>>;
+  /** Optional wood shading / floating-voxel pruning overrides (merged over body.wood). */
+  wood?: WoodExportSpec;
+  /** Optional pixel-art foliage-card canopy layer (merged over body.foliage). */
+  foliage?: FoliageLayerSpec;
+  /** Decoded pixel-art foliage atlas PNG matching foliage.atlas. */
+  foliageAtlas?: PixelPicture;
+  /** Optional organic ground skirt spec (merged over body.groundSkirt). */
+  groundSkirt?: GroundSkirtSpec;
+  /** Optional custom RGBA texture PNG for ground skirt. */
+  groundSkirtTexture?: PixelPicture;
 }
 
 export interface ModelGlb {
@@ -21,12 +44,17 @@ export interface ModelGlb {
   rigged: boolean;
   triangles: number;
   vertices: number;
+  primitives: number;
   materials: string[];
   joints: string[];
   clips: { name: string; seconds: number }[];
   atlas: [number, number];
   /** East, south and up, in metres. */
   size: [number, number, number];
+  /** Count of disconnected floating voxels pruned when prune_floating was enabled. */
+  prunedVoxels?: number;
+  /** Count of foliage leaf-spray cards generated in Primitive 1. */
+  foliageCards?: number;
 }
 
 const FLOAT = 5126;
@@ -101,15 +129,68 @@ function texelsFor(body: ModelBody, images: GlbOptions['images'] = {}): number {
 /** `pictures` are those of the set's textures, by id; a surface without its picture is one colour. */
 export async function modelGlb(body: ModelBody, set: SurfaceSetSpec | null, pictures: Readonly<Record<string, PixelPicture>>, options: GlbOptions = {}): Promise<ModelGlb> {
   if (!body.grid.cells.some(Boolean)) throw new Error(`"${body.id}" has no cubes`);
-  const rig: Rig | null = options.rigged ? rigOf(body) : null;
-  const baked = bakeModel(body, set, pictures, { texels: options.texels ?? texelsFor(body, options.images), jointOf: rig?.jointOf, images: options.images });
+
+  const foliageSpec: FoliageLayerSpec | undefined = body.foliage || options.foliage ? { ...body.foliage, ...options.foliage } as FoliageLayerSpec : undefined;
+  const skirtSpec: GroundSkirtSpec | undefined = body.groundSkirt || options.groundSkirt ? { ...body.groundSkirt, ...options.groundSkirt } : undefined;
+  const woodSpec: WoodExportSpec | undefined =
+    body.wood || options.wood || foliageSpec
+      ? {
+          prune_floating: foliageSpec ? true : undefined,
+          ...body.wood,
+          ...options.wood,
+        }
+      : undefined;
+
+  let workBody = body;
+  let extractedClumps: ResolvedClump[] = [];
+  if (foliageSpec?.anchor_marks?.length) {
+    const res = extractAnchorClumps(workBody, foliageSpec.anchor_marks);
+    workBody = res.body;
+    extractedClumps = res.clumps;
+  }
+  let prunedVoxels = 0;
+  if (woodSpec?.prune_floating) {
+    const res = pruneFloatingVoxels(workBody);
+    workBody = res.body;
+    prunedVoxels = res.pruned;
+  }
+  if (!workBody.grid.cells.some(Boolean)) throw new Error(`"${body.id}" has no cubes left after pruning`);
+
+  const clumps = foliageSpec ? resolveFoliageClumps(workBody, foliageSpec, extractedClumps) : [];
+  const useWoodShading = Boolean(
+    woodSpec &&
+      ((woodSpec.outward_normal_blend ?? 0) > 0 ||
+        woodSpec.root_heel_ao !== undefined ||
+        woodSpec.under_canopy_ao !== undefined ||
+        foliageSpec !== undefined),
+  );
+
+  const rig: Rig | null = options.rigged ? rigOf(workBody) : null;
+  const baked = bakeModel(workBody, set, pictures, {
+    texels: options.texels ?? texelsFor(workBody, options.images),
+    jointOf: rig?.jointOf,
+    images: options.images,
+    // Keep exposed faces unmerged (or capped at 2) when wood outward normals / per-vertex AO shading are active
+    // so curved trunk shading and canopy AO stay smooth across micro-voxels.
+    maxRun: useWoodShading ? 2 : undefined,
+  });
   const binary = new Binary();
   const count = baked.positions.length / 3;
+  let woodNormals = baked.normals;
+  let woodColors: Float32Array | null = null;
+  if (useWoodShading && woodSpec) {
+    const shaded = shadeWoodVertices(baked.positions, baked.normals, workBody, woodSpec, clumps);
+    woodNormals = shaded.normals;
+    woodColors = shaded.colors;
+  }
   const attributes: Record<string, number> = {
     POSITION: binary.accessor(baked.positions, 'VEC3', { target: ARRAY_BUFFER, bounds: true }),
-    NORMAL: binary.accessor(baked.normals, 'VEC3', { target: ARRAY_BUFFER }),
+    NORMAL: binary.accessor(woodNormals, 'VEC3', { target: ARRAY_BUFFER }),
     TEXCOORD_0: binary.accessor(baked.uvs, 'VEC2', { target: ARRAY_BUFFER }),
   };
+  if (woodColors) {
+    attributes.COLOR_0 = binary.accessor(woodColors, 'VEC4', { target: ARRAY_BUFFER });
+  }
   if (rig) {
     const joints = rig.joints.length > 256 ? new Uint16Array(count * 4) : new Uint8Array(count * 4);
     const weights = new Float32Array(count * 4);
@@ -120,14 +201,138 @@ export async function modelGlb(body: ModelBody, set: SurfaceSetSpec | null, pict
     attributes.JOINTS_0 = binary.accessor(joints, 'VEC4', { target: ARRAY_BUFFER });
     attributes.WEIGHTS_0 = binary.accessor(weights, 'VEC4', { target: ARRAY_BUFFER });
   }
-  const primitives = baked.groups.map(({ indices }, material) => ({
+  const primitives: Record<string, unknown>[] = baked.groups.map(({ indices }, material) => ({
     attributes,
     indices: binary.accessor(count > 65535 ? indices : Uint16Array.from(indices), 'SCALAR', { target: ELEMENT_ARRAY_BUFFER, bounds: true }),
     material,
   }));
   const materials = baked.groups.map(({ surface }) => materialOf(surface, set));
+  const materialNames = baked.groups.map(({ surface }) => surface);
   const { width, height, rgb } = baked.atlas;
   const image = binary.view(await encodeRgbPng(width, height, rgb));
+  const imagesArr: object[] = [{ name: `${body.id}_cubes`, mimeType: 'image/png', bufferView: image }];
+  const texturesArr: object[] = [{ sampler: 0, source: 0 }];
+
+  let totalVertices = count;
+  let totalTriangles = baked.groups.reduce((sum, { indices }) => sum + indices.length / 3, 0);
+  let foliageCards = 0;
+
+  // Track full mesh bounds across all primitives (wood + foliage cards + ground skirt).
+  const minPos: [number, number, number] = [Infinity, Infinity, Infinity];
+  const maxPos: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  const expandBounds = (pos: Float32Array) => {
+    for (let i = 0; i < pos.length; i += 3) {
+      for (let k = 0; k < 3; k += 1) {
+        if (pos[i + k] < minPos[k]) minPos[k] = pos[i + k];
+        if (pos[i + k] > maxPos[k]) maxPos[k] = pos[i + k];
+      }
+    }
+  };
+  expandBounds(baked.positions);
+
+  // Primitive 1: cascading or domed pixel-art leaf-spray foliage cards (strictly matte alpha-masked).
+  if (foliageSpec && clumps.length > 0) {
+    const rawAtlas = options.foliageAtlas;
+    if (!rawAtlas) {
+      throw new Error(`"${body.id}": foliage atlas "${foliageSpec.atlas}" was not provided`);
+    }
+    const atlasPic = foliageSpec.dilate_rgb === false ? rawAtlas : dilatePictureRgb(rawAtlas, 128);
+    const cards = buildFoliageCards(clumps, foliageSpec, atlasPic.width, atlasPic.height);
+    if (cards.indices.length > 0) {
+      const fVerts = cards.positions.length / 3;
+      const fAttrs: Record<string, number> = {
+        POSITION: binary.accessor(cards.positions, 'VEC3', { target: ARRAY_BUFFER, bounds: true }),
+        NORMAL: binary.accessor(cards.normals, 'VEC3', { target: ARRAY_BUFFER }),
+        TEXCOORD_0: binary.accessor(cards.uvs, 'VEC2', { target: ARRAY_BUFFER }),
+        COLOR_0: binary.accessor(cards.colors, 'VEC4', { target: ARRAY_BUFFER }),
+      };
+      if (rig) {
+        const joints = rig.joints.length > 256 ? new Uint16Array(fVerts * 4) : new Uint8Array(fVerts * 4);
+        const weights = new Float32Array(fVerts * 4);
+        for (let v = 0; v < fVerts; v += 1) weights[v * 4] = 1;
+        fAttrs.JOINTS_0 = binary.accessor(joints, 'VEC4', { target: ARRAY_BUFFER });
+        fAttrs.WEIGHTS_0 = binary.accessor(weights, 'VEC4', { target: ARRAY_BUFFER });
+      }
+      const fImgIdx = imagesArr.length;
+      const fTexIdx = texturesArr.length;
+      const fMatIdx = materials.length;
+      const fImgView = binary.view(await encodeRgbaPng(atlasPic.width, atlasPic.height, atlasPic.data));
+      imagesArr.push({ name: `${body.id}_foliage`, mimeType: 'image/png', bufferView: fImgView });
+      texturesArr.push({ sampler: 0, source: fImgIdx });
+      materials.push({
+        strong: false,
+        material: {
+          name: 'foliage',
+          alphaMode: 'MASK',
+          alphaCutoff: foliageSpec.alpha_cutoff ?? 0.5,
+          doubleSided: true,
+          pbrMetallicRoughness: {
+            baseColorTexture: { index: fTexIdx },
+            roughnessFactor: 1.0,
+            metallicFactor: 0.0,
+          },
+        },
+      });
+      materialNames.push('foliage');
+      primitives.push({
+        attributes: fAttrs,
+        indices: binary.accessor(fVerts > 65535 ? cards.indices : Uint16Array.from(cards.indices), 'SCALAR', { target: ELEMENT_ARRAY_BUFFER, bounds: true }),
+        material: fMatIdx,
+      });
+      totalVertices += fVerts;
+      totalTriangles += cards.indices.length / 3;
+      foliageCards = cards.cardCount ?? 0;
+      expandBounds(cards.positions);
+    }
+  }
+
+  // Optional Primitive 2: organic radial root-shadow / wildflower-tuft ground skirt.
+  if (skirtSpec && skirtSpec.enabled !== false) {
+    const { mesh: skirtMesh, texture: skirtTex } = buildGroundSkirt(skirtSpec, options.groundSkirtTexture);
+    const sVerts = skirtMesh.positions.length / 3;
+    const sAttrs: Record<string, number> = {
+      POSITION: binary.accessor(skirtMesh.positions, 'VEC3', { target: ARRAY_BUFFER, bounds: true }),
+      NORMAL: binary.accessor(skirtMesh.normals, 'VEC3', { target: ARRAY_BUFFER }),
+      TEXCOORD_0: binary.accessor(skirtMesh.uvs, 'VEC2', { target: ARRAY_BUFFER }),
+      COLOR_0: binary.accessor(skirtMesh.colors, 'VEC4', { target: ARRAY_BUFFER }),
+    };
+    if (rig) {
+      const joints = rig.joints.length > 256 ? new Uint16Array(sVerts * 4) : new Uint8Array(sVerts * 4);
+      const weights = new Float32Array(sVerts * 4);
+      for (let v = 0; v < sVerts; v += 1) weights[v * 4] = 1;
+      sAttrs.JOINTS_0 = binary.accessor(joints, 'VEC4', { target: ARRAY_BUFFER });
+      sAttrs.WEIGHTS_0 = binary.accessor(weights, 'VEC4', { target: ARRAY_BUFFER });
+    }
+    const sImgIdx = imagesArr.length;
+    const sTexIdx = texturesArr.length;
+    const sMatIdx = materials.length;
+    const sImgView = binary.view(await encodeRgbaPng(skirtTex.width, skirtTex.height, skirtTex.data));
+    imagesArr.push({ name: `${body.id}_ground_skirt`, mimeType: 'image/png', bufferView: sImgView });
+    texturesArr.push({ sampler: 0, source: sImgIdx });
+    materials.push({
+      strong: false,
+      material: {
+        name: 'ground_skirt',
+        alphaMode: 'MASK',
+        alphaCutoff: 0.5,
+        doubleSided: true,
+        pbrMetallicRoughness: {
+          baseColorTexture: { index: sTexIdx },
+          roughnessFactor: 1.0,
+          metallicFactor: 0.0,
+        },
+      },
+    });
+    materialNames.push('ground_skirt');
+    primitives.push({
+      attributes: sAttrs,
+      indices: binary.accessor(Uint16Array.from(skirtMesh.indices), 'SCALAR', { target: ELEMENT_ARRAY_BUFFER, bounds: true }),
+      material: sMatIdx,
+    });
+    totalVertices += sVerts;
+    totalTriangles += skirtMesh.indices.length / 3;
+    expandBounds(skirtMesh.positions);
+  }
 
   const document: Record<string, unknown> = {
     asset: { version: '2.0', generator: 'Asset Studio voxel lab' },
@@ -137,11 +342,11 @@ export async function modelGlb(body: ModelBody, set: SurfaceSetSpec | null, pict
     meshes: [{ name: body.id, primitives }],
     materials: materials.map(({ material }) => material),
     samplers: [{ magFilter: NEAREST, minFilter: NEAREST, wrapS: CLAMP_TO_EDGE, wrapT: CLAMP_TO_EDGE }],
-    textures: [{ sampler: 0, source: 0 }],
-    images: [{ name: `${body.id}_cubes`, mimeType: 'image/png', bufferView: image }],
+    textures: texturesArr,
+    images: imagesArr,
   };
   if (materials.some(({ strong }) => strong)) document.extensionsUsed = ['KHR_materials_emissive_strength'];
-  const clips = rig ? clipsOf(body, rig).filter((clip) => clip.tracks.length) : [];
+  const clips = rig ? clipsOf(workBody, rig).filter((clip) => clip.tracks.length) : [];
   if (rig) {
     document.nodes = [
       ...rig.joints.map(({ name }, joint) => {
@@ -185,18 +390,25 @@ export async function modelGlb(body: ModelBody, set: SurfaceSetSpec | null, pict
     header([binary.length, 0x004e4942]),
     binary.bytes(),
   ]);
-  const bounds = boundsOf(body.grid)!;
-  const edges = [0, 1, 2].map((axis) => (bounds.to[axis] - bounds.from[axis]) * body.cube);
+  const bounds = boundsOf(workBody.grid)!;
+  const woodEdges = [0, 1, 2].map((axis) => (bounds.to[axis] - bounds.from[axis]) * workBody.cube);
+  const size: [number, number, number] =
+    foliageCards > 0 || (skirtSpec && skirtSpec.enabled !== false)
+      ? [maxPos[0] - minPos[0], maxPos[2] - minPos[2], maxPos[1] - minPos[1]]
+      : [woodEdges[0], woodEdges[2], woodEdges[1]];
   return {
     bytes,
     rigged: Boolean(rig),
-    triangles: baked.groups.reduce((sum, { indices }) => sum + indices.length / 3, 0),
-    vertices: count,
-    materials: baked.groups.map(({ surface }) => surface),
+    triangles: totalTriangles,
+    vertices: totalVertices,
+    primitives: primitives.length,
+    materials: materialNames,
     joints: rig?.joints.map(({ name }) => name) ?? [],
     clips: clips.map(({ name, seconds }) => ({ name, seconds })),
     atlas: [width, height],
-    size: [edges[0], edges[2], edges[1]],
+    size,
+    ...(prunedVoxels > 0 ? { prunedVoxels } : {}),
+    ...(foliageCards > 0 ? { foliageCards } : {}),
   };
 }
 

@@ -40,7 +40,13 @@ type voxelKitProofJob struct {
 
 	// Where the reference art of each view is served.
 	References map[string]string `json:"references,omitempty"`
+	// Standalone .glb proofing & alpha/silhouette proofing options.
+	GLB        string `json:"glb,omitempty"`
+	GLBName    string `json:"glbName,omitempty"`
+	AlphaProof bool   `json:"alphaProof,omitempty"`
+	Sky        string `json:"sky,omitempty"`
 
+	glbPath            string
 	azimuth, elevation *float64
 	references         map[string][]byte // PNGs
 }
@@ -126,22 +132,28 @@ func renderVoxelKitProof(doc *voxelkit.Document, job voxelKitProofJob, timeout t
 		return nil, err
 	}
 
-	for _, file := range doc.Files {
-		job.Files = append(job.Files, voxelKitJobFile{Path: filepath.Base(file.Path), Text: string(file.Text)})
-	}
 	job.Textures = map[string]string{}
-	for id, texture := range doc.Textures {
-		if _, err := os.Stat(texture.Path); err == nil {
-			job.Textures[id] = "/textures?id=" + url.QueryEscape(id)
-		}
-	}
-	images := doc.Images()
-	if !job.Bare {
-		job.addPrefabs(doc, images)
-	}
 	job.Images = map[string]string{}
-	for name := range images {
-		job.Images[name] = "/images?name=" + url.QueryEscape(name)
+	images := map[string]string{}
+	if job.glbPath != "" {
+		job.GLB = "/model.glb"
+	}
+	if doc != nil {
+		for _, file := range doc.Files {
+			job.Files = append(job.Files, voxelKitJobFile{Path: filepath.Base(file.Path), Text: string(file.Text)})
+		}
+		for id, texture := range doc.Textures {
+			if _, err := os.Stat(texture.Path); err == nil {
+				job.Textures[id] = "/textures?id=" + url.QueryEscape(id)
+			}
+		}
+		images = doc.Images()
+		if !job.Bare {
+			job.addPrefabs(doc, images)
+		}
+		for name := range images {
+			job.Images[name] = "/images?name=" + url.QueryEscape(name)
+		}
 	}
 	if len(job.references) > 0 {
 		job.References = map[string]string{}
@@ -171,7 +183,19 @@ func renderVoxelKitProof(doc *voxelkit.Document, job voxelKitProofJob, timeout t
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(jobJSON)
 	})
+	mux.HandleFunc("GET /model.glb", func(w http.ResponseWriter, r *http.Request) {
+		if job.glbPath == "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "model/gltf-binary")
+		http.ServeFile(w, r, job.glbPath)
+	})
 	mux.HandleFunc("GET /textures", func(w http.ResponseWriter, r *http.Request) {
+		if doc == nil {
+			http.NotFound(w, r)
+			return
+		}
 		texture, ok := doc.Textures[r.URL.Query().Get("id")]
 		if !ok {
 			http.NotFound(w, r)

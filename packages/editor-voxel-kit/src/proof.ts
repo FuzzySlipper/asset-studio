@@ -23,7 +23,7 @@ import { pieceReferences } from './edits.js';
 import { STRAIGHT_VIEWS, VIEW_NAMES, pieceViews, type ViewName } from './references.js';
 import { DEFAULT_LIGHT, FREE_VIEW, VoxelStage, texturesFromUrls, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
 import { findSubject, subjectKeys, type Subject } from './subject.js';
-import { writeBoxes } from './voxel-model.js';
+import { besideFile, writeBoxes } from './voxel-model.js';
 
 export interface ProofJob {
   files: KitFile[];
@@ -37,6 +37,14 @@ export interface ProofJob {
   bare?: boolean;
   /** And reference art to put beside the views of a model or a piece. */
   references?: Partial<Record<ViewName, string>>;
+  /** Optional standalone GLB URL for direct .glb sky + alpha/silhouette proofing. */
+  glb?: string;
+  /** Display name for a standalone .glb proof. */
+  glbName?: string;
+  /** Include sky backdrop + zoomed checkerboard & pure-black alpha/silhouette proof panels. */
+  alphaProof?: boolean;
+  /** Sky backdrop hex color for alpha proofing (default "#78a8dc"). */
+  sky?: string;
   /** Ids, where the files have several. */
   kit?: string;
   set?: string;
@@ -56,7 +64,7 @@ export interface ProofJob {
 
 export interface ProofSheet {
   canvas: HTMLCanvasElement;
-  kind: 'relief' | 'piece' | 'style' | 'model' | 'overview';
+  kind: 'relief' | 'piece' | 'style' | 'model' | 'overview' | 'glb';
   subject: string;
   surface: string;
   notes: string[];
@@ -88,7 +96,7 @@ class Photographer {
     light: Partial<RakingLight>,
     files: FileSource,
   ) {
-    this.stage = new VoxelStage(document.createElement('div'), { still: true, textures, files, background: PANEL });
+    this.stage = new VoxelStage(document.createElement('div'), { still: true, alpha: true, textures, files, background: PANEL });
     this.stage.setLight({ ...DEFAULT_LIGHT, ...light });
   }
 
@@ -125,6 +133,32 @@ class Photographer {
       });
     } finally {
       await this.stage.setGlb(null);
+      this.stage.setOverlays(true);
+    }
+  }
+
+  /** Renders a GLB from multiple views with a specific background (or null for transparent alpha capture). */
+  async takeGlbViews(
+    glbBytes: Uint8Array<ArrayBuffer>,
+    width: number,
+    height: number,
+    views: { azimuthDeg: number; pitchDeg: number; focusUpper?: boolean; margin?: number }[],
+    background: string | null,
+  ): Promise<HTMLCanvasElement[]> {
+    this.stage.resize(width, height);
+    this.stage.setOverlays(false);
+    this.stage.setGround(false);
+    this.stage.setBackground(background);
+    await this.stage.setGlb(glbBytes);
+    try {
+      return views.map((view) => {
+        this.stage.fitGlb(view.margin ?? 1.08, { azimuthDeg: view.azimuthDeg, pitchDeg: view.pitchDeg }, view.focusUpper ?? false);
+        return this.shot(width, height);
+      });
+    } finally {
+      await this.stage.setGlb(null);
+      this.stage.setBackground(PANEL);
+      this.stage.setGround(true);
       this.stage.setOverlays(true);
     }
   }
@@ -274,6 +308,14 @@ function choose(document: KitDocument, job: ProofJob): { kit: VoxelKitSpec | nul
 }
 
 export async function renderProof(job: ProofJob): Promise<ProofSheet> {
+  if (job.glb) {
+    const photographer = new Photographer(null, texturesFromUrls(() => null), job.light ?? {}, () => null);
+    try {
+      return await glbProofSheet(photographer, job);
+    } finally {
+      photographer.dispose();
+    }
+  }
   const document_ = readKitDocument(job.files);
   const textures = texturesFromUrls((id) => {
     const url = job.textures[id];
@@ -439,14 +481,28 @@ async function modelSheet(photographer: Photographer, subject: Subject, job: Pro
   const used = [...new Set(body.marks.map(({ surface }) => surface))];
   const pictures = await picturesOf(set, used, pixelReader(photographer.textures));
   const clips = Object.keys(body.clips);
-  const images_ = await imagesOf(body, model ? job.files[model.file].path : '', pixelReader(photographer.textures, 'image'));
-  const glb = await modelGlb(body, set, pictures, { rigged: clips.length > 0, images: images_ });
+  const imgRead = pixelReader(photographer.textures, 'image');
+  const modelFile = model ? job.files[model.file].path : '';
+  const images_ = await imagesOf(body, modelFile, imgRead);
+  const foliageAtlas = body.foliage?.atlas ? ((await imgRead(besideFile(modelFile, body.foliage.atlas))) ?? undefined) : undefined;
+  const groundSkirtTexture = body.groundSkirt?.texture ? ((await imgRead(besideFile(modelFile, body.groundSkirt.texture))) ?? undefined) : undefined;
+  const glb = await modelGlb(body, set, pictures, {
+    rigged: clips.length > 0,
+    images: images_,
+    foliageAtlas,
+    groundSkirtTexture,
+  });
   const [still] = await photographer.takeGlb(glb, edge, edge, []);
   tiles.push({ image: still, caption: 'The GLB it exports to' });
   // Each reference with the view of the same side, and the rest after them.
   const paired = await pairs(job, names, names.map((name) => tiles[round.length + sides.indexOf(name)]), edge);
   const rest = tiles.slice(round.length).filter((tile) => !paired.includes(tile));
   const rows: Tile[][] = [...inRows(paired, 4), tiles.slice(0, round.length), rest].filter((row) => row.length);
+  if (job.alphaProof || body.foliage) {
+    const proof = await buildAlphaProofRows(photographer, glb.bytes, job.sky ?? '#78a8dc', edge);
+    rows.push(...proof.rows);
+    notes.push(...proof.notes);
+  }
   const small = 188;
   for (const { name, seconds } of glb.clips) {
     const shares = [0, 0.12, 0.25, 0.4, 0.55, 0.7, 0.85, 1];
@@ -455,16 +511,192 @@ async function modelSheet(photographer: Photographer, subject: Subject, job: Pro
   }
   const cubes = body.grid.cells.reduce((sum, slot) => sum + (slot ? 1 : 0), 0);
   const [east, south, up] = glb.size.map((one) => one.toFixed(2));
+  const hybridInfo = [
+    glb.primitives > 1 ? `${glb.primitives} primitives` : '',
+    glb.foliageCards ? `${glb.foliageCards} foliage cards` : '',
+    glb.prunedVoxels ? `${glb.prunedVoxels} floating voxels pruned` : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
   const canvas = layout(
     job.title ?? (model?.spec.name || key),
     [
       `${cubes} cubes of ${body.cube * 100} cm; ${east} × ${south} × ${up} m (east, south, up). The gold lines are cells of 1 m, the fine ones cubes of 6.25 cm. Made of ${used.join(', ')}.`,
-      `GLB: ${glb.triangles} triangles, ${glb.materials.length} materials, ${glb.atlas.join(' × ')} picture, ${(glb.bytes.length / 1000).toFixed(0)} kB. As prop_shapes: ${model ? writeBoxes(body, 1).length : subject.shape!.boxes.length} boxes.`,
+      `GLB: ${glb.triangles} triangles, ${glb.materials.length} materials${hybridInfo ? ` (${hybridInfo})` : ''}, ${glb.atlas.join(' × ')} picture, ${(glb.bytes.length / 1000).toFixed(0)} kB. As prop_shapes: ${model ? writeBoxes(body, 1).length : subject.shape!.boxes.length} boxes.`,
       ...notes,
     ],
     rows,
   );
   return { canvas, kind: 'model', subject: key, surface: '', notes };
+}
+
+/** Composites an RGBA capture onto a crisp checkerboard, pure black, and binary alpha silhouette mask. */
+function alphaProofPanels(capture: HTMLCanvasElement): {
+  checker: HTMLCanvasElement;
+  black: HTMLCanvasElement;
+  silhouette: HTMLCanvasElement;
+  fringePixels: number;
+  semiAlphaPixels: number;
+  opaqueShare: number;
+} {
+  const { width, height } = capture;
+  const ctx = capture.getContext('2d', { willReadFrequently: true })!;
+  const src = ctx.getImageData(0, 0, width, height);
+
+  const checker = document.createElement('canvas');
+  checker.width = width;
+  checker.height = height;
+  const cInk = checker.getContext('2d')!;
+  const tile = 12;
+  for (let y = 0; y < height; y += tile) {
+    for (let x = 0; x < width; x += tile) {
+      cInk.fillStyle = ((x / tile + y / tile) & 1) === 0 ? '#b8bcc4' : '#6c737e';
+      cInk.fillRect(x, y, tile, tile);
+    }
+  }
+  cInk.drawImage(capture, 0, 0);
+
+  const black = document.createElement('canvas');
+  black.width = width;
+  black.height = height;
+  const bInk = black.getContext('2d')!;
+  bInk.fillStyle = '#000000';
+  bInk.fillRect(0, 0, width, height);
+  bInk.drawImage(capture, 0, 0);
+
+  const silhouette = document.createElement('canvas');
+  silhouette.width = width;
+  silhouette.height = height;
+  const sInk = silhouette.getContext('2d')!;
+  const sData = sInk.createImageData(width, height);
+
+  let opaque = 0;
+  let semiAlpha = 0;
+  let fringe = 0;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const p = (y * width + x) * 4;
+      const [r, g, b, a] = [src.data[p], src.data[p + 1], src.data[p + 2], src.data[p + 3]];
+      if (a > 0) {
+        opaque += 1;
+        if (a < 250) semiAlpha += 1;
+        // Detect bright grey/white halo pixels directly adjacent to transparent pixels.
+        let onEdge = false;
+        if (x > 0 && src.data[p - 4 + 3] === 0) onEdge = true;
+        else if (x + 1 < width && src.data[p + 4 + 3] === 0) onEdge = true;
+        else if (y > 0 && src.data[p - width * 4 + 3] === 0) onEdge = true;
+        else if (y + 1 < height && src.data[p + width * 4 + 3] === 0) onEdge = true;
+        const maxCh = Math.max(r, g, b);
+        const minCh = Math.min(r, g, b);
+        const lowSatBright = maxCh >= 200 && maxCh - minCh < 35;
+        if (onEdge && lowSatBright) {
+          fringe += 1;
+          // Highlight suspected white/grey halo edge pixel in magenta on silhouette proof.
+          sData.data[p] = 255;
+          sData.data[p + 1] = 64;
+          sData.data[p + 2] = 220;
+          sData.data[p + 3] = 255;
+        } else {
+          sData.data[p] = 240;
+          sData.data[p + 1] = 244;
+          sData.data[p + 2] = 248;
+          sData.data[p + 3] = 255;
+        }
+      } else {
+        sData.data[p] = 0;
+        sData.data[p + 1] = 0;
+        sData.data[p + 2] = 0;
+        sData.data[p + 3] = 255;
+      }
+    }
+  }
+  sInk.putImageData(sData, 0, 0);
+  return {
+    checker,
+    black,
+    silhouette,
+    fringePixels: fringe,
+    semiAlphaPixels: semiAlpha,
+    opaqueShare: opaque / Math.max(1, width * height),
+  };
+}
+
+/** Generates sky-backdrop views + zoomed checkerboard, pure-black, and alpha silhouette proof rows. */
+async function buildAlphaProofRows(
+  photographer: Photographer,
+  glbBytes: Uint8Array<ArrayBuffer>,
+  skyColor: string,
+  edge: number,
+): Promise<{ rows: Tile[][]; notes: string[] }> {
+  const skyViews = [
+    { azimuthDeg: 0, pitchDeg: 8 },
+    { azimuthDeg: 35, pitchDeg: 18 },
+    { azimuthDeg: 90, pitchDeg: 8 },
+    { azimuthDeg: 180, pitchDeg: 8 },
+  ];
+  const skyShots = await photographer.takeGlbViews(glbBytes, edge, edge, skyViews, skyColor);
+  const skyRow: Tile[] = [
+    { image: skyShots[0], caption: 'Sky backdrop: front' },
+    { image: skyShots[1], caption: 'Sky backdrop: 3/4 view' },
+    { image: skyShots[2], caption: 'Sky backdrop: side' },
+    { image: skyShots[3], caption: 'Sky backdrop: back' },
+  ];
+
+  // Zoomed upper/canopy capture with transparent clear buffer for checkerboard + pure-black + silhouette panels.
+  const [zoomedAlpha, fullAlpha] = await photographer.takeGlbViews(
+    glbBytes,
+    edge,
+    edge,
+    [
+      { azimuthDeg: 28, pitchDeg: 14, focusUpper: true, margin: 0.92 },
+      { azimuthDeg: 0, pitchDeg: 8, focusUpper: false, margin: 1.04 },
+    ],
+    null,
+  );
+  const zoomed = alphaProofPanels(zoomedAlpha);
+  const full = alphaProofPanels(fullAlpha);
+  const alphaRow: Tile[] = [
+    { image: zoomed.checker, caption: 'Zoomed alpha: checkerboard' },
+    { image: zoomed.black, caption: 'Zoomed alpha: pure black (halo check)' },
+    { image: zoomed.silhouette, caption: 'Zoomed silhouette (magenta = bright edge)' },
+    { image: full.silhouette, caption: 'Full silhouette (floating-voxel check)' },
+  ];
+
+  const notes: string[] = [];
+  if (zoomed.fringePixels > 12) {
+    notes.push(`Alpha proof: ${zoomed.fringePixels} bright low-saturation edge pixels detected on zoomed silhouette (possible white/grey halo bleed).`);
+  }
+  if (full.opaqueShare < 0.01) {
+    notes.push('Alpha proof: rendered silhouette covers <1% of frame (empty or off-frame model).');
+  }
+  return { rows: [skyRow, alphaRow], notes };
+}
+
+/** Standalone .glb proof sheet against sky backdrop + zoomed checkerboard & pure-black alpha panels. */
+async function glbProofSheet(photographer: Photographer, job: ProofJob): Promise<ProofSheet> {
+  const response = await fetch(job.glb!);
+  if (!response.ok) throw new Error(`HTTP ${response.status} fetching GLB ${job.glb}`);
+  const glbBytes = new Uint8Array(await response.arrayBuffer());
+  const edge = 380;
+  const sky = job.sky ?? '#78a8dc';
+  const proof = await buildAlphaProofRows(photographer, glbBytes, sky, edge);
+  const rows: Tile[][] = [];
+  const refNames = referencesOf(job);
+  if (refNames.length) {
+    const refTiles = await Promise.all(refNames.map((name) => referenceTile(job.references![name]!, name, edge)));
+    rows.push([...refTiles, proof.rows[0][0], proof.rows[0][1]].slice(0, 4));
+  }
+  rows.push(...proof.rows);
+  const subject = job.glbName ?? 'model.glb';
+  const canvas = layout(
+    job.title ?? `${subject} — sky & alpha proof`,
+    [
+      `GLB alpha & silhouette proof (${(glbBytes.length / 1000).toFixed(1)} kB) over sky (${sky}), zoomed checkerboard, pure black, and silhouette mask.`,
+      ...proof.notes,
+    ],
+    rows,
+  );
+  return { canvas, kind: 'glb', subject, surface: '', notes: proof.notes };
 }
 
 async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | null, set: SurfaceSetSpec, job: ProofJob, document_: KitDocument): Promise<ProofSheet> {

@@ -20,20 +20,29 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
       Check voxel_model, voxel_kit, voxel_tileset, prop_set and surface_set definitions, and the prop_shapes of areas.
       Also lints standalone .glb alpha-masked foliage materials (matte roughness/metalness) and .png alpha-cutout atlases
       (cell boundary gutters, isolated 1px alpha islands, and RGB edge dilation).
-  render <file.json> --out sheet.png [--model ID | --relief ID | --piece ID | --style ID] [--json]
+  render <file.json|model.glb> --out sheet.png [--model ID | --relief ID | --piece ID | --style ID] [--json]
          [--ref IMAGE] [--ref-side IMAGE] [--ref-back IMAGE] [--ref-top IMAGE] [--refs] [--surfaces FILE]
          [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--no-overlays] [--seed N]
+         [--alpha-proof] [--sky #RRGGBB]
       Draw a proof sheet in raking light. --model takes a voxel_model or a prop, and shows it from all sides, as it is
-      exported, and in its clips. Without any of the four it shows everything in small.
+      exported, and in its clips. Passing a .glb directly (or --alpha-proof) renders sky-backdrop views plus zoomed
+      checkerboard, pure-black, and silhouette alpha proof panels to catch edge halos and floating voxels.
       --ref (or --ref-front) and its like put reference art beside the same views of a model or a piece, and --refs the
       references that the file has kept of it. An IMAGE is a path, PATH#2/4 for the second of four frames beside each
       other, or PATH@X,Y,W,H for a part of it in pixels.
 
   new <file.json> --id ID [--size E,S,U] [--cube METRES] [--set ID] [--surfaces FILE]
       Start a file of voxel models.
-  export-glb <file.json> --out prop.glb [--model ID] [--rigged] [--scale METRES] [--texels N] [--file PATH] [--json]
-      Write a model or a prop as a binary glTF: a static mesh, or with --rigged one with a skin and its clips.
-      --scale is metres across a cube in place of the model's own. Prints the asset entry for a Rusty Tales module.
+  export-glb <file.json> --out prop.glb [--model ID] [--rigged] [--scale METRES] [--texels N] [--file PATH]
+             [--prune-floating] [--outward-normals F] [--foliage-atlas PNG] [--foliage-style cascading|domed]
+             [--ground-skirt] [--seed N] [--json]
+      Write a model or a prop as a binary glTF: a static mesh, hybrid multi-primitive wood+foliage+skirt GLB, or with
+      --rigged one with a skin and its clips. Prints the asset entry for a Rusty Tales module.
+  build-tree <model.json> --out tree.glb [--foliage-atlas PNG] [--foliage-grid 2x2] [--style cascading|domed]
+             [--card-size W,H] [--cards-per-clump N] [--ao-gradient LO,HI] [--outward-normals 0.55]
+             [--no-prune-floating] [--ground-skirt] [--wildflowers #HEX,...] [--seed N] [--json]
+      Export a hybrid micro-voxel wood + cascading/domed pixel-art foliage-card + optional organic ground-skirt GLB
+      with blended outward wood normals, root-heel/under-canopy AO, floating-voxel pruning, and strictly matte foliage.
   export-props <file.json> --out prop_shapes.json [--model ID] [--name ID] [--cell METRES] [--resolution N] [--json]
       Take a model apart into few boxes, as the prop_shapes of an area have them.
   export-prop-set <file.json> --output FOLDER [--set ID] [--surfaces FILE] [--rusty FILE] [--force] [--json]
@@ -82,6 +91,8 @@ func runVoxelKit(args []string) error {
 		return runVoxelNew(args[1:])
 	case "export-glb":
 		return runVoxelExportGlb(args[1:])
+	case "build-tree":
+		return runVoxelBuildTree(args[1:])
 	case "export-props":
 		return runVoxelExportProps(args[1:])
 	case "export-prop-set":
@@ -300,7 +311,7 @@ func runVoxelKitImportRelief(args []string) error {
 }
 
 func runVoxelKitRender(args []string) error {
-	takes := takesValues("model", "shape", "relief", "piece", "style", "surface", "surfaces", "kit", "set", "light", "seed", "title", "out", "timeout", "ref", "ref-front", "ref-side", "ref-back", "ref-top")
+	takes := takesValues("model", "shape", "relief", "piece", "style", "surface", "surfaces", "kit", "set", "light", "seed", "title", "out", "timeout", "sky", "ref", "ref-front", "ref-side", "ref-back", "ref-top")
 	flags, pos := splitFlagsAndPositionals(args, takes)
 	fs := flag.NewFlagSet("voxel render", flag.ExitOnError)
 	model := fs.String("model", "", "voxel_model or prop to show from all sides")
@@ -309,12 +320,14 @@ func runVoxelKitRender(args []string) error {
 	relief := fs.String("relief", "", "Relief to show on a wide wall, a pillar and a blast hole, with and without it")
 	piece := fs.String("piece", "", "Piece to show from four sides")
 	style := fs.String("style", "", "Style to dress a wall with, or with --piece the one that names its materials")
-	surface := fs.String("surface", "", "Surface the walls are made of (default: one that has the relief)")
+	surface := fs.String("surface", "", "Surface the walls are made of (default: kit materials.main / tileset wall / first surface)")
 	kit := fs.String("kit", "", "voxel_kit to use where the file has several")
 	set := fs.String("set", "", "surface_set to use where the file has several")
 	light := fs.String("light", "", "Where the light comes from in degrees: AZIMUTH,ELEVATION (0,0 is straight ahead, 90 along the wall)")
 	noWorn := fs.Bool("no-worn", false, "Leave edges as they are where a surface wears to another")
 	bare := fs.Bool("no-overlays", false, "Leave out the prefabs that models have as overlays")
+	alphaProof := fs.Bool("alpha-proof", false, "Include sky backdrop + zoomed checkerboard & pure-black alpha/silhouette proof panels")
+	sky := fs.String("sky", "#78a8dc", "Sky backdrop color (#RRGGBB) for alpha/silhouette proofing")
 	seed := fs.Int("seed", 0, "Which of a style's panels and inserts go where")
 	title := fs.String("title", "", "Title of the sheet")
 	out := fs.String("out", "", "PNG to write (required)")
@@ -341,7 +354,7 @@ func runVoxelKitRender(args []string) error {
 	}
 	job := voxelKitProofJob{
 		Kit: *kit, Set: *set, Model: *model, Relief: *relief, Piece: *piece, Style: *style, Surface: *surface,
-		Seed: *seed, Title: *title, Worn: !*noWorn, Bare: *bare,
+		Seed: *seed, Title: *title, Worn: !*noWorn, Bare: *bare, AlphaProof: *alphaProof, Sky: *sky,
 	}
 	if *light != "" {
 		angles := strings.Split(*light, ",")
@@ -356,17 +369,52 @@ func runVoxelKitRender(args []string) error {
 			*into = &degrees
 		}
 	}
-	doc, err := voxelkit.LoadWith(pos[0], voxelkit.Options{Surfaces: *surfaces})
-	if err != nil {
-		return err
-	}
-	if job.references, err = voxelReferences(doc, refs, *kept, *model, *kit, *piece); err != nil {
-		return err
-	}
-	// What the game would refuse may still draw, and a picture often shows what is wrong.
-	report := doc.Validate()
-	for _, problem := range report.Problems {
-		fmt.Fprintf(os.Stderr, "problem %s %s: %s\n", filepath.Base(problem.File), problem.Path, problem.Message)
+
+	var doc *voxelkit.Document
+	var report voxelkit.Report
+	if strings.EqualFold(filepath.Ext(pos[0]), ".glb") {
+		glbAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(glbAbs); err != nil {
+			return err
+		}
+		job.glbPath = glbAbs
+		job.GLBName = filepath.Base(glbAbs)
+		job.AlphaProof = true
+		job.references = map[string][]byte{}
+		for view, p := range refs {
+			if *p == "" {
+				continue
+			}
+			img, err := readVoxelImage("render", *p)
+			if err != nil {
+				return err
+			}
+			if job.references[view], err = img.png(false); err != nil {
+				return err
+			}
+		}
+		if matWarns, err := glb.LintFoliageFile(glbAbs); err == nil {
+			for _, mw := range matWarns {
+				fmt.Fprintf(os.Stderr, "warning %s: %s\n", filepath.Base(glbAbs), mw.Message)
+			}
+		}
+	} else {
+		var err error
+		doc, err = voxelkit.LoadWith(pos[0], voxelkit.Options{Surfaces: *surfaces})
+		if err != nil {
+			return err
+		}
+		if job.references, err = voxelReferences(doc, refs, *kept, *model, *kit, *piece); err != nil {
+			return err
+		}
+		// What the game would refuse may still draw, and a picture often shows what is wrong.
+		report = doc.Validate()
+		for _, problem := range report.Problems {
+			fmt.Fprintf(os.Stderr, "problem %s %s: %s\n", filepath.Base(problem.File), problem.Path, problem.Message)
+		}
 	}
 	result, err := renderVoxelKitProof(doc, job, time.Duration(max(*timeout, 10))*time.Second)
 	if err != nil {
