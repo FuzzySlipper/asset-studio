@@ -78,6 +78,8 @@ export interface OverlayMaterial {
   doubleSided: boolean;
   /** The share of its own picture it shines with where no light falls. */
   lift: number;
+  /** Whether the material uses foliage lighting (enabling optional grazing-angle Bayer dissolve in preview). */
+  foliageLighting: boolean;
 }
 
 export interface OverlayMesh {
@@ -249,6 +251,7 @@ function materialOf(spec: Json, file: PrefabFile, notes: string[]): OverlayMater
     cutoff: share(spec.alpha_cutoff, 0.5),
     doubleSided: typeof spec.double_sided === 'boolean' ? spec.double_sided : foliage,
     lift: share(spec.ambient_lift, foliage ? 0.28 : 0),
+    foliageLighting: foliage,
   };
 }
 

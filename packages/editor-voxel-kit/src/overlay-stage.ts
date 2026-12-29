@@ -19,11 +19,84 @@ interface Standing {
 const srgb = (hex: string): THREE.Color => new THREE.Color(hex.length === 9 ? hex.slice(0, 7) : hex);
 const clear = (hex: string): number => (hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1);
 
+/** 4×4 Bayer ordered dither matrix (0..15), matching worlds-chaos foliage grazing dissolve. */
+export const BAYER_4X4: readonly number[] = [
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+];
+
+/** Ordered dither threshold in (0, 1) for pixel coordinates (x, y). */
+export function bayer4x4Threshold(x: number, y: number): number {
+  const gx = ((Math.floor(x) % 4) + 4) % 4;
+  const gy = ((Math.floor(y) % 4) + 4) % 4;
+  return (BAYER_4X4[gy * 4 + gx] + 0.5) / 16;
+}
+
+/** Grazing-angle visibility factor in [0, 1] from |N·V|: dissolves edge-on leaf cards smoothly. */
+export function foliageGrazingFactor(ndotv: number): number {
+  const a = Math.abs(ndotv);
+  const t = Math.max(0, Math.min(1, (a - 0.08) / (0.35 - 0.08)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Fragment shader snippet matching worlds-chaos grazing-angle 4×4 Bayer dissolve using dFdx/dFdy. */
+export const FOLIAGE_GRAZING_GLSL = /* glsl */ `
+uniform float uFoliageDissolve;
+float asVkBayer4x4(vec2 fragCoord) {
+  vec2 p = mod(floor(fragCoord), 4.0);
+  int idx = int(p.y) * 4 + int(p.x);
+  if (idx == 0) return 0.0;
+  if (idx == 1) return 8.0;
+  if (idx == 2) return 2.0;
+  if (idx == 3) return 10.0;
+  if (idx == 4) return 12.0;
+  if (idx == 5) return 4.0;
+  if (idx == 6) return 14.0;
+  if (idx == 7) return 6.0;
+  if (idx == 8) return 3.0;
+  if (idx == 9) return 11.0;
+  if (idx == 10) return 1.0;
+  if (idx == 11) return 9.0;
+  if (idx == 12) return 15.0;
+  if (idx == 13) return 7.0;
+  if (idx == 14) return 13.0;
+  return 5.0;
+}
+`;
+
+export const FOLIAGE_GRAZING_FRAGMENT_CHECK = /* glsl */ `
+if (uFoliageDissolve > 0.5) {
+  vec3 asVkCross = cross(dFdx(vViewPosition), dFdy(vViewPosition));
+  float asVkCrossLen = length(asVkCross);
+  if (asVkCrossLen > 1e-8) {
+    vec3 asVkFaceN = asVkCross / asVkCrossLen;
+    float asVkNdotV = abs(dot(asVkFaceN, normalize(vViewPosition)));
+    float asVkGrazing = smoothstep(0.08, 0.35, asVkNdotV);
+    float asVkThresh = (asVkBayer4x4(gl_FragCoord.xy) + 0.5) / 16.0;
+    if (asVkGrazing < asVkThresh) discard;
+  }
+}
+`;
+
+/** Applies optional grazing-angle 4×4 Bayer dissolve via onBeforeCompile to a foliage overlay material. */
+export function applyFoliageGrazingDissolve(material: THREE.MeshStandardMaterial, dissolveUniform: { value: number }): void {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uFoliageDissolve = dissolveUniform;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${FOLIAGE_GRAZING_GLSL}`)
+      .replace('#include <alphatest_fragment>', `${FOLIAGE_GRAZING_FRAGMENT_CHECK}\n#include <alphatest_fragment>`);
+  };
+  material.customProgramCacheKey = () => 'overlay-foliage-bayer';
+}
+
 export class OverlayGroup {
   readonly group = new THREE.Group();
   /** All that is in it, in metres from the origin of the model; empty where there is nothing. */
   readonly bounds = new THREE.Box3();
   private readonly files = new Map<string, Promise<unknown>>();
+  private readonly dissolveUniform = { value: 1 };
   private sprites: Standing[] = [];
   private made: { dispose: () => void }[] = [];
   private key = '[]';
@@ -34,6 +107,11 @@ export class OverlayGroup {
 
   get empty(): boolean {
     return this.group.children.length === 0;
+  }
+
+  /** Enables or disables grazing-angle 4×4 Bayer dissolve on foliage_lighting overlay meshes. */
+  setFoliageDissolve(on: boolean): void {
+    this.dissolveUniform.value = on ? 1 : 0;
   }
 
   /** Puts layers in the place of those before them, unless they are the same. */
@@ -140,7 +218,7 @@ export class OverlayGroup {
         mesh.castShadow = mesh.receiveShadow = true;
         const materials = [mesh.material].flat().map((material) => {
           const name = spec.materials[material.name] ? material.name : spec.materials['*'] ? '*' : null;
-          const made = name ? overridden(spec.materials[name], spec.tint, ...maps.get(name)!) : (material.clone() as THREE.MeshStandardMaterial);
+          const made = name ? overridden(spec.materials[name], spec.tint, ...maps.get(name)!, this.dissolveUniform) : (material.clone() as THREE.MeshStandardMaterial);
           if (name) {
             made.vertexColors = mesh.geometry.hasAttribute('color');
             made.flatShading = !mesh.geometry.hasAttribute('normal');
@@ -197,7 +275,7 @@ function disposed({ geometry, material }: THREE.Mesh): void {
 }
 
 /** The material a prefab has in place of one of its mesh. */
-function overridden(spec: OverlayMaterial, tint: string, map: THREE.Texture | null, normalMap: THREE.Texture | null): THREE.MeshStandardMaterial {
+function overridden(spec: OverlayMaterial, tint: string, map: THREE.Texture | null, normalMap: THREE.Texture | null, dissolveUniform: { value: number }): THREE.MeshStandardMaterial {
   const color = srgb(spec.color).multiply(srgb(tint));
   const seen = spec.alpha === 'blend';
   const material = new THREE.MeshStandardMaterial({
@@ -212,6 +290,7 @@ function overridden(spec: OverlayMaterial, tint: string, map: THREE.Texture | nu
     material.emissiveIntensity = spec.lift;
     material.emissiveMap = map;
   }
+  if (spec.foliageLighting) applyFoliageGrazingDissolve(material, dissolveUniform);
   return material;
 }
 

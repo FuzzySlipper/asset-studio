@@ -25,6 +25,8 @@ interface FileRef {
   path: string;
   /** The folder that its prop sets are written to for the game. */
   export?: string;
+  /** Whether asset-studio.json enables automatic export on save by default. */
+  exportOnSave?: boolean;
 }
 
 interface Exported {
@@ -35,6 +37,7 @@ interface Exported {
   /** Files of the export before that it no longer has. */
   removed: string[];
   warnings: string[];
+  exportNeeded?: Record<string, boolean>;
 }
 
 interface Opened {
@@ -45,6 +48,7 @@ interface Opened {
   writable: boolean;
   writeReason: string;
   mainCheckoutGuard: boolean;
+  exportNeeded?: Record<string, boolean>;
 }
 
 /** What was not saved when a lab was left, by project, plugin and file, so that changing tabs loses nothing. */
@@ -123,6 +127,17 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
       files.hidden = refs.length < 2;
       holder.replaceChildren();
       const assetUrl = (path: string) => `${host.apiBase}/plugin-assets/${encodeURIComponent(host.pluginId)}/${path.split('/').map(encodeURIComponent).join('/')}`;
+      const exportOnSaveKey = `asset-studio:voxel-lab:export-on-save:${host.apiBase}:${host.pluginId}:${ref.id}`;
+      const readExportOnSave = (): boolean => {
+        try {
+          const stored = window.localStorage?.getItem(exportOnSaveKey);
+          if (stored === 'true') return true;
+          if (stored === 'false') return false;
+        } catch {
+          // Ignore storage access errors in restricted embeds.
+        }
+        return ref.exportOnSave === true;
+      };
       const lab = mountVoxelKitLab(holder, {
         files: kept?.files ?? saved,
         saved,
@@ -137,23 +152,34 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
         images: async () => (await call<{ images: string[] }>(`${url}/images`)).images,
         prefabs: (path) => (path.startsWith('../') ? Promise.resolve(null) : call<PrefabFile>(`${url}/prefabs?path=${encodeURIComponent(path)}`)),
         prefabFiles: async () => (await call<{ files: string[] }>(`${url}/prefabs`)).files,
+        exportNeeded: opened.exportNeeded,
+        exportOnSave: readExportOnSave(),
+        onExportOnSaveChange: (on) => {
+          try {
+            window.localStorage?.setItem(exportOnSaveKey, String(on));
+          } catch {
+            // Ignore storage access errors in restricted embeds.
+          }
+        },
         exportProps:
           ref.export && opened.writable
             ? async (set) => {
                 const made = await call<Exported>(`${url}/export`, { method: 'POST', body: JSON.stringify({ set }) });
                 const [objects, meshes] = [made.objects.length, made.meshes.length];
-                return [`Wrote ${set}.json to ${made.folder}, with ${objects} breakable ${objects === 1 ? 'object' : 'objects'} and ${meshes} ${meshes === 1 ? 'mesh' : 'meshes'}.`, ...(made.removed.length ? [`Removed ${made.removed.join(' and ')}, which it no longer has.`] : []), ...made.warnings].join(' ');
+                const message = [`Wrote ${set}.json to ${made.folder}, with ${objects} breakable ${objects === 1 ? 'object' : 'objects'} and ${meshes} ${meshes === 1 ? 'mesh' : 'meshes'}.`, ...(made.removed.length ? [`Removed ${made.removed.join(' and ')}, which it no longer has.`] : []), ...made.warnings].join(' ');
+                return { message, exportNeeded: made.exportNeeded };
               }
             : undefined,
         validate: (now) => call<KitReport>(`${url}/validate`, { method: 'POST', body: JSON.stringify({ files: now }) }),
         save: async (changed) => {
           try {
-            const result = await call<{ files: { path: string; sha256: string }[] }>(url, {
+            const result = await call<{ files: { path: string; sha256: string }[]; exportNeeded?: Record<string, boolean> }>(url, {
               method: 'PUT',
               body: JSON.stringify({ files: changed.map(({ path, text }) => ({ path, text, sha256: hashes.get(path) })) }),
             });
             for (const file of result.files) hashes.set(file.path, file.sha256);
             if (open) open.saved = open.saved.map((file) => changed.find((one) => one.path === file.path) ?? file);
+            return { exportNeeded: result.exportNeeded };
           } catch (error) {
             if (error instanceof Refused && error.status === 409) await conflict(error.message, url, hashes);
             else throw error;

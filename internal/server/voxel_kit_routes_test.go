@@ -358,3 +358,93 @@ func TestVoxelKitPrefabsComeWithWhatTheyShow(t *testing.T) {
 		}
 	}
 }
+
+func TestVoxelKitExportNeededAndExportOnSaveConfig(t *testing.T) {
+	refs := voxelKitFiles(config.PluginConfig{Config: map[string]any{"files": []any{
+		map[string]any{"id": "a", "path": "art/a.json", "export": "art", "export_on_save": true},
+		map[string]any{"id": "b", "path": "art/b.json", "export": "art", "exportOnSave": true},
+	}}})
+	if len(refs) != 2 || !refs[0].ExportOnSave || !refs[1].ExportOnSave {
+		t.Fatalf("expected exportOnSave parsed from both keys, got %+v", refs)
+	}
+
+	const propSetSource = `[
+  {"type": "surface_set", "id": "set", "surfaces": {"stone": {"color": "#888888"}}},
+  {"type": "voxel_model", "id": "bench", "surfaces": "set", "size": [1, 1, 1], "legend": {"#": "stone"}, "layers": [{"rows": ["#"]}]},
+  {"type": "prop_set", "id": "props", "name": "Props", "surfaces": "set", "props": {"bench": {"mesh": "bench_model"}}}
+]
+`
+	dir, client := serveVoxelKitWith(t, "", "", `{"id": "props", "path": "art/source/props.json", "export": "art/exported", "export_on_save": true}`)
+	srcPath := filepath.Join(dir, "art", "source", "props.json")
+	if err := os.MkdirAll(filepath.Dir(srcPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcPath, []byte(propSetSource), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before any export exists, GET reports exportNeeded["props"] = true.
+	status, opened := client.call("GET", "lab/props", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET props: %d %v", status, opened)
+	}
+	needed, _ := opened["exportNeeded"].(map[string]any)
+	if needed["props"] != true {
+		t.Fatalf("expected exportNeeded.props=true before export, got %v", needed)
+	}
+	fileRef, _ := opened["file"].(map[string]any)
+	if fileRef["exportOnSave"] != true {
+		t.Fatalf("expected file.exportOnSave=true, got %v", fileRef)
+	}
+
+	// Simulate an up-to-date exported prop_set + mesh asset newer than the source file.
+	exportDir := filepath.Join(dir, "art", "exported")
+	if err := os.MkdirAll(filepath.Join(exportDir, "meshes", "props"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(exportDir, "meshes", "props", "bench.glb"), []byte("glTF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exportedJSON := `[{"type":"asset","id":"bench_model","media":"mesh","file":"meshes/props/bench.glb"},{"type":"prop_set","id":"props","name":"Props","props":{"bench":{"mesh":"bench_model"}}}]`
+	exportedPath := filepath.Join(exportDir, "props.json")
+	if err := os.WriteFile(exportedPath, []byte(exportedJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Make source strictly older than exported file for cold-mtime check.
+	older := os.Chtimes(srcPath, os.FileInfo.ModTime(mustStat(t, exportedPath)).Add(-5*1e9), os.FileInfo.ModTime(mustStat(t, exportedPath)).Add(-5*1e9))
+	if older != nil {
+		t.Fatal(older)
+	}
+	status, opened = client.call("GET", "lab/props", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET props after export: %d %v", status, opened)
+	}
+	needed, _ = opened["exportNeeded"].(map[string]any)
+	if needed["props"] != false {
+		t.Fatalf("expected exportNeeded.props=false when exported output is newer, got %v", needed)
+	}
+
+	// Saving an edited source marks exportNeeded.props = true immediately.
+	files := opened["files"].([]any)
+	mainFile := files[0].(map[string]any)
+	edited := strings.Replace(propSetSource, `"Props"`, `"Updated Props"`, 1)
+	status, saved := client.call("PUT", "lab/props", map[string]any{
+		"files": []map[string]any{{"path": mainFile["path"], "text": edited, "sha256": mainFile["sha256"]}},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("PUT props: %d %v", status, saved)
+	}
+	needed, _ = saved["exportNeeded"].(map[string]any)
+	if needed["props"] != true {
+		t.Fatalf("expected exportNeeded.props=true right after save, got %v", needed)
+	}
+}
+
+func mustStat(t *testing.T, p string) os.FileInfo {
+	t.Helper()
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}

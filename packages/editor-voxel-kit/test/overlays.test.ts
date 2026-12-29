@@ -1,4 +1,6 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { BAYER_4X4, applyFoliageGrazingDissolve, bayer4x4Threshold, foliageGrazingFactor } from '../src/overlay-stage.js';
 import { clipAt, frameRegion, overlayLayers, overlaysOf, prefabFileOf, soundOverlays, type OverlayMesh, type OverlaySprite, type PrefabFile } from '../src/overlays.js';
 
 const art: PrefabFile = {
@@ -52,8 +54,8 @@ describe('overlays of a model', () => {
     const leaves = layers[0] as OverlayMesh;
     expect(leaves).toMatchObject({ kind: 'mesh', file: 'modules/art/prefabs/leaves.glb', scale: 3, turnDeg: -90 });
     expect(leaves.at[1]).toBeCloseTo(0.45 * 3);
-    expect(leaves.materials.foliage).toMatchObject({ texture: { image: 'modules/art/atlas.png', nearest: false }, alpha: 'mask', cutoff: 0.5, doubleSided: true, lift: 0.28, roughness: 0.9 });
-    expect(leaves.materials['*']).toMatchObject({ texture: null, color: '#112233', glow: '#ff0000', doubleSided: false, lift: 0, alpha: 'opaque' });
+    expect(leaves.materials.foliage).toMatchObject({ texture: { image: 'modules/art/atlas.png', nearest: false }, alpha: 'mask', cutoff: 0.5, doubleSided: true, lift: 0.28, roughness: 0.9, foliageLighting: true });
+    expect(leaves.materials['*']).toMatchObject({ texture: null, color: '#112233', glow: '#ff0000', doubleSided: false, lift: 0, alpha: 'opaque', foliageLighting: false });
     // What hangs on a wall has its origin there, and not at the floor of the cell.
     expect(overlayLayers({ prefab: 'leaves', file: 'x' }, art, 'wall').layers[0].at[1]).toBe(0);
   });
@@ -129,5 +131,49 @@ describe('frames of overlays', () => {
     expect(frameRegion(3, [8, 8], [16, 32], true)).toEqual([0.5, 0.25, 1, 0.5]);
     expect(frameRegion(0, [8, 8], [16, 8], false)).toEqual([0.5 / 16, 0, 7.5 / 16, 1]);
     expect(frameRegion(0, null, [16, 8], false)).toEqual([0, 0, 1, 1]);
+  });
+});
+
+describe('foliage grazing-angle 4x4 Bayer dissolve', () => {
+  it('covers all 16 ordered thresholds cleanly and wraps modulo 4', () => {
+    expect(BAYER_4X4).toHaveLength(16);
+    const seen = new Set<number>();
+    for (let y = 0; y < 4; y += 1) {
+      for (let x = 0; x < 4; x += 1) {
+        const t = bayer4x4Threshold(x, y);
+        expect(t).toBeGreaterThan(0);
+        expect(t).toBeLessThan(1);
+        expect(bayer4x4Threshold(x + 4, y + 8)).toBe(t);
+        seen.add(Math.round(t * 32));
+      }
+    }
+    expect(seen.size).toBe(16);
+  });
+
+  it('dissolves edge-on grazing angles and preserves face-on leaf cards', () => {
+    expect(foliageGrazingFactor(0)).toBe(0);
+    expect(foliageGrazingFactor(0.08)).toBe(0);
+    expect(foliageGrazingFactor(0.215)).toBeCloseTo(0.5, 3);
+    expect(foliageGrazingFactor(0.35)).toBe(1);
+    expect(foliageGrazingFactor(1)).toBe(1);
+    expect(foliageGrazingFactor(-0.5)).toBe(1);
+  });
+
+  it('injects dFdx/dFdy and 4x4 Bayer dissolve into onBeforeCompile shader', () => {
+    const material = new THREE.MeshStandardMaterial();
+    const uniform = { value: 1 };
+    applyFoliageGrazingDissolve(material, uniform);
+    expect(material.customProgramCacheKey()).toBe('overlay-foliage-bayer');
+    const shader = {
+      uniforms: {} as Record<string, { value: number }>,
+      fragmentShader: '#include <common>\nvoid main() {\n#include <alphatest_fragment>\n}',
+      vertexShader: '',
+    };
+    material.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+    expect(shader.uniforms.uFoliageDissolve).toBe(uniform);
+    expect(shader.fragmentShader).toContain('dFdx(vViewPosition)');
+    expect(shader.fragmentShader).toContain('dFdy(vViewPosition)');
+    expect(shader.fragmentShader).toContain('asVkBayer4x4(gl_FragCoord.xy)');
+    expect(shader.fragmentShader).toContain('discard');
   });
 });

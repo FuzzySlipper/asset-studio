@@ -272,6 +272,12 @@ export class VoxelStage implements ViewportHandle {
     this.invalidate();
   }
 
+  /** Whether foliage_lighting mesh overlays apply grazing-angle 4×4 Bayer dissolve. */
+  setFoliageDissolve(on: boolean): void {
+    this.overlays.setFoliageDissolve(on);
+    this.invalidate();
+  }
+
   private setFov(degrees: number): void {
     this.camera.fov = degrees;
     this.camera.updateProjectionMatrix();

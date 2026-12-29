@@ -165,12 +165,30 @@ export class PropTab implements LabTab {
     const { document } = lab;
     const { spec } = set;
     const name = h('input', { type: 'text', class: 'as-vk-input', value: spec.name ?? '', placeholder: spec.id, 'data-key': 'set/name', onchange: () => lab.apply(putPropSet(document, set, { name: name.value.trim() || spec.id })) });
+    const needsExport = lab.exportNeeded(spec.id);
+    const busyExport = this.exporting || lab.exporting;
+    const exportBtn = lab.exportProps
+      ? h(
+          'button',
+          {
+            type: 'button',
+            class: `as-vk-btn as-vk-export-btn${needsExport && !busyExport ? ' needs-export' : ''}`,
+            disabled: busyExport,
+            title: needsExport
+              ? 'Source changes were saved since the last export — pack cubes and meshes and write them with the set into the module'
+              : 'Pack its cubes and meshes, and write them with the set into the module',
+            onclick: () => void this.export(),
+          },
+          busyExport ? 'Exporting…' : 'Export to the game',
+          needsExport && !busyExport && h('span', { class: 'as-vk-export-badge' }, 'Export needed'),
+        )
+      : null;
     const head = [
       h(
         'div',
         { class: 'as-vk-row' },
         h('label', { class: 'as-vk-field' }, 'Set', name),
-        lab.exportProps && button(this.exporting ? 'Exporting…' : 'Export to the game', 'Pack its cubes and meshes, and write them with the set into the module', () => void this.export()),
+        exportBtn,
       ),
     ];
     const prop = id === null ? undefined : spec.props[id];

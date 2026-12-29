@@ -1,5 +1,5 @@
 /** The Voxel Lab: a kit's reliefs, pieces and styles, and models and props of cubes, judged in raking light. */
-import { button, download, fill, h, options, segmented } from './dom.js';
+import { button, check, download, fill, h, options, segmented } from './dom.js';
 import { readKitDocument, setOfKit, type KitDocument, type KitFile, type Placed, type SurfaceSetSpec, type TextureAsset, type VoxelKitSpec } from './model.js';
 import type { FileSource } from './overlay-stage.js';
 import type { PrefabFile } from './overlays.js';
@@ -41,9 +41,15 @@ export interface VoxelKitLabOptions {
   /** The files of prefabs there are to choose from. */
   prefabFiles?: () => Promise<string[]>;
   /** Keeps the files that changed. Without it the lab offers them for download. */
-  save?: (changed: KitFile[]) => Promise<void>;
+  save?: (changed: KitFile[]) => Promise<void | { exportNeeded?: Record<string, boolean> }>;
   /** Writes a prop set of the saved files with its assets where the game reads them, and tells what it wrote. */
-  exportProps?: (set: string) => Promise<string>;
+  exportProps?: (set: string) => Promise<string | { message: string; exportNeeded?: Record<string, boolean> }>;
+  /** Initial per-prop-set unexported-changes state from the host (true when saved source differs from or is newer than exported output). */
+  exportNeeded?: Record<string, boolean>;
+  /** Initial state of the "Export on save" toggle (persisted per workspace/browser or set in asset-studio.json). */
+  exportOnSave?: boolean;
+  /** Called whenever the user toggles "Export on save". */
+  onExportOnSaveChange?: (on: boolean) => void;
   /** Checks the files as the game would. */
   validate?: (files: KitFile[]) => Promise<KitReport>;
   onChange?: (files: KitFile[], dirty: boolean) => void;
@@ -87,6 +93,10 @@ export interface LabContext {
   tell: (message: string) => void;
   /** Writes a prop set with its assets for the game, after saving; not there where the host cannot. Tells what it wrote. */
   readonly exportProps: ((set: string) => Promise<string>) | null;
+  /** Whether the named prop set (or any prop set in the file, when omitted) has saved changes not yet exported. */
+  readonly exportNeeded: (set?: string) => boolean;
+  /** Whether a prop-set export is currently running. */
+  readonly exporting: boolean;
 }
 
 export interface LabTab {
@@ -141,7 +151,51 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   let typed: EventTarget | null = null;
   let refusals = 0;
   let images: Promise<string[]> | null = null;
+  let exportNeededMap: Record<string, boolean> = { ...(lab.exportNeeded ?? {}) };
+  let exportOnSave = lab.exportOnSave === true;
+  let exportingNow = false;
   const read = new Map<string, Promise<PrefabFile | null>>();
+
+  function isExportNeeded(setId?: string): boolean {
+    if (!lab.exportProps || !document_.propSets.length) return false;
+    if (setId !== undefined) return exportNeededMap[setId] === true;
+    return document_.propSets.some((ps) => exportNeededMap[ps.spec.id] === true);
+  }
+
+  function applyExportNeeded(next: Record<string, boolean> | undefined): void {
+    if (!next) return;
+    exportNeededMap = { ...exportNeededMap, ...next };
+  }
+
+  async function runExport(setId: string, saveFirst: boolean): Promise<string> {
+    if (!lab.exportProps) throw new Error('export is not configured');
+    if (saveFirst) {
+      await save(true);
+      if (dirty().length) throw new Error('the file could not be saved first');
+    }
+    exportingNow = true;
+    updateExportControls();
+    try {
+      const outcome = await lab.exportProps(setId);
+      const message = typeof outcome === 'string' ? outcome : outcome.message;
+      if (typeof outcome !== 'string' && outcome.exportNeeded) applyExportNeeded(outcome.exportNeeded);
+      else exportNeededMap[setId] = false;
+      clearExportError();
+      return message;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      exportNeededMap[setId] = true;
+      showExportError(`Export failed for ${setId}: ${message}`);
+      throw error;
+    } finally {
+      exportingNow = false;
+      if (!disposed) {
+        updateExportControls();
+        if (tab === 'props') show('props', shown);
+      }
+    }
+  }
+
   const context: LabContext = {
     get document() {
       return document_;
@@ -186,13 +240,11 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
       toast(message);
     },
     tell: (message) => toast(message),
-    exportProps: lab.exportProps
-      ? async (id) => {
-          await save();
-          if (dirty().length) throw new Error('the file could not be saved first');
-          return lab.exportProps!(id);
-        }
-      : null,
+    exportProps: lab.exportProps ? (id) => runExport(id, true) : null,
+    exportNeeded: (id) => isExportNeeded(id),
+    get exporting() {
+      return exportingNow;
+    },
   };
 
   const tabs: Record<LabTabId, LabTab> = { relief: new ReliefTab(context), pieces: new PieceTab(context), styles: new StyleTab(context), rooms: new RoomTab(context), models: new ModelTab(context), props: new PropTab(context) };
@@ -201,6 +253,32 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   const undoButton = button('Undo', 'Undo (Ctrl+Z)', () => undo(done, undone));
   const redoButton = button('Redo', 'Redo (Ctrl+Shift+Z)', () => undo(undone, done));
   const saveButton = button(lab.save ? 'Save' : 'Download', lab.save ? 'Save (Ctrl+S)' : 'Download the files that changed', () => void save(), 'primary');
+  const exportBadge = h('span', { class: 'as-vk-export-badge', hidden: true }, 'Export needed');
+  const exportLabel = h('span', {}, 'Export to the game');
+  const exportButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'as-vk-btn as-vk-export-btn',
+      title: 'Pack prop sets and write them into the configured export folder',
+      hidden: true,
+      onclick: () => void exportAllSets(true),
+    },
+    exportLabel,
+    exportBadge,
+  );
+  const exportOnSaveToggle = check('Export on save', 'Automatically run export-prop-set right after Ctrl+S (errors show inline without blocking save)', exportOnSave, (on) => {
+    exportOnSave = on;
+    lab.onExportOnSaveChange?.(on);
+  });
+  exportOnSaveToggle.classList.add('as-vk-export-toggle');
+  exportOnSaveToggle.hidden = true;
+  const exportErrorText = h('span', {});
+  const exportErrorBanner = h(
+    'div',
+    { class: 'as-vk-problems as-vk-export-error', role: 'alert', hidden: true },
+    h('div', { class: 'as-vk-row' }, exportErrorText, h('span', { class: 'as-vk-spacer' }), button('Dismiss', 'Hide this export error', () => clearExportError())),
+  );
   const report = h('button', { type: 'button', class: 'as-vk-btn as-vk-report', hidden: !lab.validate, onclick: () => (problems.hidden = !problems.hidden) });
   const problems = h('div', { class: 'as-vk-problems', hidden: true });
   const kits = h('select', { class: 'as-vk-select', title: 'Voxel kit', onchange: () => chooseKit(kits.value) });
@@ -210,7 +288,8 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   const root = h(
     'div',
     { class: 'as-vk-lab', tabIndex: -1, onkeydown: (event: KeyboardEvent) => key(event) },
-    h('div', { class: 'as-vk-header' }, lab.header, kits, sets, tabBar.element, h('span', { class: 'as-vk-spacer' }), status, report, undoButton, redoButton, saveButton),
+    h('div', { class: 'as-vk-header' }, lab.header, kits, sets, tabBar.element, h('span', { class: 'as-vk-spacer' }), status, report, undoButton, redoButton, exportOnSaveToggle, exportButton, saveButton),
+    exportErrorBanner,
     problems,
     h(
       'div',
@@ -256,6 +335,56 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     show(step.tab, step.id);
   }
 
+  function showExportError(message: string): void {
+    exportErrorText.textContent = message;
+    exportErrorBanner.hidden = false;
+  }
+
+  function clearExportError(): void {
+    exportErrorText.textContent = '';
+    exportErrorBanner.hidden = true;
+  }
+
+  function updateExportControls(): void {
+    const canExport = Boolean(lab.exportProps && document_.propSets.length > 0);
+    exportButton.hidden = !canExport;
+    exportOnSaveToggle.hidden = !canExport;
+    if (!canExport) return;
+    const needed = isExportNeeded();
+    exportButton.disabled = exportingNow;
+    exportButton.classList.toggle('needs-export', needed && !exportingNow);
+    exportLabel.textContent = exportingNow ? 'Exporting…' : 'Export to the game';
+    exportBadge.hidden = !needed || exportingNow;
+    exportButton.title = needed
+      ? 'Source changes were saved since the last export — click to pack and export to the game'
+      : 'Pack prop sets and write them into the configured export folder';
+  }
+
+  async function exportAllSets(saveFirst: boolean): Promise<void> {
+    if (!lab.exportProps || !document_.propSets.length || exportingNow) return;
+    if (saveFirst && dirty().length) {
+      await save(true);
+      if (dirty().length) return;
+    }
+    const messages: string[] = [];
+    const errors: string[] = [];
+    for (const ps of document_.propSets) {
+      try {
+        messages.push(await runExport(ps.spec.id, false));
+      } catch (error) {
+        errors.push(`${ps.spec.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (errors.length) {
+      const text = `Export failed (${errors.join('; ')})`;
+      showExportError(text);
+      toast(text);
+    } else if (messages.length) {
+      clearExportError();
+      toast(messages.join(' '));
+    }
+  }
+
   function show(to: LabTabId, id: string | null): void {
     const changed = to !== tab;
     tab = to;
@@ -274,6 +403,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     redoButton.disabled = !undone.length;
     saveButton.disabled = !dirty().length;
     root.classList.toggle('dirty', dirty().length > 0);
+    updateExportControls();
     lab.onRoute?.(shown ? `${to}/${shown.split('/').map(encodeURIComponent).join('/')}` : to);
   }
 
@@ -290,16 +420,23 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     show(found?.id ?? tab, found && id.length ? decodeURIComponent(id.join('/')) : null);
   }
 
-  async function save(): Promise<void> {
+  async function save(skipAutoExport = false): Promise<void> {
     if (!settle()) return;
     const changed = dirty();
     if (!changed.length) return;
     const files = document_.files;
     saveButton.disabled = true;
+    let savedOk = false;
     try {
       if (lab.save) {
-        await lab.save(changed);
+        const res = await lab.save(changed);
         saved = files;
+        savedOk = true;
+        if (res && typeof res === 'object' && res.exportNeeded) {
+          applyExportNeeded(res.exportNeeded);
+        } else if (lab.exportProps) {
+          for (const ps of document_.propSets) exportNeededMap[ps.spec.id] = true;
+        }
         toast(`Saved ${changed.map((file) => file.path.split('/').pop()).join(', ')}`);
       } else {
         for (const file of changed) {
@@ -312,7 +449,12 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     if (disposed) return;
     saveButton.disabled = !dirty().length;
     root.classList.toggle('dirty', dirty().length > 0);
+    updateExportControls();
+    if (tab === 'props') show('props', shown);
     lab.onChange?.(given(document_.files), dirty().length > 0);
+    if (savedOk && !skipAutoExport && exportOnSave && lab.exportProps && document_.propSets.length > 0) {
+      await exportAllSets(false);
+    }
   }
 
   let checking: ReturnType<typeof setTimeout> | undefined;

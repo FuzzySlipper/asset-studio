@@ -1,14 +1,19 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 	"github.com/FuzzySlipper/asset-studio/internal/packstore"
@@ -24,6 +29,16 @@ const maxVoxelKitBody = 32 << 20
 // voxelKitSaves is held from checking that nobody changed a file until it is written.
 var voxelKitSaves sync.Mutex
 
+type voxelExportRecord struct {
+	exportedSig      string
+	dirtySinceExport bool
+}
+
+var (
+	voxelExportStateMu sync.Mutex
+	voxelExportState   = map[string]voxelExportRecord{}
+)
+
 type voxelKitFileRef struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
@@ -33,6 +48,8 @@ type voxelKitFileRef struct {
 	// Export is the folder of the module that the file's prop sets are written to for the game, from the root of the
 	// project. Without it the lab cannot write them.
 	Export string `json:"export,omitempty"`
+	// ExportOnSave optionally enables automatic export-prop-set right after Ctrl+S in Voxel Lab.
+	ExportOnSave bool `json:"exportOnSave,omitempty"`
 }
 
 type voxelKitFileText struct {
@@ -65,6 +82,11 @@ func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 			ref.Surfaces, _ = file["surfaces"].(string)
 			if folder, _ := file["export"].(string); strings.TrimSpace(folder) != "" {
 				ref.Export = filepath.ToSlash(filepath.Clean(strings.TrimSpace(folder)))
+			}
+			if onSave, ok := file["export_on_save"].(bool); ok {
+				ref.ExportOnSave = onSave
+			} else if onSave, ok := file["exportOnSave"].(bool); ok {
+				ref.ExportOnSave = onSave
 			}
 		}
 		if ref.Path = strings.TrimSpace(ref.Path); ref.Path == "" {
@@ -241,7 +263,7 @@ func (s *Server) handleGetVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w ht
 		}
 	}
 	writable, reason, mainGuard := voxelKitWriteStatus(rt, doc, allowMainEditFromRequest(r))
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"file":              ref,
 		"files":             files,
 		"module":            doc.Module,
@@ -250,7 +272,165 @@ func (s *Server) handleGetVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w ht
 		"writable":          writable,
 		"writeReason":       reason,
 		"mainCheckoutGuard": mainGuard,
-	})
+	}
+	if needed := voxelKitExportNeeded(rt, ref, doc); len(needed) > 0 {
+		resp["exportNeeded"] = needed
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func voxelExportKey(root, refPath, setID string) string {
+	return root + "\x00" + refPath + "\x00" + setID
+}
+
+// voxelKitSourceSignature computes a stable hash of the editable source files and model picture assets.
+func voxelKitSourceSignature(doc *voxelkit.Document) string {
+	h := sha256.New()
+	for _, f := range doc.Files {
+		if f.Away {
+			continue
+		}
+		_, _ = h.Write([]byte(f.Path))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(f.Text)
+		_, _ = h.Write([]byte{0})
+	}
+	pics := doc.PictureImages()
+	keys := make([]string, 0, len(pics))
+	for k := range pics {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		p := pics[k]
+		if info, err := os.Stat(p); err == nil {
+			_, _ = fmt.Fprintf(h, "%s:%d:%d\x00", k, info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func voxelKitNewestSourceModTime(doc *voxelkit.Document) time.Time {
+	var newest time.Time
+	for _, f := range doc.Files {
+		if f.Away {
+			continue
+		}
+		if info, err := os.Stat(f.Path); err == nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+	}
+	for _, p := range doc.PictureImages() {
+		if info, err := os.Stat(p); err == nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+	}
+	return newest
+}
+
+// exportedAssetsMissing checks whether any asset file declared inside an exported <set>.json is absent on disk.
+func exportedAssetsMissing(exportDir string, raw []byte) bool {
+	var root any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return true
+	}
+	items, ok := root.([]any)
+	if !ok {
+		items = []any{root}
+	}
+	for _, item := range items {
+		def, ok := item.(map[string]any)
+		if !ok || def["type"] != "asset" {
+			continue
+		}
+		file, _ := def["file"].(string)
+		if file == "" || !filepath.IsLocal(filepath.FromSlash(file)) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(exportDir, filepath.FromSlash(file))); err != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// voxelKitExportNeeded reports, for each prop_set in doc when ref.Export is configured, whether the exported output
+// is missing or older than the saved source.
+func voxelKitExportNeeded(rt *ProjectRuntime, ref voxelKitFileRef, doc *voxelkit.Document) map[string]bool {
+	if ref.Export == "" || len(doc.PropSets) == 0 {
+		return nil
+	}
+	root, err := filepath.Abs(rt.Config.RootDir)
+	if err != nil {
+		return nil
+	}
+	exportDir := filepath.Join(root, filepath.FromSlash(ref.Export))
+	sig := voxelKitSourceSignature(doc)
+	newestSrc := voxelKitNewestSourceModTime(doc)
+	needed := make(map[string]bool, len(doc.PropSets))
+
+	voxelExportStateMu.Lock()
+	defer voxelExportStateMu.Unlock()
+
+	for _, ps := range doc.PropSets {
+		setPath := filepath.Join(exportDir, ps.ID+".json")
+		info, statErr := os.Stat(setPath)
+		if statErr != nil {
+			needed[ps.ID] = true
+			continue
+		}
+		raw, readErr := os.ReadFile(setPath)
+		if readErr != nil || exportedAssetsMissing(exportDir, raw) {
+			needed[ps.ID] = true
+			continue
+		}
+		key := voxelExportKey(root, ref.Path, ps.ID)
+		if rec, ok := voxelExportState[key]; ok {
+			if rec.dirtySinceExport || (rec.exportedSig != "" && rec.exportedSig != sig) {
+				needed[ps.ID] = true
+				continue
+			}
+			needed[ps.ID] = false
+			continue
+		}
+		needed[ps.ID] = !newestSrc.IsZero() && newestSrc.After(info.ModTime())
+	}
+	return needed
+}
+
+func markVoxelSetsDirtyForExport(rt *ProjectRuntime, ref voxelKitFileRef, doc *voxelkit.Document) {
+	if ref.Export == "" || len(doc.PropSets) == 0 {
+		return
+	}
+	root, err := filepath.Abs(rt.Config.RootDir)
+	if err != nil {
+		return
+	}
+	voxelExportStateMu.Lock()
+	defer voxelExportStateMu.Unlock()
+	for _, ps := range doc.PropSets {
+		key := voxelExportKey(root, ref.Path, ps.ID)
+		rec := voxelExportState[key]
+		rec.dirtySinceExport = true
+		voxelExportState[key] = rec
+	}
+}
+
+func markVoxelSetExported(rt *ProjectRuntime, ref voxelKitFileRef, doc *voxelkit.Document, setID string) {
+	if ref.Export == "" || setID == "" {
+		return
+	}
+	root, err := filepath.Abs(rt.Config.RootDir)
+	if err != nil {
+		return
+	}
+	sig := voxelKitSourceSignature(doc)
+	voxelExportStateMu.Lock()
+	defer voxelExportStateMu.Unlock()
+	voxelExportState[voxelExportKey(root, ref.Path, setID)] = voxelExportRecord{
+		exportedSig:      sig,
+		dirtySinceExport: false,
+	}
 }
 
 // How many images the lab is offered to choose from, and how many entries of folders are looked at for them.
@@ -422,14 +602,26 @@ func (s *Server) handleSaveVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w h
 		return
 	}
 	saved := make([]voxelKitFileText, 0, len(texts))
+	changedAny := false
 	for _, given := range texts {
+		newHash := voxelkit.File{Text: []byte(given.Text)}.SHA256()
+		if newHash != hashes[given.Path] {
+			changedAny = true
+		}
 		if err := rt.PackStore.WriteRaw(given.Path, []byte(given.Text), false); err != nil {
 			writeVoxelKitError(w, err)
 			return
 		}
-		saved = append(saved, voxelKitFileText{Path: given.Path, SHA256: voxelkit.File{Text: []byte(given.Text)}.SHA256()})
+		saved = append(saved, voxelKitFileText{Path: given.Path, SHA256: newHash})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "files": saved, "report": voxelKitReport(rt, doc)})
+	if changedAny {
+		markVoxelSetsDirtyForExport(rt, ref, doc)
+	}
+	resp := map[string]any{"ok": true, "files": saved, "report": voxelKitReport(rt, doc)}
+	if needed := voxelKitExportNeeded(rt, ref, doc); len(needed) > 0 {
+		resp["exportNeeded"] = needed
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleExportVoxelProps writes a prop set of the file as it is on disk into the folder that the plugin names for it.
@@ -483,8 +675,13 @@ func (s *Server) handleExportVoxelProps(rt *ProjectRuntime, ref voxelKitFileRef,
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	markVoxelSetExported(rt, ref, doc, made.ID)
+	resp := map[string]any{
 		"ok": true, "set": made.ID, "folder": ref.Export, "files": made.Paths(), "objects": made.Objects, "meshes": made.Meshes, "images": made.Images,
 		"elsewhere": made.Elsewhere, "removed": made.Removed, "warnings": made.Warnings,
-	})
+	}
+	if needed := voxelKitExportNeeded(rt, ref, doc); len(needed) > 0 {
+		resp["exportNeeded"] = needed
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

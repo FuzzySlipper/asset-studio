@@ -13,9 +13,11 @@ export interface ViewState {
   lamps: boolean;
   /** Whether outer edges wear to their surface's other one. */
   worn: boolean;
+  /** Whether foliage_lighting mesh overlays preview with grazing-angle 4×4 Bayer dissolve. */
+  foliageDissolve: boolean;
 }
 
-export const DEFAULT_VIEW: ViewState = { light: DEFAULT_LIGHT, relief: 'auto', lamps: true, worn: true };
+export const DEFAULT_VIEW: ViewState = { light: DEFAULT_LIGHT, relief: 'auto', lamps: true, worn: true, foliageDissolve: true };
 
 /** Where the light comes from, dragged as a point before the wall. */
 class LightPad {
@@ -129,6 +131,7 @@ export function viewBar(start: ViewState, events: ViewBarEvents): HTMLElement {
         { class: 'as-vk-row' },
         check('Worn edges', 'Edges take the surface theirs wears to, as in the game', view.worn, (worn) => change({ worn })),
         check('Lamps', "The pieces' own lights", view.lamps, (lamps) => change({ lamps })),
+        check('Foliage dissolve', 'Grazing-angle 4×4 Bayer dissolve on foliage_lighting overlays, matching in-game leaf cards', view.foliageDissolve, (foliageDissolve) => change({ foliageDissolve })),
       ),
     ),
   );
@@ -238,5 +241,6 @@ export class StageRow {
     stage.setLight(this.view.light);
     stage.setRelief(this.view.relief);
     stage.setLamps(this.view.lamps);
+    stage.setFoliageDissolve(this.view.foliageDissolve);
   }
 }
