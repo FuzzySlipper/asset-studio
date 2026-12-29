@@ -37,6 +37,8 @@ type voxelExportRecord struct {
 var (
 	voxelExportStateMu sync.Mutex
 	voxelExportState   = map[string]voxelExportRecord{}
+	// voxelMakePropSet defaults to voxelexport.MakePropSet and can be overridden in tests.
+	voxelMakePropSet = voxelexport.MakePropSet
 )
 
 type voxelKitFileRef struct {
@@ -416,7 +418,21 @@ func markVoxelSetsDirtyForExport(rt *ProjectRuntime, ref voxelKitFileRef, doc *v
 	}
 }
 
-func markVoxelSetExported(rt *ProjectRuntime, ref voxelKitFileRef, doc *voxelkit.Document, setID string) {
+func voxelSetAlreadyExportedSig(rt *ProjectRuntime, ref voxelKitFileRef, setID, sig string) bool {
+	if ref.Export == "" || setID == "" || sig == "" {
+		return false
+	}
+	root, err := filepath.Abs(rt.Config.RootDir)
+	if err != nil {
+		return false
+	}
+	voxelExportStateMu.Lock()
+	defer voxelExportStateMu.Unlock()
+	rec, ok := voxelExportState[voxelExportKey(root, ref.Path, setID)]
+	return ok && !rec.dirtySinceExport && rec.exportedSig == sig
+}
+
+func markVoxelSetExported(rt *ProjectRuntime, ref voxelKitFileRef, exportedSig, currentSig, setID string) {
 	if ref.Export == "" || setID == "" {
 		return
 	}
@@ -424,12 +440,11 @@ func markVoxelSetExported(rt *ProjectRuntime, ref voxelKitFileRef, doc *voxelkit
 	if err != nil {
 		return
 	}
-	sig := voxelKitSourceSignature(doc)
 	voxelExportStateMu.Lock()
 	defer voxelExportStateMu.Unlock()
 	voxelExportState[voxelExportKey(root, ref.Path, setID)] = voxelExportRecord{
-		exportedSig:      sig,
-		dirtySinceExport: false,
+		exportedSig:      exportedSig,
+		dirtySinceExport: currentSig != exportedSig,
 	}
 }
 
@@ -656,31 +671,43 @@ func (s *Server) handleExportVoxelProps(rt *ProjectRuntime, ref voxelKitFileRef,
 		writeError(w, http.StatusForbidden, reason)
 		return
 	}
-	made, err := voxelexport.MakePropSet(r.Context(), doc, voxelexport.Options{RepoRoot: s.repoRoot, Set: body.Set, Folder: folder})
+	exportedSig := voxelKitSourceSignature(doc)
+	made, err := voxelMakePropSet(r.Context(), doc, voxelexport.Options{RepoRoot: s.repoRoot, Set: body.Set, Folder: folder})
 	if err != nil {
 		writeVoxelKitError(w, err)
 		return
 	}
 	voxelKitSaves.Lock()
 	defer voxelKitSaves.Unlock()
-	for _, file := range made.Files {
-		if err := rt.PackStore.WriteRaw(ref.Export+"/"+file.Path, file.Data, false); err != nil {
-			writeVoxelKitError(w, err)
-			return
-		}
+	// Re-read the current on-disk source under voxelKitSaves so a newer PUT that landed
+	// while MakePropSet was packing is never cleared by this older snapshot's response,
+	// and a stale export never clobbers files from a newer export that already finished.
+	currentDoc, err := readVoxelKit(rt, ref, nil)
+	if err != nil {
+		currentDoc = doc
 	}
-	for _, file := range made.Removed {
-		if err := rt.PackStore.Remove(ref.Export + "/" + file); err != nil {
-			writeVoxelKitError(w, err)
-			return
+	currentSig := voxelKitSourceSignature(currentDoc)
+	superseded := currentSig != exportedSig && voxelSetAlreadyExportedSig(rt, ref, made.ID, currentSig)
+	if !superseded {
+		for _, file := range made.Files {
+			if err := rt.PackStore.WriteRaw(ref.Export+"/"+file.Path, file.Data, false); err != nil {
+				writeVoxelKitError(w, err)
+				return
+			}
 		}
+		for _, file := range made.Removed {
+			if err := rt.PackStore.Remove(ref.Export + "/" + file); err != nil {
+				writeVoxelKitError(w, err)
+				return
+			}
+		}
+		markVoxelSetExported(rt, ref, exportedSig, currentSig, made.ID)
 	}
-	markVoxelSetExported(rt, ref, doc, made.ID)
 	resp := map[string]any{
 		"ok": true, "set": made.ID, "folder": ref.Export, "files": made.Paths(), "objects": made.Objects, "meshes": made.Meshes, "images": made.Images,
 		"elsewhere": made.Elsewhere, "removed": made.Removed, "warnings": made.Warnings,
 	}
-	if needed := voxelKitExportNeeded(rt, ref, doc); len(needed) > 0 {
+	if needed := voxelKitExportNeeded(rt, ref, currentDoc); len(needed) > 0 {
 		resp["exportNeeded"] = needed
 	}
 	writeJSON(w, http.StatusOK, resp)

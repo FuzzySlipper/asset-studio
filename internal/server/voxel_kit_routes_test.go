@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/FuzzySlipper/asset-studio/internal/config"
+	"github.com/FuzzySlipper/asset-studio/internal/voxelexport"
+	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
 )
 
 const voxelKitTestKit = `[{"type": "voxel_kit", "id": "kit", "surfaces": "set",
@@ -447,4 +450,186 @@ func mustStat(t *testing.T, p string) os.FileInfo {
 		t.Fatal(err)
 	}
 	return info
+}
+
+func TestVoxelKitSaveDuringActiveExportKeepsExportNeeded(t *testing.T) {
+	const sourceA = `[
+  {"type": "surface_set", "id": "set", "surfaces": {"stone": {"color": "#888888"}}},
+  {"type": "voxel_model", "id": "bench", "surfaces": "set", "size": [1, 1, 1], "legend": {"#": "stone"}, "layers": [{"rows": ["#"]}]},
+  {"type": "prop_set", "id": "props", "name": "Props A", "surfaces": "set", "props": {"bench": {"mesh": "bench_model"}}}
+]
+`
+	const sourceB = `[
+  {"type": "surface_set", "id": "set", "surfaces": {"stone": {"color": "#888888"}}},
+  {"type": "voxel_model", "id": "bench", "surfaces": "set", "size": [1, 1, 1], "legend": {"#": "stone"}, "layers": [{"rows": ["#"]}]},
+  {"type": "prop_set", "id": "props", "name": "Props B", "surfaces": "set", "props": {"bench": {"mesh": "bench_model"}}}
+]
+`
+	dir, client := serveVoxelKitWith(t, "", "", `{"id": "props", "path": "art/source/props.json", "export": "art/exported", "export_on_save": true}`)
+	srcPath := filepath.Join(dir, "art", "source", "props.json")
+	if err := os.MkdirAll(filepath.Dir(srcPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcPath, []byte(sourceA), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, opened := client.call("GET", "lab/props", nil)
+	shaA := opened["files"].([]any)[0].(map[string]any)["sha256"].(string)
+
+	origMake := voxelMakePropSet
+	t.Cleanup(func() { voxelMakePropSet = origMake })
+
+	exportAStarted := make(chan struct{})
+	releaseExportA := make(chan struct{})
+	var packedNames []string
+	voxelMakePropSet = func(_ context.Context, doc *voxelkit.Document, _ voxelexport.Options) (*voxelexport.PropSet, error) {
+		name := "unknown"
+		if strings.Contains(string(doc.Files[0].Text), `"Props A"`) {
+			name = "Props A"
+			close(exportAStarted)
+			<-releaseExportA
+		} else if strings.Contains(string(doc.Files[0].Text), `"Props B"`) {
+			name = "Props B"
+		}
+		packedNames = append(packedNames, name)
+		return &voxelexport.PropSet{
+			ID: "props",
+			Files: []voxelexport.Output{
+				{Path: "props.json", Data: []byte(`[{"type":"prop_set","id":"props","name":"` + name + `","props":{}}]`)},
+			},
+			Objects:   []string{},
+			Meshes:    []string{},
+			Images:    []string{},
+			Elsewhere: []string{},
+			Removed:   []string{},
+			Warnings:  []string{},
+		}, nil
+	}
+
+	// Start delayed export A in a goroutine.
+	type resp struct {
+		status int
+		body   map[string]any
+	}
+	exportARes := make(chan resp, 1)
+	go func() {
+		st, body := client.call(http.MethodPost, "lab/props/export", map[string]any{"set": "props"})
+		exportARes <- resp{st, body}
+	}()
+	<-exportAStarted
+
+	// While export A is packing (before voxelKitSaves lock), save edit B.
+	stPut, savedB := client.call(http.MethodPut, "lab/props", map[string]any{
+		"files": []map[string]any{{"path": "art/source/props.json", "text": sourceB, "sha256": shaA}},
+	})
+	if stPut != http.StatusOK {
+		t.Fatalf("PUT B during export A: %d %v", stPut, savedB)
+	}
+	if needed, _ := savedB["exportNeeded"].(map[string]any); needed["props"] != true {
+		t.Fatalf("expected PUT B exportNeeded.props=true, got %v", needed)
+	}
+
+	// Let export A finish: its response and a subsequent GET must STILL report exportNeeded.props=true.
+	close(releaseExportA)
+	resA := <-exportARes
+	if resA.status != http.StatusOK {
+		t.Fatalf("POST export A: %d %v", resA.status, resA.body)
+	}
+	if needed, _ := resA.body["exportNeeded"].(map[string]any); needed["props"] != true {
+		t.Fatalf("stale export A cleared exportNeeded for newer save B: %v", resA.body)
+	}
+	_, afterA := client.call("GET", "lab/props", nil)
+	if needed, _ := afterA["exportNeeded"].(map[string]any); needed["props"] != true {
+		t.Fatalf("GET after stale export A lost exportNeeded.props=true: %v", needed)
+	}
+
+	// Exporting B now clears exportNeeded and writes Props B.
+	stB, resB := client.call(http.MethodPost, "lab/props/export", map[string]any{"set": "props"})
+	if stB != http.StatusOK {
+		t.Fatalf("POST export B: %d %v", stB, resB)
+	}
+	if needed, _ := resB["exportNeeded"].(map[string]any); needed["props"] != false {
+		t.Fatalf("expected exportNeeded.props=false after export B, got %v", needed)
+	}
+	if !reflect.DeepEqual(packedNames, []string{"Props A", "Props B"}) {
+		t.Fatalf("unexpected packed order: %v", packedNames)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "art", "exported", "props.json"))
+	if err != nil || !strings.Contains(string(raw), `"Props B"`) {
+		t.Fatalf("expected exported props.json to contain Props B, got %q (err=%v)", string(raw), err)
+	}
+}
+
+func TestVoxelKitStaleExportDoesNotOverwriteNewerExport(t *testing.T) {
+	const sourceA = `[
+  {"type": "surface_set", "id": "set", "surfaces": {"stone": {"color": "#888888"}}},
+  {"type": "prop_set", "id": "props", "name": "Props A", "surfaces": "set", "props": {}}
+]
+`
+	const sourceB = `[
+  {"type": "surface_set", "id": "set", "surfaces": {"stone": {"color": "#888888"}}},
+  {"type": "prop_set", "id": "props", "name": "Props B", "surfaces": "set", "props": {}}
+]
+`
+	dir, client := serveVoxelKitWith(t, "", "", `{"id": "props", "path": "art/source/props.json", "export": "art/exported"}`)
+	srcPath := filepath.Join(dir, "art", "source", "props.json")
+	if err := os.MkdirAll(filepath.Dir(srcPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcPath, []byte(sourceA), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, opened := client.call("GET", "lab/props", nil)
+	shaA := opened["files"].([]any)[0].(map[string]any)["sha256"].(string)
+
+	origMake := voxelMakePropSet
+	t.Cleanup(func() { voxelMakePropSet = origMake })
+
+	exportAStarted := make(chan struct{})
+	releaseExportA := make(chan struct{})
+	voxelMakePropSet = func(_ context.Context, doc *voxelkit.Document, _ voxelexport.Options) (*voxelexport.PropSet, error) {
+		name := "Props B"
+		if strings.Contains(string(doc.Files[0].Text), `"Props A"`) {
+			name = "Props A"
+			close(exportAStarted)
+			<-releaseExportA
+		}
+		return &voxelexport.PropSet{
+			ID:        "props",
+			Files:     []voxelexport.Output{{Path: "props.json", Data: []byte(`[{"type":"prop_set","id":"props","name":"` + name + `","props":{}}]`)}},
+			Objects:   []string{},
+			Meshes:    []string{},
+			Images:    []string{},
+			Elsewhere: []string{},
+			Removed:   []string{},
+			Warnings:  []string{},
+		}, nil
+	}
+
+	exportADone := make(chan map[string]any, 1)
+	go func() {
+		_, body := client.call(http.MethodPost, "lab/props/export", map[string]any{"set": "props"})
+		exportADone <- body
+	}()
+	<-exportAStarted
+
+	// Save B and finish exporting B BEFORE stale export A completes.
+	if st, body := client.call(http.MethodPut, "lab/props", map[string]any{
+		"files": []map[string]any{{"path": "art/source/props.json", "text": sourceB, "sha256": shaA}},
+	}); st != http.StatusOK {
+		t.Fatalf("PUT B: %d %v", st, body)
+	}
+	if st, body := client.call(http.MethodPost, "lab/props/export", map[string]any{"set": "props"}); st != http.StatusOK {
+		t.Fatalf("POST export B: %d %v", st, body)
+	}
+
+	close(releaseExportA)
+	resA := <-exportADone
+	if needed, _ := resA["exportNeeded"].(map[string]any); needed["props"] != false {
+		t.Fatalf("superseded export A should keep exportNeeded.props=false, got %v", resA)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "art", "exported", "props.json"))
+	if err != nil || !strings.Contains(string(raw), `"Props B"`) {
+		t.Fatalf("stale export A overwrote newer export B on disk: %q (err=%v)", string(raw), err)
+	}
 }

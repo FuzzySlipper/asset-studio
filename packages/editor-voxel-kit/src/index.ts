@@ -19,6 +19,7 @@ export * from './overlays.js';
 export { BAYER_4X4, FOLIAGE_GRAZING_GLSL, applyFoliageGrazingDissolve, bayer4x4Threshold, foliageGrazingFactor } from './overlay-stage.js';
 export * from './proof.js';
 export * from './lab.js';
+export * from './export-coordinator.js';
 export * from './element.js';
 export * from './workspace.js';
 export * from './models.js';
