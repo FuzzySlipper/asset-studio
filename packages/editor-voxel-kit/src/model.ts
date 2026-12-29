@@ -470,13 +470,23 @@ export function defaultWallSurface(
   const fromKit = valid(kit?.materials?.main);
   if (fromKit) return fromKit;
   if (document) {
+    const matchesSet = (ts: TilesetSpec): boolean => !ts.surface_set || localId(ts.surface_set) === set.id;
     const tileset =
-      (kit && document.allTilesets.find((one) => one.spec.kit && localId(one.spec.kit) === kit.id && valid(one.spec.surfaces?.wall))) ??
-      document.allTilesets.find((one) => {
-        if (!valid(one.spec.surfaces?.wall)) return false;
-        if (one.spec.surface_set) return localId(one.spec.surface_set) === set.id;
-        return !kit || !one.spec.kit || localId(one.spec.kit) === kit.id;
-      });
+      (kit &&
+        document.allTilesets.find(
+          (one) =>
+            one.spec.kit &&
+            localId(one.spec.kit) === kit.id &&
+            matchesSet(one.spec) &&
+            valid(one.spec.surfaces?.wall),
+        )) ??
+      document.allTilesets.find(
+        (one) =>
+          !one.spec.kit &&
+          one.spec.surface_set &&
+          localId(one.spec.surface_set) === set.id &&
+          valid(one.spec.surfaces?.wall),
+      );
     const fromTileset = valid(tileset?.spec.surfaces?.wall);
     if (fromTileset) return fromTileset;
   }

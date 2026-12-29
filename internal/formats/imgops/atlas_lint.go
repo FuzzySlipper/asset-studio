@@ -208,8 +208,11 @@ func LintAtlas(path string, src image.Image, opts AtlasLintOptions) AtlasLintRep
 			}
 
 			// Transparent pixel: if adjacent to an opaque pixel, check whether RGB is undilated
-			// (e.g. left at 0,0,0 or pure white 255,255,255 while neighbor opaque colors differ markedly).
+			// (e.g. left at 0,0,0 or pure white 255,255,255 while adjacent opaque colors differ markedly).
+			// Compare against both the closest adjacent opaque neighbor (accepting exact nearest-neighbor
+			// pixel-art dilation along multicolor edges) and the neighbor mean (accepting smooth dilation).
 			var sumR, sumG, sumB float64
+			minNeighborDiff := math.MaxFloat64
 			adj := 0
 			for dy := -1; dy <= 1; dy++ {
 				for dx := -1; dx <= 1; dx++ {
@@ -219,6 +222,10 @@ func LintAtlas(path string, src image.Image, opts AtlasLintOptions) AtlasLintRep
 					nx, ny := x+dx, y+dy
 					if isOpaque(nx, ny) {
 						nc := img.NRGBAAt(nx, ny)
+						d := math.Max(math.Abs(float64(px.R)-float64(nc.R)), math.Max(math.Abs(float64(px.G)-float64(nc.G)), math.Abs(float64(px.B)-float64(nc.B))))
+						if d < minNeighborDiff {
+							minNeighborDiff = d
+						}
 						sumR += float64(nc.R)
 						sumG += float64(nc.G)
 						sumB += float64(nc.B)
@@ -230,7 +237,8 @@ func LintAtlas(path string, src image.Image, opts AtlasLintOptions) AtlasLintRep
 				meanR := sumR / float64(adj)
 				meanG := sumG / float64(adj)
 				meanB := sumB / float64(adj)
-				diff := math.Max(math.Abs(float64(px.R)-meanR), math.Max(math.Abs(float64(px.G)-meanG), math.Abs(float64(px.B)-meanB)))
+				meanDiff := math.Max(math.Abs(float64(px.R)-meanR), math.Max(math.Abs(float64(px.G)-meanG), math.Abs(float64(px.B)-meanB)))
+				diff := math.Min(minNeighborDiff, meanDiff)
 				isBlack := px.R == 0 && px.G == 0 && px.B == 0
 				isWhite := px.R == 255 && px.G == 255 && px.B == 255
 				if (isBlack && diff > 24) || (isWhite && diff > 24) || diff > 96 {
@@ -314,9 +322,11 @@ func StripIsolatedAlpha(src image.Image, alphaThreshold uint8) (*image.NRGBA, in
 	return dst, removed
 }
 
-// DilateRGB enforces strict binary alpha (A >= alphaThreshold -> 255, else 0) and flood-fills
-// transparent texels with nearest opaque RGB via multi-source BFS to eliminate edge halos.
-// When iterations <= 0, every reachable transparent pixel is filled (recommended for mipmaps).
+// DilateRGB enforces strict binary alpha (A >= alphaThreshold -> 255, else 0) and propagates
+// the exact nearest opaque pixel's RGB into transparent texels (exact Euclidean Voronoi) without
+// blending or inventing intermediate colors along pixel-art edges.
+// When iterations <= 0, every transparent pixel is filled (recommended for mipmaps).
+// When iterations > 0, only transparent pixels within `iterations` 8-connected rings are filled.
 func DilateRGB(src image.Image, alphaThreshold uint8, iterations int) *image.NRGBA {
 	if alphaThreshold == 0 {
 		alphaThreshold = 128
@@ -329,99 +339,156 @@ func DilateRGB(src image.Image, alphaThreshold uint8, iterations int) *image.NRG
 		return dst
 	}
 
-	filled := make([]bool, w*h)
+	opaque := make([]bool, w*h)
 	type pt struct{ x, y int }
-	frontier := make([]pt, 0, w*h/4)
+	var frontier []pt
+	opaqueCount := 0
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			c := in.NRGBAAt(x, y)
 			if c.A >= alphaThreshold {
 				dst.SetNRGBA(x, y, color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255})
-				filled[y*w+x] = true
-				frontier = append(frontier, pt{x, y})
+				opaque[y*w+x] = true
+				opaqueCount++
+				if iterations > 0 {
+					frontier = append(frontier, pt{x, y})
+				}
 			} else {
 				dst.SetNRGBA(x, y, color.NRGBA{R: c.R, G: c.G, B: c.B, A: 0})
 			}
 		}
 	}
-	if len(frontier) == 0 {
+	if opaqueCount == 0 {
 		return dst
 	}
 
-	// Ring-by-ring 8-connected multi-source BFS: each newly reached transparent texel takes the
-	// weighted mean RGB of its already-filled neighbors (cardinal weight 1.0, diagonal 0.7071),
-	// keeping alpha strictly 0 so silhouette stays binary and mipmaps bleed cleanly.
-	type fillSample struct {
-		x, y    int
-		r, g, b uint8
+	// Optional bounded ring mask when iterations > 0.
+	var reachable []bool
+	if iterations > 0 {
+		reachable = make([]bool, w*h)
+		copy(reachable, opaque)
+		for ring := 0; ring < iterations && len(frontier) > 0; ring++ {
+			next := make([]pt, 0, len(frontier)*2)
+			for _, p := range frontier {
+				for dy := -1; dy <= 1; dy++ {
+					for dx := -1; dx <= 1; dx++ {
+						if dx == 0 && dy == 0 {
+							continue
+						}
+						nx, ny := p.x+dx, p.y+dy
+						if nx < 0 || nx >= w || ny < 0 || ny >= h {
+							continue
+						}
+						idx := ny*w + nx
+						if !reachable[idx] {
+							reachable[idx] = true
+							next = append(next, pt{nx, ny})
+						}
+					}
+				}
+			}
+			frontier = next
+		}
 	}
-	maxRings := iterations
-	if maxRings <= 0 {
-		maxRings = w + h
-	}
-	seen := make([]bool, w*h)
-	copy(seen, filled)
 
-	for ring := 0; ring < maxRings && len(frontier) > 0; ring++ {
-		nextCand := make([]pt, 0, len(frontier)*2)
-		for _, p := range frontier {
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -1; dx <= 1; dx++ {
-					if dx == 0 && dy == 0 {
-						continue
-					}
-					nx, ny := p.x+dx, p.y+dy
-					if nx < 0 || nx >= w || ny < 0 || ny >= h {
-						continue
-					}
-					idx := ny*w + nx
-					if !seen[idx] {
-						seen[idx] = true
-						nextCand = append(nextCand, pt{nx, ny})
-					}
+	// Exact 2-pass separable Euclidean Voronoi (Felzenszwalb-Huttenlocher lower envelope).
+	const distInf = 1e18
+	colSrcY := make([]int, w*h)
+	colDist2 := make([]float64, w*h)
+	for i := range colDist2 {
+		colSrcY[i] = -1
+		colDist2[i] = distInf
+	}
+
+	// Pass 1: nearest opaque y per column.
+	for x := 0; x < w; x++ {
+		lastY := -1
+		for y := 0; y < h; y++ {
+			idx := y*w + x
+			if opaque[idx] {
+				lastY = y
+				colSrcY[idx] = y
+				colDist2[idx] = 0
+			} else if lastY >= 0 {
+				d := float64(y - lastY)
+				colSrcY[idx] = lastY
+				colDist2[idx] = d * d
+			}
+		}
+		lastY = -1
+		for y := h - 1; y >= 0; y-- {
+			idx := y*w + x
+			if opaque[idx] {
+				lastY = y
+			} else if lastY >= 0 {
+				d := float64(lastY - y)
+				if d2 := d * d; d2 < colDist2[idx] {
+					colSrcY[idx] = lastY
+					colDist2[idx] = d2
 				}
 			}
 		}
-		if len(nextCand) == 0 {
-			break
-		}
-		updates := make([]fillSample, 0, len(nextCand))
-		for _, p := range nextCand {
-			var sumR, sumG, sumB, sumW float64
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -1; dx <= 1; dx++ {
-					if dx == 0 && dy == 0 {
-						continue
+	}
+
+	// Pass 2: lower envelope of parabolas across each row to find the exact nearest opaque (sx, sy).
+	v := make([]int, w)
+	z := make([]float64, w+1)
+	for y := 0; y < h; y++ {
+		rowOff := y * w
+		k := -1
+		for q := 0; q < w; q++ {
+			fq := colDist2[rowOff+q]
+			if fq >= distInf {
+				continue
+			}
+			if k < 0 {
+				k = 0
+				v[0] = q
+				z[0] = -distInf
+				z[1] = distInf
+				continue
+			}
+			for {
+				vk := v[k]
+				fvk := colDist2[rowOff+vk]
+				s := ((fq + float64(q*q)) - (fvk + float64(vk*vk))) / (2.0 * float64(q-vk))
+				if s <= z[k] {
+					k--
+					if k < 0 {
+						break
 					}
-					nx, ny := p.x+dx, p.y+dy
-					if nx < 0 || nx >= w || ny < 0 || ny >= h || !filled[ny*w+nx] {
-						continue
-					}
-					weight := 1.0
-					if dx != 0 && dy != 0 {
-						weight = 0.70710678
-					}
-					nc := dst.NRGBAAt(nx, ny)
-					sumR += float64(nc.R) * weight
-					sumG += float64(nc.G) * weight
-					sumB += float64(nc.B) * weight
-					sumW += weight
+				} else {
+					k++
+					v[k] = q
+					z[k] = s
+					z[k+1] = distInf
+					break
 				}
 			}
-			if sumW > 0 {
-				updates = append(updates, fillSample{
-					x: p.x, y: p.y,
-					r: clampU8(sumR / sumW),
-					g: clampU8(sumG / sumW),
-					b: clampU8(sumB / sumW),
-				})
+			if k < 0 {
+				k = 0
+				v[0] = q
+				z[0] = -distInf
+				z[1] = distInf
 			}
 		}
-		for _, u := range updates {
-			filled[u.y*w+u.x] = true
-			dst.SetNRGBA(u.x, u.y, color.NRGBA{R: u.r, G: u.g, B: u.b, A: 0})
+		if k < 0 {
+			continue
 		}
-		frontier = nextCand
+		envIdx := 0
+		for x := 0; x < w; x++ {
+			for z[envIdx+1] < float64(x) {
+				envIdx++
+			}
+			idx := rowOff + x
+			if opaque[idx] || (reachable != nil && !reachable[idx]) {
+				continue
+			}
+			sx := v[envIdx]
+			sy := colSrcY[rowOff+sx]
+			srcCol := in.NRGBAAt(sx, sy)
+			dst.SetNRGBA(x, y, color.NRGBA{R: srcCol.R, G: srcCol.G, B: srcCol.B, A: 0})
+		}
 	}
 	return dst
 }

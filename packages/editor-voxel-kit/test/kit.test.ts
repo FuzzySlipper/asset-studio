@@ -165,4 +165,68 @@ describe('scenes', () => {
     const townBay = bayScene(townKit, multiSet, 'w7_town', { length: 2, worn: false })!;
     expect(townBay.surfaces[0]).toBe('town_cobble');
   });
+
+  it('keeps defaultWallSurface consistent with both kit and surface_set references on shared sets', () => {
+    const sharedSet: SurfaceSetSpec = {
+      type: 'surface_set',
+      id: 'shared_set',
+      surfaces: { first_stone: {}, b_wall: {}, conflict_wall: {}, unbound_wall: {} },
+    };
+    const otherSet: SurfaceSetSpec = {
+      type: 'surface_set',
+      id: 'other_set',
+      surfaces: { first_stone: {}, conflict_wall: {} },
+    };
+    const kitA: VoxelKitSpec = {
+      type: 'voxel_kit',
+      id: 'kit_a',
+      surfaces: 'shared_set',
+      pieces: { wall: { rows: ['#'], legend: { '#': [{ from: 0, to: 1, surface: 'main' }] } } },
+      styles: { a: {} },
+    };
+    const kitB: VoxelKitSpec = {
+      type: 'voxel_kit',
+      id: 'kit_b',
+      surfaces: 'shared_set',
+      pieces: { wall: { rows: ['#'], legend: { '#': [{ from: 0, to: 1, surface: 'main' }] } } },
+      styles: { b: {} },
+    };
+
+    // Kit B has a tileset declaring BOTH kit: kit_b and surface_set: shared_set,
+    // while Kit A has no main and only a tileset pointing at a conflicting surface_set.
+    const docBound = readKitDocument([
+      {
+        path: 'shared.json',
+        text: JSON.stringify([
+          sharedSet,
+          otherSet,
+          kitA,
+          kitB,
+          { type: 'voxel_tileset', id: 'ts_a_other', name: 'A Other', kit: 'kit_a', surface_set: 'other_set', surfaces: { wall: 'conflict_wall' } },
+          { type: 'voxel_tileset', id: 'ts_b', name: 'B Tiles', kit: 'kit_b', surface_set: 'shared_set', surfaces: { wall: 'b_wall' } },
+        ]),
+      },
+    ]);
+    // Kit A must NOT inherit Kit B's wall or its own conflicting-set tileset; falls back to firstSurface.
+    expect(defaultWallSurface(docBound, kitA, sharedSet, kitA.styles.a)).toBe('first_stone');
+    // Kit B matches its own tileset with consistent kit + surface_set.
+    expect(defaultWallSurface(docBound, kitB, sharedSet, kitB.styles.b)).toBe('b_wall');
+
+    // Adding an unbound tileset (surface_set only, no kit) provides the fallback for Kit A without overriding Kit B.
+    const docWithUnbound = readKitDocument([
+      {
+        path: 'shared_unbound.json',
+        text: JSON.stringify([
+          sharedSet,
+          otherSet,
+          kitA,
+          kitB,
+          { type: 'voxel_tileset', id: 'ts_b', name: 'B Tiles', kit: 'kit_b', surface_set: 'shared_set', surfaces: { wall: 'b_wall' } },
+          { type: 'voxel_tileset', id: 'ts_shared', name: 'Shared Fallback', surface_set: 'shared_set', surfaces: { wall: 'unbound_wall' } },
+        ]),
+      },
+    ]);
+    expect(defaultWallSurface(docWithUnbound, kitA, sharedSet, kitA.styles.a)).toBe('unbound_wall');
+    expect(defaultWallSurface(docWithUnbound, kitB, sharedSet, kitB.styles.b)).toBe('b_wall');
+  });
 });

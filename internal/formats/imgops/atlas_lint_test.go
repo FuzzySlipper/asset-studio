@@ -78,3 +78,64 @@ func TestLintAtlasDetectsGuttersIslandsAndUndilatedEdges(t *testing.T) {
 		t.Fatalf("expected dilated clean atlas to pass lint, got: %+v", repClean)
 	}
 }
+
+func TestDilateRGBPropagatesNearestOpaqueColorAcrossMulticolorEdge(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 12, 12))
+	red := color.NRGBA{R: 255, G: 0, B: 0, A: 255}
+	blue := color.NRGBA{R: 0, G: 0, B: 255, A: 255}
+	// Place adjacent opaque red at (4,4) and blue at (5,4), plus a semi-transparent pixel below threshold.
+	img.SetNRGBA(4, 4, red)
+	img.SetNRGBA(5, 4, blue)
+	img.SetNRGBA(4, 5, color.NRGBA{R: 12, G: 34, B: 56, A: 40})
+
+	// Before dilation, undilated transparent edge pixels around red/blue must be flagged by LintAtlas.
+	repBefore := LintAtlas("multicolor_raw.png", img, AtlasLintOptions{Cols: 1, Rows: 1, MinGutter: 2})
+	if repBefore.Pass || repBefore.UndilatedEdgePixels == 0 {
+		t.Fatalf("expected undilated multicolor atlas to fail lint, got %+v", repBefore)
+	}
+
+	dilated := DilateRGB(img, 128, 0)
+
+	// (4,5) is uniquely nearest to red (4,4) (d2=1 vs d2=2 to blue); must copy exact red with A=0.
+	gotRed := dilated.NRGBAAt(4, 5)
+	if gotRed != (color.NRGBA{R: 255, G: 0, B: 0, A: 0}) {
+		t.Fatalf("at (4,5) expected exact nearest red (255,0,0,0), got %+v", gotRed)
+	}
+	// (5,5) is uniquely nearest to blue (5,4) (d2=1 vs d2=2 to red); must copy exact blue with A=0.
+	gotBlue := dilated.NRGBAAt(5, 5)
+	if gotBlue != (color.NRGBA{R: 0, G: 0, B: 255, A: 0}) {
+		t.Fatalf("at (5,5) expected exact nearest blue (0,0,255,0), got %+v", gotBlue)
+	}
+	// Every pixel in the full-dilated image must keep exact source palette RGB (no blended colors) and binary alpha.
+	for y := 0; y < 12; y++ {
+		for x := 0; x < 12; x++ {
+			c := dilated.NRGBAAt(x, y)
+			isSource := (x == 4 && y == 4) || (x == 5 && y == 4)
+			if isSource && c.A != 255 {
+				t.Fatalf("opaque source (%d,%d) lost A=255: %+v", x, y, c)
+			}
+			if !isSource && c.A != 0 {
+				t.Fatalf("transparent pixel (%d,%d) did not preserve binary A=0: %+v", x, y, c)
+			}
+			rgb := color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+			if rgb != red && rgb != blue {
+				t.Fatalf("pixel (%d,%d) introduced blended/non-source RGB %+v", x, y, c)
+			}
+		}
+	}
+
+	// LintAtlas must accept the nearest-opaque dilated multicolor edge without false positives.
+	repAfter := LintAtlas("multicolor_dilated.png", dilated, AtlasLintOptions{Cols: 1, Rows: 1, MinGutter: 2})
+	if !repAfter.Pass || repAfter.UndilatedEdgePixels != 0 || repAfter.SemiTransparentPixels != 0 {
+		t.Fatalf("expected nearest-opaque dilated multicolor atlas to pass lint, got %+v", repAfter)
+	}
+
+	// Bounded iterations=1 fills ring 1 with exact nearest RGB while leaving ring 2 untouched with A=0.
+	bounded := DilateRGB(img, 128, 1)
+	if got := bounded.NRGBAAt(4, 5); got != (color.NRGBA{R: 255, G: 0, B: 0, A: 0}) {
+		t.Fatalf("bounded iterations=1 at (4,5): expected red (255,0,0,0), got %+v", got)
+	}
+	if got := bounded.NRGBAAt(0, 0); got != (color.NRGBA{R: 0, G: 0, B: 0, A: 0}) {
+		t.Fatalf("bounded iterations=1 at far (0,0): expected untouched (0,0,0,0), got %+v", got)
+	}
+}
