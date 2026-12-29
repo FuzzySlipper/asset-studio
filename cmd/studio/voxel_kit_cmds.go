@@ -452,13 +452,22 @@ func runVoxelKitRender(args []string) error {
 	outPNG := result.PNG
 	outW, outH := result.Width, result.Height
 	if *calibrate {
-		renImg, err := png.Decode(bytes.NewReader(result.PNG))
+		// Analyze and display the clean single-view render capture (not the decorated proof sheet
+		// containing reference tiles, captions, or silhouette masks).
+		calSrc := result.RenderPNG
+		if len(calSrc) == 0 {
+			calSrc = result.PNG
+		}
+		renImg, err := png.Decode(bytes.NewReader(calSrc))
 		if err != nil {
 			return fmt.Errorf("render --calibrate decode: %w", err)
 		}
 		var refImg, atlasImg image.Image
-		if frontRef, ok := job.references["front"]; ok {
-			refImg, _ = png.Decode(bytes.NewReader(frontRef))
+		for _, viewName := range []string{"front", "side", "top", "back"} {
+			if rawRef, ok := job.references[viewName]; ok {
+				refImg, _ = png.Decode(bytes.NewReader(rawRef))
+				break
+			}
 		}
 		if *atlasPath != "" {
 			atlasImg, err = readCropImage("render", *atlasPath)

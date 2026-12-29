@@ -3,6 +3,7 @@ package imgops
 import (
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -105,5 +106,165 @@ func TestExtractPaletteAndLoadPaletteJSON(t *testing.T) {
 	loaded, err := LoadPaletteJSON(pPath)
 	if err != nil || len(loaded) != 2 || loaded[0].Hex != "#2a702e" {
 		t.Fatalf("LoadPaletteJSON: err=%v loaded=%+v", err, loaded)
+	}
+}
+
+func TestBarkVerticalWrapAndStoneSplitBlockContinuity(t *testing.T) {
+	// Eight strictly ordered greyscale tones so palette index maps 1:1 to tonal rank [0..7].
+	orderedHex := []string{"#101010", "#303030", "#505050", "#707070", "#909090", "#b0b0b0", "#d0d0d0", "#f0f0f0"}
+	pal, err := ParseHexPalette(orderedHex)
+	if err != nil {
+		t.Fatalf("ParseHexPalette: %v", err)
+	}
+	rankOf := map[string]int{}
+	for i, h := range orderedHex {
+		rankOf[h] = i
+	}
+
+	// 1. Bark vertical wrap independently of horizontal wrap at 64px, cluster 2, seed 1, Bayer 4, strength 0.65.
+	barkImg, _, err := SynthesizeBayerTile(BayerTileOptions{
+		Palette:        pal,
+		Size:           64,
+		Cluster:        2,
+		Pattern:        "bark",
+		BayerSize:      4,
+		DitherStrength: 0.65,
+		AccentDensity:  0,
+		Seed:           1,
+	})
+	if err != nil {
+		t.Fatalf("SynthesizeBayerTile(bark): %v", err)
+	}
+	gridN := 32
+	cellRank := func(img *image.NRGBA, gx, gy int) int {
+		return rankOf[FormatHexColor(img.NRGBAAt(gx*2, gy*2))]
+	}
+	var wrapStep float64
+	for gx := 0; gx < gridN; gx++ {
+		wrapStep += math.Abs(float64(cellRank(barkImg, gx, 0) - cellRank(barkImg, gx, gridN-1)))
+	}
+	wrapStep /= float64(gridN)
+
+	var intSum, maxIntRow float64
+	for gy := 0; gy < gridN-1; gy++ {
+		var rowStep float64
+		for gx := 0; gx < gridN; gx++ {
+			rowStep += math.Abs(float64(cellRank(barkImg, gx, gy) - cellRank(barkImg, gx, gy+1)))
+		}
+		rowStep /= float64(gridN)
+		intSum += rowStep
+		if rowStep > maxIntRow {
+			maxIntRow = rowStep
+		}
+	}
+	meanIntRow := intSum / float64(gridN-1)
+	if wrapStep > maxIntRow*1.15 || wrapStep > meanIntRow*1.75 {
+		t.Fatalf("bark vertical wrap step %.4f exceeds interior continuity (mean=%.4f maxRow=%.4f)", wrapStep, meanIntRow, maxIntRow)
+	}
+
+	// 2. Staggered stone split block across the horizontal tile edge must keep one consistent block tone
+	//    (colIdx 0 and colIdx cols map to the same block ID modulo cols, not modulo max(cols, rows)).
+	rows := max(2, gridN/6)
+	if rows%2 == 1 {
+		rows++
+	}
+	cols := max(2, gridN/8)
+	for r := 1; r < rows; r += 2 {
+		if hash2DXY(0, r, cols, rows, 18) != hash2DXY(cols, r, cols, rows, 18) {
+			t.Fatalf("staggered row %d: split block col 0 and col %d hashed differently", r, cols)
+		}
+	}
+	// Directly compare the left/right edges of every odd-row split block in evalSeamlessPattern (no mortar/bevel).
+	for gy := 0; gy < gridN; gy++ {
+		v := (float64(gy) + 0.5) / float64(gridN)
+		ry := v * float64(rows)
+		rowIdx := int(math.Floor(ry))
+		rowFrac := ry - float64(rowIdx)
+		if rowIdx%2 == 0 || rowFrac < 0.35 {
+			continue // inspect interior of staggered blocks on odd rows
+		}
+		leftVal := evalSeamlessPattern("stone", 0, gy, gridN, 1)
+		rightVal := evalSeamlessPattern("stone", gridN-1, gy, gridN, 1)
+		// Neighboring interior cells inside the same block only differ by continuous grain (< 0.14);
+		// mismatched blockTone jumped by up to 0.36.
+		if diff := math.Abs(leftVal - rightVal); diff > 0.14 {
+			t.Fatalf("stone split block at gy=%d (row %d) broke across horizontal seam: left=%.4f right=%.4f (diff=%.4f)", gy, rowIdx, leftVal, rightVal, diff)
+		}
+	}
+}
+
+func TestSynthesizeBayerTileExplicitZeroDither(t *testing.T) {
+	orderedHex := []string{"#101010", "#383838", "#606060", "#888888", "#b0b0b0", "#d8d8d8"}
+	pal, err := ParseHexPalette(orderedHex)
+	if err != nil {
+		t.Fatalf("ParseHexPalette: %v", err)
+	}
+	noDither, _, err := SynthesizeBayerTile(BayerTileOptions{
+		Palette:        pal,
+		Size:           64,
+		Cluster:        2,
+		Pattern:        "forest",
+		BayerSize:      4,
+		DitherStrength: 0,
+		AccentDensity:  0,
+		Seed:           3,
+	})
+	if err != nil {
+		t.Fatalf("SynthesizeBayerTile(dither=0): %v", err)
+	}
+	withDither, _, err := SynthesizeBayerTile(BayerTileOptions{
+		Palette:        pal,
+		Size:           64,
+		Cluster:        2,
+		Pattern:        "forest",
+		BayerSize:      4,
+		DitherStrength: 0.65,
+		AccentDensity:  0,
+		Seed:           3,
+	})
+	if err != nil {
+		t.Fatalf("SynthesizeBayerTile(dither=0.65): %v", err)
+	}
+	defaultDither, _, err := SynthesizeBayerTile(BayerTileOptions{
+		Palette:        pal,
+		Size:           64,
+		Cluster:        2,
+		Pattern:        "forest",
+		BayerSize:      4,
+		DitherStrength: -1,
+		AccentDensity:  0,
+		Seed:           3,
+	})
+	if err != nil {
+		t.Fatalf("SynthesizeBayerTile(dither=-1): %v", err)
+	}
+
+	// Verify dither=0 matches direct quantization without the Bayer term on every single cluster cell.
+	gridN := 32
+	diffsFromDithered := 0
+	for gy := 0; gy < gridN; gy++ {
+		for gx := 0; gx < gridN; gx++ {
+			val := evalSeamlessPattern("forest", gx, gy, gridN, 3)
+			wantIdx := int(math.Round(val * float64(len(orderedHex)-1)))
+			if wantIdx < 0 {
+				wantIdx = 0
+			}
+			if wantIdx >= len(orderedHex) {
+				wantIdx = len(orderedHex) - 1
+			}
+			gotHex := FormatHexColor(noDither.NRGBAAt(gx*2, gy*2))
+			if gotHex != orderedHex[wantIdx] {
+				t.Fatalf("dither=0 at (%d,%d): got %s, want undithered %s", gx, gy, gotHex, orderedHex[wantIdx])
+			}
+			if noDither.NRGBAAt(gx*2, gy*2) != withDither.NRGBAAt(gx*2, gy*2) {
+				diffsFromDithered++
+			}
+			if withDither.NRGBAAt(gx*2, gy*2) != defaultDither.NRGBAAt(gx*2, gy*2) {
+				t.Fatalf("dither=-1 did not match default 0.65 at (%d,%d)", gx, gy)
+			}
+		}
+	}
+	if diffsFromDithered == 0 {
+		t.Fatalf("expected --dither 0 output to differ from --dither 0.65")
 	}
 }

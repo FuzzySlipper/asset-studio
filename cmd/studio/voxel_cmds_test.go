@@ -484,11 +484,18 @@ func TestSynthTileAndCalibrationSheetCLI(t *testing.T) {
 		t.Fatalf("unexpected texture synth-tile output: %+v", texOut)
 	}
 
-	// 2. studio voxel synth-tile from explicit palette with 3x3 clusters
+	// 2. studio voxel synth-tile from explicit palette with 3x3 clusters, plus explicit --dither 0 comparison.
 	voxOut := runCLI("voxel", "synth-tile", "--palette", "#1e2430,#384862,#627c9e,#c8ddf0",
 		"--size", "48", "--cluster", "3", "--pattern", "water", "--out", at("pond.png"))
 	if voxTile, _ := voxOut["tile"].(map[string]any); voxTile["cluster"] != 3.0 {
 		t.Fatalf("unexpected voxel synth-tile output: %+v", voxOut)
+	}
+	runCLI("voxel", "synth-tile", "--palette", "#1e2430,#384862,#627c9e,#c8ddf0",
+		"--size", "48", "--cluster", "3", "--pattern", "water", "--dither", "0", "--out", at("pond_nodither.png"))
+	pondDithered, _ := os.ReadFile(at("pond.png"))
+	pondFlat, _ := os.ReadFile(at("pond_nodither.png"))
+	if bytes.Equal(pondDithered, pondFlat) {
+		t.Fatalf("expected --dither 0 tile to differ from default dithered tile")
 	}
 
 	// 3. studio review calibrate pairing reference + rendered tile + zoomed atlas + ruler + histogram
@@ -501,5 +508,63 @@ func TestSynthTileAndCalibrationSheetCLI(t *testing.T) {
 	}
 	if _, err := os.Stat(at("calibration.png")); err != nil {
 		t.Fatalf("calibration sheet not written: %v", err)
+	}
+
+	// 4. studio voxel render --calibrate measures only the clean rendered view, never the --ref image.
+	if _, err := os.Stat(filepath.Join(repoRoot, "dist", "embed", "voxel-kit-lab.bundle.mjs")); err == nil {
+		const simpleModel = `[
+  {"type": "surface_set", "id": "s", "surfaces": {"clay": {"color": "#7a6856", "roughness": 0.92}}},
+  {"type": "voxel_model", "id": "cube", "surfaces": "s", "cube": 0.0625, "size": [2, 2, 2],
+    "legend": {"c": "clay"}, "layers": [{"times": 2, "rows": ["cc", "cc"]}]}
+]`
+		if err := os.WriteFile(at("cube.json"), []byte(simpleModel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeSolid := func(name string, c color.NRGBA) string {
+			im := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+			for y := 0; y < 32; y++ {
+				for x := 0; x < 32; x++ {
+					im.SetNRGBA(x, y, c)
+				}
+			}
+			p := at(name)
+			fp, err := os.Create(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := png.Encode(fp, im); err != nil {
+				t.Fatal(err)
+			}
+			_ = fp.Close()
+			return p
+		}
+		darkRef := writeSolid("ref_dark.png", color.NRGBA{10, 12, 14, 255})
+		whiteRef := writeSolid("ref_white.png", color.NRGBA{255, 255, 255, 255})
+
+		renderCal := func(refPath, outName string) map[string]any {
+			cmd := exec.Command(bin, "voxel", "render", at("cube.json"), "--model", "cube",
+				"--ref", refPath, "--calibrate", "--out", at(outName), "--json")
+			cmd.Dir = repoRoot
+			cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				if strings.Contains(strings.ToLower(string(out)), "chrom") {
+					t.Skip("no browser available for voxel render --calibrate test")
+				}
+				t.Fatalf("voxel render --calibrate (%s) failed: %v\n%s", refPath, err, out)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(out, &doc); err != nil {
+				t.Fatalf("render --calibrate JSON: %v\n%s", err, out)
+			}
+			return doc
+		}
+		calDark := renderCal(darkRef, "cal_dark.png")
+		calWhite := renderCal(whiteRef, "cal_white.png")
+		hDark, _ := json.Marshal(calDark["calibration"].(map[string]any)["histogram"])
+		hWhite, _ := json.Marshal(calWhite["calibration"].(map[string]any)["histogram"])
+		if string(hDark) != string(hWhite) {
+			t.Fatalf("changing --ref from dark to white altered voxel render --calibrate histogram:\ndark:  %s\nwhite: %s", hDark, hWhite)
+		}
 	}
 }

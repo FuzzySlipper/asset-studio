@@ -26,7 +26,7 @@ type BayerTileOptions struct {
 	Cluster        int           // multi-pixel cluster size (1..8, e.g. 2 for 2x2 or 3 for 3x3; default 2)
 	Pattern        string        // forest|organic|stone|masonry|water|moss|grass|bark (default forest)
 	BayerSize      int           // 4 or 8 (default 4)
-	DitherStrength float64       // [0..1] ordered dither amplitude (default 0.65)
+	DitherStrength float64       // [0..1] ordered dither amplitude (0 disables dithering; <0 defaults to 0.65)
 	AccentColors   []color.NRGBA // optional explicit accent colors (wildflowers, water glints, etc.)
 	AccentDensity  float64       // [0..0.3] accent cluster rate (<0 uses pattern default)
 	Seed           int64         // deterministic seed (default 1)
@@ -311,7 +311,7 @@ func SynthesizeBayerTile(opts BayerTileOptions) (*image.NRGBA, BayerTileReport, 
 		bayerSize = 4
 	}
 	dither := opts.DitherStrength
-	if dither <= 0 {
+	if dither < 0 {
 		dither = 0.65
 	}
 	if dither > 1 {
@@ -545,9 +545,9 @@ func modInt(a, m int) int {
 	return r
 }
 
-func hash2D(x, y, period int, seed uint64) float64 {
-	ux := uint64(modInt(x, period))
-	uy := uint64(modInt(y, period))
+func hash2DXY(x, y, periodX, periodY int, seed uint64) float64 {
+	ux := uint64(modInt(x, periodX))
+	uy := uint64(modInt(y, periodY))
 	h := ux*0x9e3779b185ebca87 ^ uy*0xc2b2ae3d27d4eb4f ^ seed*0x165667b19e3779f9
 	h ^= h >> 30
 	h *= 0xbf58476d1ce4e5b9
@@ -557,13 +557,20 @@ func hash2D(x, y, period int, seed uint64) float64 {
 	return float64(h>>11) / float64(uint64(1)<<53)
 }
 
-// periodicNoise evaluates smooth toroidal 2D value noise with integer frequency `freq` over [0..1).
-func periodicNoise(u, v float64, freq int, seed uint64) float64 {
-	if freq < 1 {
-		freq = 1
+func hash2D(x, y, period int, seed uint64) float64 {
+	return hash2DXY(x, y, period, period, seed)
+}
+
+// periodicNoiseXY evaluates smooth toroidal 2D value noise with independent integer X/Y frequencies over [0..1).
+func periodicNoiseXY(u, v float64, freqX, freqY int, seed uint64) float64 {
+	if freqX < 1 {
+		freqX = 1
 	}
-	fx := u * float64(freq)
-	fy := v * float64(freq)
+	if freqY < 1 {
+		freqY = 1
+	}
+	fx := u * float64(freqX)
+	fy := v * float64(freqY)
 	ix := int(math.Floor(fx))
 	iy := int(math.Floor(fy))
 	tx := fx - float64(ix)
@@ -571,13 +578,18 @@ func periodicNoise(u, v float64, freq int, seed uint64) float64 {
 	sx := tx * tx * (3 - 2*tx)
 	sy := ty * ty * (3 - 2*ty)
 
-	c00 := hash2D(ix, iy, freq, seed)
-	c10 := hash2D(ix+1, iy, freq, seed)
-	c01 := hash2D(ix, iy+1, freq, seed)
-	c11 := hash2D(ix+1, iy+1, freq, seed)
+	c00 := hash2DXY(ix, iy, freqX, freqY, seed)
+	c10 := hash2DXY(ix+1, iy, freqX, freqY, seed)
+	c01 := hash2DXY(ix, iy+1, freqX, freqY, seed)
+	c11 := hash2DXY(ix+1, iy+1, freqX, freqY, seed)
 	top := c00 + (c10-c00)*sx
 	bot := c01 + (c11-c01)*sx
 	return top + (bot-top)*sy
+}
+
+// periodicNoise evaluates smooth toroidal 2D value noise with integer frequency `freq` over [0..1).
+func periodicNoise(u, v float64, freq int, seed uint64) float64 {
+	return periodicNoiseXY(u, v, freq, freq, seed)
 }
 
 func evalSeamlessPattern(pattern string, gx, gy, gridN int, seed uint64) float64 {
@@ -587,7 +599,12 @@ func evalSeamlessPattern(pattern string, gx, gy, gridN int, seed uint64) float64
 	switch pattern {
 	case "stone", "masonry":
 		// Staggered ashlar/cobble blocks with dark recessed mortar seams and stone grain.
+		// Keep row count even so alternating stagger wraps cleanly across the vertical tile seam,
+		// and hash block IDs modulo (cols, rows) so horizontally split blocks share one tone.
 		rows := max(2, gridN/6)
+		if rows%2 == 1 {
+			rows++
+		}
 		cols := max(2, gridN/8)
 		ry := v * float64(rows)
 		rowIdx := int(math.Floor(ry))
@@ -605,7 +622,7 @@ func evalSeamlessPattern(pattern string, gx, gy, gridN int, seed uint64) float64
 		if rowFrac < mortarY || colFrac < mortarX {
 			return 0.08 + 0.10*hash2D(gx, gy, gridN, seed+3)
 		}
-		blockTone := 0.42 + 0.36*hash2D(colIdx, rowIdx, max(cols, rows), seed+17)
+		blockTone := 0.42 + 0.36*hash2DXY(colIdx, rowIdx, cols, rows, seed+17)
 		bevel := 0.0
 		if rowFrac < mortarY*2.1 || colFrac < mortarX*2.1 {
 			bevel = 0.12
@@ -628,10 +645,14 @@ func evalSeamlessPattern(pattern string, gx, gy, gridN int, seed uint64) float64
 		return clamp01(0.50*n1 + 0.32*n2 + 0.18*n3)
 
 	case "bark":
-		// Anisotropic vertical fibrous bark ridges with knot swells.
-		ridge := periodicNoise(u, v*0.25, max(6, gridN/3), seed+7)
-		grain := periodicNoise(u, v, max(4, gridN/4), seed+29)
-		fissure := math.Pow(periodicNoise(u, v*0.5, max(4, gridN/2), seed+53), 1.6)
+		// Anisotropic vertical fibrous bark ridges using independent integer X/Y periods so both axes wrap seamlessly.
+		fxRidge := max(6, gridN/3)
+		fyRidge := max(2, fxRidge/4)
+		fxFissure := max(4, gridN/2)
+		fyFissure := max(2, fxFissure/2)
+		ridge := periodicNoiseXY(u, v, fxRidge, fyRidge, seed+7)
+		grain := periodicNoiseXY(u, v, max(4, gridN/4), max(2, gridN/8), seed+29)
+		fissure := math.Pow(periodicNoiseXY(u, v, fxFissure, fyFissure, seed+53), 1.6)
 		return clamp01(0.55*ridge + 0.25*grain + 0.20*fissure)
 
 	default: // "forest" / "organic"

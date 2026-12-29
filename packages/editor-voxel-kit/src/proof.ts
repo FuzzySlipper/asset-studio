@@ -64,6 +64,8 @@ export interface ProofJob {
 
 export interface ProofSheet {
   canvas: HTMLCanvasElement;
+  /** Clean single-view WebGL render capture (no layout chrome, reference art, or silhouette masks) for calibration & histogram analysis. */
+  renderCanvas?: HTMLCanvasElement;
   kind: 'relief' | 'piece' | 'style' | 'model' | 'overview' | 'glb';
   subject: string;
   surface: string;
@@ -406,7 +408,7 @@ async function reliefSheet(photographer: Photographer, set: SurfaceSetSpec, job:
     ],
     [on, off, far],
   );
-  return { canvas, kind: 'relief', subject: id, surface, notes };
+  return { canvas, renderCanvas: on[0]?.image, kind: 'relief', subject: id, surface, notes };
 }
 
 async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: SurfaceSetSpec, job: ProofJob, id: string, document_: KitDocument): Promise<ProofSheet> {
@@ -430,7 +432,7 @@ async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
     [`${spec.rows[0].length} × ${spec.rows.length} cubes${spec.repeat ? ', repeats' : ''}. Made of ${used.join(', ')}; "main" is ${surface}.`],
     [...inRows(paired, 2), ...inRows(tiles.slice(names.length), 2)],
   );
-  return { canvas, kind: 'piece', subject: id, surface, notes: [] };
+  return { canvas, renderCanvas: images[names.length] ?? images[0], kind: 'piece', subject: id, surface, notes: [] };
 }
 
 async function styleSheet(photographer: Photographer, kit: VoxelKitSpec, set: SurfaceSetSpec, job: ProofJob, id: string, document_: KitDocument): Promise<ProofSheet> {
@@ -461,7 +463,7 @@ async function styleSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
     [`Walls of ${surface}. ${cut.length ? `With relief: ${cut.join(', ')}.` : 'None of its surfaces has relief.'}`],
     rows,
   );
-  return { canvas, kind: 'style', subject: id, surface, notes: [] };
+  return { canvas, renderCanvas: front, kind: 'style', subject: id, surface, notes: [] };
 }
 
 /** What stands with a model in the game, and what of it is not found. */
@@ -534,7 +536,7 @@ async function modelSheet(photographer: Photographer, subject: Subject, job: Pro
     ],
     rows,
   );
-  return { canvas, kind: 'model', subject: key, surface: '', notes };
+  return { canvas, renderCanvas: still, kind: 'model', subject: key, surface: '', notes };
 }
 
 /** Composites an RGBA capture onto a crisp checkerboard, pure black, and binary alpha silhouette mask. */
@@ -703,7 +705,7 @@ async function glbProofSheet(photographer: Photographer, job: ProofJob): Promise
     ],
     rows,
   );
-  return { canvas, kind: 'glb', subject, surface: '', notes: proof.notes };
+  return { canvas, renderCanvas: proof.rows[0][1]?.image ?? proof.rows[0][0]?.image, kind: 'glb', subject, surface: '', notes: proof.notes };
 }
 
 async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | null, set: SurfaceSetSpec, job: ProofJob, document_: KitDocument): Promise<ProofSheet> {
@@ -737,13 +739,14 @@ async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | nul
     [`${Object.keys(set.reliefs ?? {}).length} reliefs, ${Object.keys(kit?.pieces ?? {}).length} pieces, ${props.length} models and props.${kit ? ` "main" is ${surface}.` : ''}`],
     rows,
   );
-  return { canvas, kind: 'overview', subject: kit?.id ?? set.id, surface, notes: [] };
+  return { canvas, renderCanvas: tiles[0]?.image, kind: 'overview', subject: kit?.id ?? set.id, surface, notes: [] };
 }
 
 export interface ProofResult {
   ok: boolean;
   error?: string;
   pngBase64?: string;
+  renderPngBase64?: string;
   width?: number;
   height?: number;
   kind?: string;
@@ -757,9 +760,17 @@ export async function runProof(jobUrl: string): Promise<ProofResult> {
   try {
     const response = await fetch(jobUrl);
     if (!response.ok) throw new Error(`HTTP ${response.status} for ${jobUrl}`);
-    const { canvas, ...sheet } = await renderProof((await response.json()) as ProofJob);
+    const { canvas, renderCanvas, ...sheet } = await renderProof((await response.json()) as ProofJob);
     const data = canvas.toDataURL('image/png');
-    return { ok: true, ...sheet, width: canvas.width, height: canvas.height, pngBase64: data.slice(data.indexOf(',') + 1) };
+    const renderData = renderCanvas?.toDataURL('image/png');
+    return {
+      ok: true,
+      ...sheet,
+      width: canvas.width,
+      height: canvas.height,
+      pngBase64: data.slice(data.indexOf(',') + 1),
+      ...(renderData ? { renderPngBase64: renderData.slice(renderData.indexOf(',') + 1) } : {}),
+    };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }

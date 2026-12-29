@@ -49,6 +49,9 @@ func runSynthTile(args []string) error {
 	if len(pos) != 0 {
 		return fmt.Errorf("%s: unexpected positional arguments %v", command, pos)
 	}
+	if *dither < 0 || *dither > 1 {
+		return fmt.Errorf("%s: --dither must be in [0..1], got %g", command, *dither)
+	}
 	outAbs, err := outPathOrErr(command, *outPath)
 	if err != nil {
 		return err

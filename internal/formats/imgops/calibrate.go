@@ -301,8 +301,8 @@ func BuildCalibrationSheet(opts CalibrationOptions) (*image.NRGBA, CalibrationRe
 		ox := inner.Min.X + (inner.Dx()-drawW)/2
 		oy := inner.Min.Y + (inner.Dy()-drawH)/2
 		blitNearestScaled(page, ox, oy, zoom, sub)
-		// Draw 1-voxel gold reference box at top-left of zoomed crop.
-		voxPx := max(1, int(math.Round(texelsPerVoxel))) * zoom
+		// Draw 1-voxel gold reference box at top-left of zoomed crop (round after applying zoom so fractional densities are accurate).
+		voxPx := max(1, int(math.Round(texelsPerVoxel*float64(zoom))))
 		if voxPx <= drawW && voxPx <= drawH {
 			strokeRect(page, image.Rect(ox, oy, ox+voxPx, oy+voxPx), colGold)
 			drawBitmapText(page, ox+4, oy+voxPx+4, 1, "1 VOXEL", colGold)
@@ -315,30 +315,37 @@ func BuildCalibrationSheet(opts CalibrationOptions) (*image.NRGBA, CalibrationRe
 	rx, ry := rD.Min.X+14, rD.Min.Y+14
 	innerW := rD.Dx() - 28
 
-	// 1. Scale ruler bars: normalize bar length so 1 voxel fills ~70% of panel width
+	// 1. Scale all ruler bars together using one shared px/cm factor fitted to the largest world-space unit.
+	maxCm := math.Max(voxelCm, texelCm)
+	if opts.ClusterPx > 1 && effectiveClusterCm > maxCm {
+		maxCm = effectiveClusterCm
+	}
+	pxPerCm := (float64(innerW) * 0.90) / maxCm
+	voxBarW := max(2, int(math.Round(voxelCm*pxPerCm)))
+	txBarW := max(2, int(math.Round(texelCm*pxPerCm)))
+
 	drawBitmapText(page, rx, ry, 1, fmt.Sprintf("1 VOXEL = %.2f CM  (1M = %.1f VOX)", voxelCm, 100.0/voxelCm), colGold)
-	barW := int(float64(innerW) * 0.78)
 	barY := ry + 14
-	fillRect(page, image.Rect(rx, barY, rx+barW, barY+16), colGold)
-	// Subdivide bar by texels/voxel ticks
-	txCount := max(1, int(math.Round(texelsPerVoxel)))
-	if txCount <= 32 {
-		for i := 1; i < txCount; i++ {
-			tx := rx + (i*barW)/txCount
-			fillRect(page, image.Rect(tx, barY, tx+1, barY+16), bgPanel)
+	fillRect(page, image.Rect(rx, barY, rx+voxBarW, barY+16), colGold)
+	// Subdivide voxel bar at actual world-space texel intervals (preserving fractional texel remainders).
+	if texelsPerVoxel > 1.0 && texelsPerVoxel <= 32.0 {
+		for i := 1; float64(i)*texelCm < voxelCm-1e-6; i++ {
+			tx := rx + int(math.Round(float64(i)*texelCm*pxPerCm))
+			if tx > rx && tx < rx+voxBarW-1 {
+				fillRect(page, image.Rect(tx, barY, tx+1, barY+16), bgPanel)
+			}
 		}
 	}
 
-	// Texel bar proportional to voxel bar
+	// Texel bar drawn at the same px/cm scale.
 	txBarY := barY + 26
 	drawBitmapText(page, rx, txBarY, 1, fmt.Sprintf("1 TEXEL = %.2f CM  (%.2f TX/VOXEL)", texelCm, texelsPerVoxel), colCyan)
-	txBarW := max(3, min(innerW, int(math.Round(float64(barW)/math.Max(texelsPerVoxel, 0.25)))))
 	fillRect(page, image.Rect(rx, txBarY+14, rx+txBarW, txBarY+28), colCyan)
 
 	nextY := txBarY + 38
 	if opts.ClusterPx > 1 {
 		drawBitmapText(page, rx, nextY, 1, fmt.Sprintf("CLUSTER %dX%d = %.2f CM/CLUSTER", opts.ClusterPx, opts.ClusterPx, effectiveClusterCm), colGreen)
-		clBarW := max(4, min(innerW, txBarW*opts.ClusterPx))
+		clBarW := max(2, int(math.Round(effectiveClusterCm*pxPerCm)))
 		fillRect(page, image.Rect(rx, nextY+14, rx+clBarW, nextY+26), colGreen)
 		nextY += 36
 	}

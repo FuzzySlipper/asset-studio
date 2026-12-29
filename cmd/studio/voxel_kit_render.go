@@ -66,10 +66,11 @@ type voxelKitJobPrefab struct {
 }
 
 type voxelKitProofResult struct {
-	OK      bool     `json:"ok"`
-	Error   string   `json:"error"`
-	PNG     []byte   `json:"pngBase64"`
-	Width   int      `json:"width"`
+	OK        bool     `json:"ok"`
+	Error     string   `json:"error"`
+	PNG       []byte   `json:"pngBase64"`
+	RenderPNG []byte   `json:"renderPngBase64"`
+	Width     int      `json:"width"`
 	Height  int      `json:"height"`
 	Kind    string   `json:"kind"`
 	Subject string   `json:"subject"`
