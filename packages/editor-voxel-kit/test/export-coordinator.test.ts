@@ -243,4 +243,135 @@ describe('ExportCoordinator', () => {
     expect(coordinator.isNeeded('props')).toBe(false);
     expect(errors[errors.length - 1]).toBeNull();
   });
+
+  it('continues exporting remaining prop sets and queued revisions after dispose() while detaching UI callbacks', async () => {
+    // 1. Multi-set file: dispose() while the first set is packing must still export the second set.
+    const packedMulti: string[] = [];
+    const pendingMulti: Deferred<ExportOutcome>[] = [];
+    let updatesAfterDispose = 0;
+    let toastsAfterDispose = 0;
+    let errorsAfterDispose = 0;
+    let multiDisposed = false;
+
+    const multi = new ExportCoordinator({
+      exportProps: (setId) => {
+        packedMulti.push(`${setId}@A`);
+        const call = deferred<ExportOutcome>();
+        pendingMulti.push(call);
+        return call.promise;
+      },
+      propSetIds: () => ['trees', 'benches'],
+      saveBeforeManualExport: async () => true,
+      initialExportOnSave: true,
+      onUpdate: () => {
+        if (multiDisposed) updatesAfterDispose += 1;
+      },
+      onToast: () => {
+        if (multiDisposed) toastsAfterDispose += 1;
+      },
+      onError: () => {
+        if (multiDisposed) errorsAfterDispose += 1;
+      },
+    });
+
+    const multiSave = multi.recordSave({ trees: true, benches: true });
+    expect(packedMulti).toEqual(['trees@A']);
+
+    // Switch files -> disposes the old lab's coordinator while 'trees' is packing.
+    multiDisposed = true;
+    multi.dispose();
+
+    pendingMulti[0].resolve({ message: 'Exported trees', exportNeeded: { trees: false, benches: true } });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(packedMulti).toEqual(['trees@A', 'benches@A']);
+    pendingMulti[1].resolve({ message: 'Exported benches', exportNeeded: { trees: false, benches: false } });
+    await multiSave;
+
+    expect(packedMulti).toEqual(['trees@A', 'benches@A']);
+    expect(updatesAfterDispose).toBe(0);
+    expect(toastsAfterDispose).toBe(0);
+    expect(errorsAfterDispose).toBe(0);
+
+    // 2. Single-set file with queued revision B: dispose() before A finishes must still pack B.
+    let revision = 'A';
+    const packedSingle: string[] = [];
+    const pendingSingle: Deferred<ExportOutcome>[] = [];
+    let singleUiCallsAfterDispose = 0;
+    let singleDisposed = false;
+
+    const single = new ExportCoordinator({
+      exportProps: (setId) => {
+        packedSingle.push(`${setId}@${revision}`);
+        const call = deferred<ExportOutcome>();
+        pendingSingle.push(call);
+        return call.promise;
+      },
+      propSetIds: () => ['props'],
+      saveBeforeManualExport: async () => true,
+      initialExportOnSave: true,
+      onUpdate: () => {
+        if (singleDisposed) singleUiCallsAfterDispose += 1;
+      },
+      onToast: () => {
+        if (singleDisposed) singleUiCallsAfterDispose += 1;
+      },
+      onError: () => {
+        if (singleDisposed) singleUiCallsAfterDispose += 1;
+      },
+    });
+
+    const saveA = single.recordSave({ props: true });
+    revision = 'B';
+    const saveB = single.recordSave({ props: true });
+    expect(packedSingle).toEqual(['props@A']);
+
+    singleDisposed = true;
+    single.dispose();
+
+    pendingSingle[0].resolve({ message: 'Exported A', exportNeeded: { props: false } });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(packedSingle).toEqual(['props@A', 'props@B']);
+    pendingSingle[1].resolve({ message: 'Exported B', exportNeeded: { props: false } });
+    await Promise.all([saveA, saveB]);
+
+    expect(packedSingle).toEqual(['props@A', 'props@B']);
+    expect(singleUiCallsAfterDispose).toBe(0);
+
+    // 3. exportOne with queued save B and dispose() before exportOne finishes must still pack B.
+    let oneRev = 'A';
+    const packedOne: string[] = [];
+    const pendingOne: Deferred<ExportOutcome>[] = [];
+    const oneCoord = new ExportCoordinator({
+      exportProps: (setId) => {
+        packedOne.push(`${setId}@${oneRev}`);
+        const call = deferred<ExportOutcome>();
+        pendingOne.push(call);
+        return call.promise;
+      },
+      propSetIds: () => ['props'],
+      saveBeforeManualExport: async () => true,
+      initialExportOnSave: true,
+      onUpdate: () => {},
+      onToast: () => {},
+      onError: () => {},
+    });
+
+    const oneRun = oneCoord.exportOne('props', true);
+    await Promise.resolve();
+    oneRev = 'B';
+    const queuedSave = oneCoord.recordSave({ props: true });
+    oneCoord.dispose();
+
+    pendingOne[0].resolve({ message: 'Exported A', exportNeeded: { props: false } });
+    expect(await oneRun).toBe('Exported A');
+    await Promise.resolve();
+    expect(packedOne).toEqual(['props@A', 'props@B']);
+    pendingOne[1].resolve({ message: 'Exported B', exportNeeded: { props: false } });
+    await queuedSave;
+    expect(packedOne).toEqual(['props@A', 'props@B']);
+  });
 });

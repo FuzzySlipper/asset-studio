@@ -178,7 +178,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
               body: JSON.stringify({ files: changed.map(({ path, text }) => ({ path, text, sha256: hashes.get(path) })) }),
             });
             for (const file of result.files) hashes.set(file.path, file.sha256);
-            if (open) open.saved = open.saved.map((file) => changed.find((one) => one.path === file.path) ?? file);
+            if (open && open.ref.id === ref.id) open.saved = open.saved.map((file) => changed.find((one) => one.path === file.path) ?? file);
             return { exportNeeded: result.exportNeeded };
           } catch (error) {
             if (error instanceof Refused && error.status === 409) await conflict(error.message, url, hashes);

@@ -392,19 +392,20 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
         if (res && typeof res === 'object' && res.exportNeeded) {
           serverExportNeeded = res.exportNeeded;
         }
-        toast(`Saved ${changed.map((file) => file.path.split('/').pop()).join(', ')}`);
+        if (!disposed) toast(`Saved ${changed.map((file) => file.path.split('/').pop()).join(', ')}`);
       } else {
         for (const file of changed) {
           download(file.path.split('/').pop() || 'kit.json', file.text, 'application/json');
         }
       }
     } catch (error) {
-      toast(`Not saved: ${error instanceof Error ? error.message : String(error)}`);
+      if (!disposed) toast(`Not saved: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (disposed) return;
-    saveButton.disabled = !dirty().length;
-    root.classList.toggle('dirty', dirty().length > 0);
-    lab.onChange?.(given(document_.files), dirty().length > 0);
+    if (!disposed) {
+      saveButton.disabled = !dirty().length;
+      root.classList.toggle('dirty', dirty().length > 0);
+      lab.onChange?.(given(document_.files), dirty().length > 0);
+    }
     if (savedOk) {
       await exporter.recordSave(serverExportNeeded, !skipAutoExport);
     }

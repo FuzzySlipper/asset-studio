@@ -44,7 +44,7 @@ export class ExportCoordinator {
   setExportOnSave(on: boolean): void {
     this.onSave = on;
     if (!on) this.pendingAutoExport = false;
-    this.options.onExportOnSaveChange?.(on);
+    if (!this.disposed) this.options.onExportOnSaveChange?.(on);
   }
 
   isNeeded(setId?: string): boolean {
@@ -62,7 +62,7 @@ export class ExportCoordinator {
     } else if (this.options.exportProps) {
       for (const id of this.options.propSetIds()) this.needed[id] = true;
     }
-    this.options.onUpdate();
+    if (!this.disposed) this.options.onUpdate();
     if (allowAutoExport && this.onSave && this.options.exportProps && this.options.propSetIds().length > 0) {
       if (this.active || this.activeRun) {
         this.pendingAutoExport = true;
@@ -91,33 +91,30 @@ export class ExportCoordinator {
         const ok = await this.options.saveBeforeManualExport();
         if (!ok) throw new Error('the file could not be saved first');
       }
-      if (this.disposed) throw new Error('lab was disposed');
       const startGen = this.saveGeneration;
       started = true;
       this.active = true;
-      this.options.onUpdate();
+      if (!this.disposed) this.options.onUpdate();
       const outcome = await this.options.exportProps(setId);
       const message = typeof outcome === 'string' ? outcome : outcome.message;
       this.applyOutcome(setId, outcome, startGen);
-      if (this.saveGeneration === startGen) this.options.onError(null);
+      if (this.saveGeneration === startGen && !this.disposed) this.options.onError(null);
       return message;
     } catch (error) {
       if (started) {
         const message = error instanceof Error ? error.message : String(error);
         this.needed[setId] = true;
-        this.options.onError(`Export failed for ${setId}: ${message}`);
+        if (!this.disposed) this.options.onError(`Export failed for ${setId}: ${message}`);
       }
       throw error;
     } finally {
       this.active = false;
       if (this.activeRun === tracked) this.activeRun = null;
       let followUp: Promise<void> | null = null;
-      if (!this.disposed) {
-        if (this.pendingAutoExport && this.onSave) {
-          followUp = this.exportAll(false);
-        } else if (started) {
-          this.options.onUpdate();
-        }
+      if (this.pendingAutoExport && this.onSave) {
+        followUp = this.exportAll(false);
+      } else if (started && !this.disposed) {
+        this.options.onUpdate();
       }
       finishOne(followUp);
     }
@@ -138,20 +135,20 @@ export class ExportCoordinator {
     return run;
   }
 
+  /** Detaches UI callbacks on unmount while letting already-requested exports finish for the original file. */
   dispose(): void {
     this.disposed = true;
-    this.pendingAutoExport = false;
   }
 
   private async runAllLoop(saveFirst: boolean): Promise<void> {
     if (!this.options.exportProps) return;
     if (saveFirst) {
       const ok = await this.options.saveBeforeManualExport();
-      if (!ok || this.disposed) return;
+      if (!ok) return;
     }
     if (!this.options.propSetIds().length) return;
     this.active = true;
-    this.options.onUpdate();
+    if (!this.disposed) this.options.onUpdate();
     try {
       do {
         this.pendingAutoExport = false;
@@ -163,7 +160,6 @@ export class ExportCoordinator {
         let passGen = this.saveGeneration;
 
         for (const setId of ids) {
-          if (this.disposed) break;
           const startGen = this.saveGeneration;
           passGen = startGen;
           try {
@@ -179,17 +175,17 @@ export class ExportCoordinator {
           if (this.pendingAutoExport && this.onSave) break;
         }
 
-        if (this.disposed) break;
-
-        if (errors.length) {
-          const text = `Export failed (${errors.join('; ')})`;
-          this.options.onError(text);
-          this.options.onToast(text);
-        } else if (messages.length) {
-          if (this.saveGeneration === passGen) this.options.onError(null);
-          this.options.onToast(messages.join(' '));
+        if (!this.disposed) {
+          if (errors.length) {
+            const text = `Export failed (${errors.join('; ')})`;
+            this.options.onError(text);
+            this.options.onToast(text);
+          } else if (messages.length) {
+            if (this.saveGeneration === passGen) this.options.onError(null);
+            this.options.onToast(messages.join(' '));
+          }
         }
-      } while (this.pendingAutoExport && this.onSave && !this.disposed);
+      } while (this.pendingAutoExport && this.onSave);
     } finally {
       this.active = false;
       if (!this.disposed) this.options.onUpdate();
