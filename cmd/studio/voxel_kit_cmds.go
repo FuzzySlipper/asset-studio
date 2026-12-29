@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,13 +26,20 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
   render <file.json|model.glb> --out sheet.png [--model ID | --relief ID | --piece ID | --style ID] [--json]
          [--ref IMAGE] [--ref-side IMAGE] [--ref-back IMAGE] [--ref-top IMAGE] [--refs] [--surfaces FILE]
          [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--no-overlays] [--seed N]
-         [--alpha-proof] [--sky #RRGGBB]
+         [--alpha-proof] [--sky #RRGGBB] [--calibrate] [--atlas IMAGE] [--voxel-cm N] [--tile-world-m M] [--cluster N]
       Draw a proof sheet in raking light. --model takes a voxel_model or a prop, and shows it from all sides, as it is
       exported, and in its clips. Passing a .glb directly (or --alpha-proof) renders sky-backdrop views plus zoomed
       checkerboard, pure-black, and silhouette alpha proof panels to catch edge halos and floating voxels.
-      --ref (or --ref-front) and its like put reference art beside the same views of a model or a piece, and --refs the
-      references that the file has kept of it. An IMAGE is a path, PATH#2/4 for the second of four frames beside each
-      other, or PATH@X,Y,W,H for a part of it in pixels.
+      --calibrate builds a side-by-side pixel-art calibration sheet pairing cropped reference art, the rendered view,
+      a zoomed 1:1 atlas/surface crop, a world-space texel-density ruler (cm/texel vs cm/voxel), and histogram/clipping
+      warnings.
+  synth-tile --out tile.png [--ref IMAGE | --palette #HEX,... | --palette-json FILE] [--colors 8] [--size 64]
+             [--cluster 2] [--pattern forest|stone|water|moss|bark] [--dither 0.65] [--bayer 4|8] [--seed N] [--json]
+      Synthesize a palette-locked seamless 1:1 top-down Bayer-dithered VGA surface tile with configurable multi-pixel
+      cluster size (2x2 / 3x3) so pixel-art detail survives engine mipmapping.
+  calibrate --render LIVE.png --out sheet.png [--ref SPRITE.png] [--atlas SURFACE.png] [--voxel-cm 6.25]
+            [--tile-world-m 1.0] [--atlas-px 64] [--cluster 2] [--clip-threshold 5.0] [--title TEXT] [--json]
+      Compose a side-by-side pixel-art calibration contact sheet with texel-density ruler and histogram/clipping lints.
 
   new <file.json> --id ID [--size E,S,U] [--cube METRES] [--set ID] [--surfaces FILE]
       Start a file of voxel models.
@@ -109,6 +119,10 @@ func runVoxelKit(args []string) error {
 		return runVoxelCutPictures(args[1:])
 	case "sample-palette":
 		return runVoxelSamplePalette(args[1:])
+	case "synth-tile":
+		return runSynthTile(args[1:])
+	case "calibrate":
+		return runCalibrateSheet(args[1:])
 	case "help", "-h", "--help":
 		fmt.Println(voxelKitUsage)
 		return nil
@@ -311,7 +325,7 @@ func runVoxelKitImportRelief(args []string) error {
 }
 
 func runVoxelKitRender(args []string) error {
-	takes := takesValues("model", "shape", "relief", "piece", "style", "surface", "surfaces", "kit", "set", "light", "seed", "title", "out", "timeout", "sky", "ref", "ref-front", "ref-side", "ref-back", "ref-top")
+	takes := takesValues("model", "shape", "relief", "piece", "style", "surface", "surfaces", "kit", "set", "light", "seed", "title", "out", "timeout", "sky", "atlas", "voxel-cm", "tile-world-m", "atlas-px", "cluster", "clip-threshold", "ref", "ref-front", "ref-side", "ref-back", "ref-top")
 	flags, pos := splitFlagsAndPositionals(args, takes)
 	fs := flag.NewFlagSet("voxel render", flag.ExitOnError)
 	model := fs.String("model", "", "voxel_model or prop to show from all sides")
@@ -328,6 +342,13 @@ func runVoxelKitRender(args []string) error {
 	bare := fs.Bool("no-overlays", false, "Leave out the prefabs that models have as overlays")
 	alphaProof := fs.Bool("alpha-proof", false, "Include sky backdrop + zoomed checkerboard & pure-black alpha/silhouette proof panels")
 	sky := fs.String("sky", "#78a8dc", "Sky backdrop color (#RRGGBB) for alpha/silhouette proofing")
+	calibrate := fs.Bool("calibrate", false, "Compose a 4-panel pixel-art calibration sheet (ref, rendered view, 1:1 atlas crop, texel-density ruler + histogram)")
+	atlasPath := fs.String("atlas", "", "Optional atlas/surface texture PNG for --calibrate zoomed 1:1 crop")
+	voxelCm := fs.Float64("voxel-cm", 6.25, "World-space cm per micro-voxel for --calibrate ruler (default 6.25)")
+	tileWorldM := fs.Float64("tile-world-m", 1.0, "World-space metres per surface tile for --calibrate ruler (default 1.0)")
+	atlasPx := fs.Int("atlas-px", 0, "Texels across 1 surface tile for --calibrate ruler (defaults to atlas width or 64)")
+	cluster := fs.Int("cluster", 0, "Multi-pixel cluster size for --calibrate ruler")
+	clipThreshold := fs.Float64("clip-threshold", 5.0, "Highlight clipping warning threshold % for --calibrate")
 	seed := fs.Int("seed", 0, "Which of a style's panels and inserts go where")
 	title := fs.String("title", "", "Title of the sheet")
 	out := fs.String("out", "", "PNG to write (required)")
@@ -427,7 +448,54 @@ func runVoxelKitRender(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(outAbs), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(outAbs, result.PNG, 0o644); err != nil {
+	var calRep *imgops.CalibrationReport
+	outPNG := result.PNG
+	outW, outH := result.Width, result.Height
+	if *calibrate {
+		renImg, err := png.Decode(bytes.NewReader(result.PNG))
+		if err != nil {
+			return fmt.Errorf("render --calibrate decode: %w", err)
+		}
+		var refImg, atlasImg image.Image
+		if frontRef, ok := job.references["front"]; ok {
+			refImg, _ = png.Decode(bytes.NewReader(frontRef))
+		}
+		if *atlasPath != "" {
+			atlasImg, err = readCropImage("render", *atlasPath)
+			if err != nil {
+				return err
+			}
+		} else if doc != nil {
+			// Pick the first existing surface texture from the document for the 1:1 zoomed surface crop.
+			for _, id := range doc.TexturesInUse() {
+				if tex, ok := doc.Textures[id]; ok {
+					if im, err := imgops.ReadPNG(tex.Path); err == nil {
+						atlasImg = im
+						break
+					}
+				}
+			}
+		}
+		calImg, cr := imgops.BuildCalibrationSheet(imgops.CalibrationOptions{
+			Title:            *title,
+			Reference:        refImg,
+			Rendered:         renImg,
+			Atlas:            atlasImg,
+			VoxelCm:          *voxelCm,
+			TileWorldM:       *tileWorldM,
+			AtlasPx:          *atlasPx,
+			ClusterPx:        *cluster,
+			ClipThresholdPct: *clipThreshold,
+		})
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, calImg); err != nil {
+			return err
+		}
+		outPNG = buf.Bytes()
+		outW, outH = cr.Width, cr.Height
+		calRep = &cr
+	}
+	if err := os.WriteFile(outAbs, outPNG, 0o644); err != nil {
 		return err
 	}
 	if *asJSON {
@@ -435,15 +503,24 @@ func runVoxelKitRender(args []string) error {
 		if notes == nil {
 			notes = []string{}
 		}
-		return writeJSON(map[string]any{
+		payload := map[string]any{
 			"ok": true, "out": outAbs, "kind": result.Kind, "subject": result.Subject, "surface": result.Surface,
-			"width": result.Width, "height": result.Height, "bytes": len(result.PNG), "notes": notes,
+			"width": outW, "height": outH, "bytes": len(outPNG), "notes": notes,
 			"problems": len(report.Problems),
-		})
+		}
+		if calRep != nil {
+			payload["calibration"] = calRep
+		}
+		return writeJSON(payload)
 	}
 	for _, note := range result.Notes {
 		fmt.Println("note:", note)
 	}
-	fmt.Printf("%s %s -> %s (%dx%d)\n", result.Kind, result.Subject, outAbs, result.Width, result.Height)
+	if calRep != nil {
+		for _, w := range calRep.Warnings {
+			fmt.Println("warning:", w)
+		}
+	}
+	fmt.Printf("%s %s -> %s (%dx%d)\n", result.Kind, result.Subject, outAbs, outW, outH)
 	return nil
 }

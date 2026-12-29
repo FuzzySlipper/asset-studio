@@ -389,7 +389,7 @@ func isHelpFlag(s string) bool {
 }
 
 func runReview(args []string) error {
-	const usage = "usage: studio review <create|audio|show|batches|list|export-ledger> [flags]"
+	const usage = "usage: studio review <create|audio|calibrate|show|batches|list|export-ledger> [flags]"
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -400,6 +400,8 @@ func runReview(args []string) error {
 		return runReviewBatchCreate(args[1:])
 	case "audio":
 		return runReviewAudio(args[1:])
+	case "calibrate":
+		return runCalibrateSheet(args[1:])
 	case "show":
 		return runReviewBatchShow(args[1:])
 	case "batches":
@@ -407,7 +409,7 @@ func runReview(args []string) error {
 	case "list", "export-ledger":
 		// handled below
 	default:
-		return fmt.Errorf("unknown review subcommand %q (expected create|audio|show|batches|list|export-ledger)", sub)
+		return fmt.Errorf("unknown review subcommand %q (expected create|audio|calibrate|show|batches|list|export-ledger)", sub)
 	}
 
 	fs := flag.NewFlagSet("review "+sub, flag.ExitOnError)

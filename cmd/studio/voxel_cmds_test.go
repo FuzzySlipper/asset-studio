@@ -328,3 +328,75 @@ func TestVoxelBuildTreeAndGlbProofing(t *testing.T) {
 		}
 	}
 }
+
+func TestSynthTileAndCalibrationSheetCLI(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+
+	// Create a DOS-style reference sprite with 4 distinct colors + black border.
+	ref := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	cols := []color.NRGBA{
+		{32, 68, 28, 255},
+		{58, 108, 42, 255},
+		{98, 146, 62, 255},
+		{232, 210, 82, 255},
+	}
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			ref.SetNRGBA(x, y, cols[(x/4+y/4)%len(cols)])
+		}
+	}
+	f, err := os.Create(at("forest_ref.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, ref); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	runCLI := func(args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(bin, append(args, "--json")...)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v failed: %v\n%s", args, err, out)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatalf("%v JSON: %v\n%s", args, err, out)
+		}
+		return doc
+	}
+
+	// 1. studio texture synth-tile from reference sprite with 2x2 clusters
+	texOut := runCLI("texture", "synth-tile", "--ref", at("forest_ref.png"), "--colors", "4",
+		"--size", "64", "--cluster", "2", "--pattern", "forest", "--surface-name", "forest_floor",
+		"--out", at("forest_floor.png"))
+	tileMeta, _ := texOut["tile"].(map[string]any)
+	if tileMeta["width"] != 64.0 || tileMeta["cluster"] != 2.0 || texOut["snippet"] == nil {
+		t.Fatalf("unexpected texture synth-tile output: %+v", texOut)
+	}
+
+	// 2. studio voxel synth-tile from explicit palette with 3x3 clusters
+	voxOut := runCLI("voxel", "synth-tile", "--palette", "#1e2430,#384862,#627c9e,#c8ddf0",
+		"--size", "48", "--cluster", "3", "--pattern", "water", "--out", at("pond.png"))
+	if voxTile, _ := voxOut["tile"].(map[string]any); voxTile["cluster"] != 3.0 {
+		t.Fatalf("unexpected voxel synth-tile output: %+v", voxOut)
+	}
+
+	// 3. studio review calibrate pairing reference + rendered tile + zoomed atlas + ruler + histogram
+	calOut := runCLI("review", "calibrate", "--ref", at("forest_ref.png"), "--render", at("forest_floor.png"),
+		"--atlas", at("forest_floor.png"), "--voxel-cm", "6.25", "--tile-world-m", "1.0", "--cluster", "2",
+		"--title", "Forest Floor Calibration", "--out", at("calibration.png"))
+	cal, _ := calOut["calibration"].(map[string]any)
+	if cal["texelsPerVoxel"] != 4.0 || cal["effectiveClusterCm"] != 3.125 {
+		t.Fatalf("unexpected calibration report: %+v", calOut)
+	}
+	if _, err := os.Stat(at("calibration.png")); err != nil {
+		t.Fatalf("calibration sheet not written: %v", err)
+	}
+}

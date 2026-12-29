@@ -12,9 +12,12 @@ import (
 
 func runTexture(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: studio texture <render-view|project-view|stamp-decal|smooth|erase|edits> [args...] [--json]")
+		return fmt.Errorf("usage: studio texture <synth-tile|render-view|project-view|stamp-decal|smooth|erase|edits> [args...] [--json]")
 	}
 	sub := args[0]
+	if sub == "synth-tile" {
+		return runSynthTile(args[1:])
+	}
 	pyScript := filepath.Join(findRepoRoot(), "workers", "py", "vdtm_math", "texture_edits.py")
 
 	runKernel := func(kArgs []string, asJSON bool, prettyFn func(map[string]any)) error {
@@ -280,6 +283,6 @@ func runTexture(args []string) error {
 		}
 
 	default:
-		return fmt.Errorf("unknown texture subcommand %q (expected render-view|project-view|stamp-decal|smooth|erase|edits)", sub)
+		return fmt.Errorf("unknown texture subcommand %q (expected synth-tile|render-view|project-view|stamp-decal|smooth|erase|edits)", sub)
 	}
 }
