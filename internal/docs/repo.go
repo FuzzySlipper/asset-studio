@@ -137,6 +137,7 @@ type ListFilter struct {
 	Type       string
 	Status     string
 	Topic      string
+	ExactTopic bool
 	Tag        string
 	Folder     string
 	PinnedOnly bool
@@ -285,6 +286,14 @@ func (r *Repo) List(filter ListFilter) (ListResult, error) {
 	wantType := normalizeSlugToken(filter.Type)
 	wantStatus := normalizeStatus(filter.Status)
 	wantTopic := normalizeSlugToken(filter.Topic)
+	var topicSet map[string]bool
+	if wantTopic != "" && wantTopic != "all" {
+		if filter.ExactTopic {
+			topicSet = map[string]bool{wantTopic: true}
+		} else {
+			topicSet = tax.SubtreeTopics(wantTopic)
+		}
+	}
 	wantTag := strings.ToLower(strings.TrimSpace(filter.Tag))
 	wantFolder := strings.Trim(filepath.ToSlash(strings.TrimSpace(filter.Folder)), "/")
 
@@ -302,7 +311,7 @@ func (r *Repo) List(filter ListFilter) (ListResult, error) {
 		if wantStatus != "" && wantStatus != "all" && sum.Status != wantStatus {
 			continue
 		}
-		if wantTopic != "" && wantTopic != "all" && sum.Topic != wantTopic {
+		if len(topicSet) > 0 && !topicSet[sum.Topic] {
 			continue
 		}
 		if wantTag != "" && !containsString(sum.Tags, wantTag) {
@@ -357,6 +366,24 @@ func (r *Repo) Taxonomy() (*Taxonomy, error) {
 		return nil, nil
 	}
 	return LoadTaxonomy(r.rootDir)
+}
+
+// TaxonomyReport returns taxonomy.yml along with full page coverage, topic hierarchy counts,
+// unsorted pages, and unlisted type/tag/topic drift.
+func (r *Repo) TaxonomyReport() (TaxonomyReport, error) {
+	if !r.Enabled() {
+		return TaxonomyReport{
+			Topics: []TaxonomyTopicCoverage{},
+			Types:  []TaxonomyTermCoverage{},
+			Tags:   []TaxonomyTermCoverage{},
+		}, nil
+	}
+	items, _, outbound, inbound, _, tax, err := r.scanGraph(false)
+	if err != nil {
+		return TaxonomyReport{}, err
+	}
+	lint := computeWikiLint(items, tax, outbound, inbound)
+	return computeTaxonomyReport(items, tax, lint), nil
 }
 
 // Lint runs non-blocking advisory wiki health checks (broken links, alias/id collisions, taxonomy hints, orphans).

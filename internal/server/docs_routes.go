@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/FuzzySlipper/asset-studio/internal/docs"
@@ -32,6 +33,9 @@ func (s *Server) dispatchDocRoutes(rt *ProjectRuntime, sub string, w http.Respon
 	case sub == "docs/get" && r.Method == http.MethodGet:
 		s.handleGetDoc(rt, w, r)
 		return true
+	case sub == "docs/grep" && r.Method == http.MethodGet:
+		s.handleGrepDocs(rt, w, r)
+		return true
 	case sub == "docs/lint" && r.Method == http.MethodGet:
 		s.handleLintDocs(rt, w, r)
 		return true
@@ -40,6 +44,9 @@ func (s *Server) dispatchDocRoutes(rt *ProjectRuntime, sub string, w http.Respon
 		return true
 	case sub == "docs/link-mention" && r.Method == http.MethodPost:
 		s.handleLinkMention(rt, w, r)
+		return true
+	case sub == "docs/edit" && r.Method == http.MethodPost:
+		s.handleEditDoc(rt, w, r)
 		return true
 	case sub == "docs/save" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
 		s.handleSaveDoc(rt, w, r)
@@ -63,11 +70,13 @@ func (s *Server) handleListDocs(rt *ProjectRuntime, w http.ResponseWriter, r *ht
 	q := r.URL.Query()
 	pinned := q.Get("pinned") == "1" || strings.EqualFold(q.Get("pinned"), "true")
 	refresh := q.Get("refresh") == "1" || strings.EqualFold(q.Get("refresh"), "true")
+	exactTopic := q.Get("exactTopic") == "1" || strings.EqualFold(q.Get("exactTopic"), "true")
 	res, err := rt.Docs.List(docs.ListFilter{
 		Query:      q.Get("q"),
 		Type:       q.Get("type"),
 		Status:     q.Get("status"),
 		Topic:      q.Get("topic"),
+		ExactTopic: exactTopic,
 		Tag:        q.Get("tag"),
 		Folder:     q.Get("folder"),
 		PinnedOnly: pinned,
@@ -93,12 +102,67 @@ func (s *Server) handleGetDoc(rt *ProjectRuntime, w http.ResponseWriter, r *http
 		writeError(w, http.StatusBadRequest, "path, id, or ref query parameter is required")
 		return
 	}
+	if sec := strings.TrimSpace(q.Get("section")); sec != "" {
+		res, err := rt.Docs.GetSection(ref, sec)
+		if err != nil {
+			writeDocError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
 	detail, err := rt.Docs.Get(ref)
 	if err != nil {
 		writeDocError(w, err)
 		return
 	}
+	if q.Get("contentOnly") == "1" || strings.EqualFold(q.Get("contentOnly"), "true") {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path":    detail.Path,
+			"id":      detail.ID,
+			"title":   detail.Title,
+			"sha256":  detail.SHA256,
+			"content": detail.Raw,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, s.enrichDocDetail(rt, detail))
+}
+
+func (s *Server) handleGrepDocs(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	pattern := q.Get("pattern")
+	if pattern == "" {
+		pattern = q.Get("q")
+	}
+	if pattern == "" {
+		writeError(w, http.StatusBadRequest, "pattern query parameter is required")
+		return
+	}
+	parseInt := func(key string, def int) int {
+		if raw := strings.TrimSpace(q.Get(key)); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil {
+				return n
+			}
+		}
+		return def
+	}
+	res, err := rt.Docs.Grep(docs.GrepOptions{
+		Pattern:       pattern,
+		Regex:         q.Get("regex") == "1" || strings.EqualFold(q.Get("regex"), "true"),
+		CaseSensitive: q.Get("case") == "1" || strings.EqualFold(q.Get("case"), "true"),
+		Context:       parseInt("context", 2),
+		Limit:         parseInt("limit", 50),
+		PerFile:       parseInt("perFile", 10),
+		Path:          q.Get("path"),
+		Folder:        q.Get("folder"),
+		Topic:         q.Get("topic"),
+	})
+	if err != nil {
+		writeDocError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleLintDocs(rt *ProjectRuntime, w http.ResponseWriter, _ *http.Request) {
@@ -111,14 +175,30 @@ func (s *Server) handleLintDocs(rt *ProjectRuntime, w http.ResponseWriter, _ *ht
 }
 
 func (s *Server) handleDocsTaxonomy(rt *ProjectRuntime, w http.ResponseWriter, _ *http.Request) {
-	tax, err := rt.Docs.Taxonomy()
+	report, err := rt.Docs.TaxonomyReport()
 	if err != nil {
 		writeDocError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"taxonomy": tax,
-	})
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) handleEditDoc(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	var req docs.EditDocRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Path) == "" || req.Find == "" {
+		writeError(w, http.StatusBadRequest, "path and find are required")
+		return
+	}
+	detail, err := rt.Docs.Edit(req)
+	if err != nil {
+		writeDocError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.enrichDocDetail(rt, detail))
 }
 
 func (s *Server) handleLinkMention(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
@@ -285,13 +365,13 @@ func (s *Server) handleDocMediaAsset(rt *ProjectRuntime, w http.ResponseWriter, 
 
 func writeDocError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, docs.ErrNotFound):
+	case errors.Is(err, docs.ErrNotFound), errors.Is(err, docs.ErrSectionNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, docs.ErrConflict), errors.Is(err, docs.ErrExists):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, docs.ErrReadOnly):
 		writeError(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, docs.ErrInvalidPath), errors.Is(err, docs.ErrUnsupported):
+	case errors.Is(err, docs.ErrInvalidPath), errors.Is(err, docs.ErrUnsupported), errors.Is(err, docs.ErrFindNotFound):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())

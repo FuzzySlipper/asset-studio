@@ -262,6 +262,49 @@ The Ledger Clerk steps off the ferry and looks for [[missing-dock]].
 	if len(updatedMara.Inbound) == 0 {
 		t.Fatalf("expected inbound relation after linking mention")
 	}
+
+	// 5. GET grep finds passage with enclosing heading
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/p/novel/docs/grep?pattern=ferry&context=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET grep = %d: %s", rec.Code, rec.Body.String())
+	}
+	var grepRes docs.GrepResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &grepRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(grepRes.Matches) != 1 || grepRes.Matches[0].HeadingText != "Arrival" {
+		t.Fatalf("unexpected grep result: %#v", grepRes)
+	}
+
+	// 6. GET section extracts just that heading
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/p/novel/docs/get?id=s01&section=Arrival", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET section = %d: %s", rec.Code, rec.Body.String())
+	}
+	var secRes docs.SectionResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &secRes); err != nil {
+		t.Fatal(err)
+	}
+	if secRes.Heading != "Arrival" || !strings.Contains(secRes.Content, "steps off the ferry") {
+		t.Fatalf("unexpected section result: %#v", secRes)
+	}
+
+	// 7. POST edit replaces body text in place while preserving frontmatter
+	editBody := `{"path":"wiki/scenes/s01.md","find":"steps off the ferry","replace":"steps off the packet boat"}`
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/p/novel/docs/edit", strings.NewReader(editBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST edit = %d: %s", rec.Code, rec.Body.String())
+	}
+	var editedScene docs.DocDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &editedScene); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(editedScene.Body, "steps off the packet boat") || editedScene.ID != "s01" {
+		t.Fatalf("unexpected edited scene: %#v", editedScene)
+	}
 }
 
 func TestWikiConceptImageGenRenderAndStaleness(t *testing.T) {

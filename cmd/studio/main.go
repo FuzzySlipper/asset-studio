@@ -108,6 +108,10 @@ func main() {
 		err = runHandoff(args)
 	case "crew":
 		err = runCrew(args)
+	case "guide":
+		err = runGuide(args)
+	case "mcp":
+		err = runMCP(args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -156,10 +160,12 @@ Commands:
   attachment     List and validate socket attachment records (--json)
   comfy          Submit ComfyUI workflows, upload refs, and download outputs (--json)
   imggen         Manage versioned ComfyUI workflows, style prompts, image links, runs & LoRA training (--json)
-  doc            Browse, search, create, and update YAML frontmatter on project Markdown docs (--json)
+  doc            Browse, grep, section-read, edit, lint, and inspect taxonomy on project Markdown wikis/docs (--json)
   task           Manage project SQLite tasks, milestones, dependencies, Studio links & optional reviews (--json)
   handoff        Read or update the project's pinned Markdown handoff / focus scratchpad (--json)
   crew           Inspect the project's linked crew-board board & thread IDs/URLs (info|thread|board, --json)
+  guide          Progressive discovery guide to Asset Studio CLI domains, playbooks & Hub projects (--json)
+  mcp            Run the lightweight stdio MCP server exposing the single studio_guide discovery tool
   version        Print studio CLI version`)
 }
 

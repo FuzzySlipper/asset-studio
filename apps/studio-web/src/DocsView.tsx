@@ -503,13 +503,66 @@ export function DocsView({
     return Boolean((taxonomy?.topics?.length ?? 0) > 0 || (listData?.facets.topics?.length ?? 0) > 0);
   }, [taxonomy, listData]);
 
+  const topicTreeOrder = useMemo(() => {
+    const topics = taxonomy?.topics ?? [];
+    const byName = new Map<string, { name: string; description?: string; parent?: string; overview?: string }>();
+    const children = new Map<string, string[]>();
+    for (const t of topics) {
+      if (!t.name || byName.has(t.name)) continue;
+      byName.set(t.name, t);
+    }
+    const roots: string[] = [];
+    for (const t of topics) {
+      if (!t.name) continue;
+      if (t.parent && t.parent !== t.name && byName.has(t.parent)) {
+        const arr = children.get(t.parent) ?? [];
+        arr.push(t.name);
+        children.set(t.parent, arr);
+      } else {
+        roots.push(t.name);
+      }
+    }
+    const ordered: Array<{ name: string; depth: number; description?: string; parent?: string; overview?: string; descendants: string[] }> = [];
+    const visited = new Set<string>();
+    const collectDescendants = (name: string, seen = new Set<string>()): string[] => {
+      const out: string[] = [name];
+      seen.add(name);
+      for (const ch of children.get(name) ?? []) {
+        if (!seen.has(ch)) {
+          out.push(...collectDescendants(ch, seen));
+        }
+      }
+      return out;
+    };
+    const walk = (name: string, depth: number) => {
+      if (visited.has(name)) return;
+      visited.add(name);
+      const meta = byName.get(name)!;
+      ordered.push({ ...meta, depth, descendants: collectDescendants(name) });
+      for (const ch of children.get(name) ?? []) {
+        walk(ch, depth + 1);
+      }
+    };
+    for (const r of roots) walk(r, 0);
+    for (const t of topics) {
+      if (t.name && !visited.has(t.name)) walk(t.name, 0);
+    }
+    return ordered;
+  }, [taxonomy]);
+
   const topicInfoMap = useMemo(() => {
-    const m = new Map<string, { description?: string; parent?: string; overview?: string }>();
-    for (const t of taxonomy?.topics ?? []) {
-      m.set(t.name, { description: t.description, parent: t.parent, overview: t.overview });
+    const m = new Map<string, { description?: string; parent?: string; overview?: string; depth: number; descendants: string[] }>();
+    for (const t of topicTreeOrder) {
+      m.set(t.name, {
+        description: t.description,
+        parent: t.parent,
+        overview: t.overview,
+        depth: t.depth,
+        descendants: t.descendants,
+      });
     }
     return m;
-  }, [taxonomy]);
+  }, [topicTreeOrder]);
 
   const availableTypes = useMemo(() => {
     const out: Array<{ name: string; description?: string }> = [];
@@ -543,7 +596,7 @@ export function DocsView({
     const docs = listData?.docs ?? [];
     const map = new Map<string, DocSummary[]>();
     if (browseGroup === 'topics') {
-      for (const t of taxonomy?.topics ?? []) {
+      for (const t of topicTreeOrder) {
         if (!map.has(t.name)) map.set(t.name, []);
       }
     }
@@ -572,14 +625,46 @@ export function DocsView({
         }
       }
     }
+    if (browseGroup === 'topics') {
+      const rank = new Map<string, number>();
+      topicTreeOrder.forEach((t, idx) => rank.set(t.name, idx));
+      return Array.from(map.entries())
+        .filter(([, arr]) => arr.length > 0 || !filterTopic)
+        .sort((a, b) => {
+          if (a[0].startsWith('(') && !b[0].startsWith('(')) return 1;
+          if (!a[0].startsWith('(') && b[0].startsWith('(')) return -1;
+          const ra = rank.get(a[0]);
+          const rb = rank.get(b[0]);
+          if (ra !== undefined && rb !== undefined) return ra - rb;
+          if (ra !== undefined) return -1;
+          if (rb !== undefined) return 1;
+          return a[0].localeCompare(b[0]);
+        });
+    }
     return Array.from(map.entries())
-      .filter(([, arr]) => arr.length > 0 || browseGroup === 'topics')
+      .filter(([, arr]) => arr.length > 0)
       .sort((a, b) => {
         if (a[0].startsWith('(') && !b[0].startsWith('(')) return 1;
         if (!a[0].startsWith('(') && b[0].startsWith('(')) return -1;
         return a[0].localeCompare(b[0]);
       });
-  }, [listData, browseGroup, taxonomy]);
+  }, [listData, browseGroup, topicTreeOrder, filterTopic]);
+
+  const topicSubtreeCounts = useMemo(() => {
+    const direct = new Map<string, number>();
+    for (const d of listData?.docs ?? []) {
+      if (d.topic) direct.set(d.topic, (direct.get(d.topic) ?? 0) + 1);
+    }
+    const sub = new Map<string, number>();
+    for (const t of topicTreeOrder) {
+      let total = 0;
+      for (const name of t.descendants) {
+        total += direct.get(name) ?? 0;
+      }
+      sub.set(t.name, total);
+    }
+    return sub;
+  }, [listData, topicTreeOrder]);
 
   const groupedInbound = useMemo(() => {
     const map = new Map<DocInboundRelation['kind'], DocInboundRelation[]>();
@@ -815,10 +900,30 @@ export function DocsView({
           ) : (
             groupedDocs.map(([groupName, docs]) => {
               const topicMeta = browseGroup === 'topics' ? topicInfoMap.get(groupName) : undefined;
+              const topicDepth = topicMeta?.depth ?? 0;
+              const subtreeCount = browseGroup === 'topics' ? (topicSubtreeCounts.get(groupName) ?? docs.length) : docs.length;
+              const canFilterTopic = browseGroup === 'topics' && !groupName.startsWith('(');
               return (
-                <div key={groupName} class="as-docs-group">
+                <div
+                  key={groupName}
+                  class="as-docs-group"
+                  style={topicDepth > 0 ? `padding-left:${Math.min(topicDepth, 4) * 12}px` : undefined}
+                >
                   <div class="as-docs-group-hdr">
-                    <span>{groupName}</span>
+                    {canFilterTopic ? (
+                      <button
+                        type="button"
+                        class="as-docs-inline-edit-btn"
+                        style="padding:0;font:inherit;color:inherit;text-align:left"
+                        title={`Filter by topic "${groupName}" (includes subtopics)`}
+                        onClick={() => setFilterTopic(filterTopic === groupName ? '' : groupName)}
+                      >
+                        {topicDepth > 0 ? '↳ ' : ''}
+                        {groupName}
+                      </button>
+                    ) : (
+                      <span>{groupName}</span>
+                    )}
                     <div class="as-toolbar-group" style="gap:4px">
                       {topicMeta?.overview && (
                         <button
@@ -830,7 +935,16 @@ export function DocsView({
                           Overview
                         </button>
                       )}
-                      <span class="as-badge">{docs.length}</span>
+                      <span
+                        class="as-badge"
+                        title={
+                          subtreeCount !== docs.length
+                            ? `${docs.length} direct, ${subtreeCount} including subtopics`
+                            : `${docs.length} page(s)`
+                        }
+                      >
+                        {subtreeCount !== docs.length ? `${docs.length}/${subtreeCount}` : docs.length}
+                      </span>
                     </div>
                   </div>
                   {topicMeta?.description && <div class="as-wiki-topic-desc">{topicMeta.description}</div>}
@@ -1065,8 +1179,9 @@ export function DocsView({
                           {detail.topic && !taxonomy!.topics.some((t) => t.name === detail.topic) && (
                             <option value={detail.topic}>{detail.topic}</option>
                           )}
-                          {taxonomy!.topics.map((t) => (
+                          {topicTreeOrder.map((t) => (
                             <option key={t.name} value={t.name}>
+                              {t.depth > 0 ? `${'  '.repeat(t.depth)}↳ ` : ''}
                               {t.name}
                             </option>
                           ))}

@@ -11,13 +11,14 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/docs"
 )
 
-func loadDocsRepo(projectDir string) (*docs.Repo, error) {
-	if strings.TrimSpace(projectDir) == "" {
-		projectDir = "."
-	}
-	cfg, err := config.LoadProject(projectDir)
+func loadDocsRepo(projectRef, projectDir string) (*docs.Repo, error) {
+	resolvedDir, err := resolveProjectDir(projectRef, projectDir)
 	if err != nil {
-		absDir, absErr := filepath.Abs(projectDir)
+		return nil, err
+	}
+	cfg, err := config.LoadProject(resolvedDir)
+	if err != nil {
+		absDir, absErr := filepath.Abs(resolvedDir)
 		if absErr != nil {
 			return nil, err
 		}
@@ -47,12 +48,18 @@ func runDoc(args []string) error {
 		return runDocList(rest)
 	case "search":
 		return runDocSearch(rest)
+	case "grep":
+		return runDocGrep(rest)
 	case "get", "read", "show":
 		return runDocGet(rest)
 	case "create", "new":
 		return runDocCreate(rest)
+	case "edit":
+		return runDocEdit(rest)
 	case "meta", "tag":
 		return runDocMeta(rest)
+	case "link-mention":
+		return runDocLinkMention(rest)
 	case "lint":
 		return runDocLint(rest)
 	case "taxonomy":
@@ -61,7 +68,7 @@ func runDoc(args []string) error {
 		printDocUsage()
 		return nil
 	default:
-		return fmt.Errorf("unknown doc subcommand %q (expected list|search|get|create|meta|lint|taxonomy)", sub)
+		return fmt.Errorf("unknown doc subcommand %q (expected list|search|grep|get|create|edit|meta|link-mention|lint|taxonomy)", sub)
 	}
 }
 
@@ -69,21 +76,26 @@ func printDocUsage() {
 	fmt.Println(`Manage project Markdown docs, project wiki concepts, and YAML frontmatter
 
 Usage:
-  studio doc list     [--dir .] [--type T] [--status S] [--topic TOP] [--tag TAG] [--folder DIR] [--pinned] [--json]
-  studio doc search   <query> [--dir .] [--type T] [--topic TOP] [--tag TAG] [--json]
-  studio doc get      <path-or-id-or-alias> [--dir .] [--json]
-  studio doc create   <path> [--dir .] [--id ID] [--title T] [--type T] [--status S] [--topic TOP] [--aliases a,b] [--tags a,b] [--summary S] [--template T] [--pinned] [--body TEXT] [--json]
-  studio doc meta     <path> [--dir .] [--id ID] [--title T] [--type T] [--status S] [--topic TOP] [--aliases a,b] [--tags a,b] [--related a,b] [--contradicts a,b] [--assets a,b] [--summary S] [--pinned true|false] [--json]
-  studio doc lint     [--dir .] [--json]
-  studio doc taxonomy [--dir .] [--json]`)
+  studio doc list         [--project P | --dir .] [--type T] [--status S] [--topic TOP] [--exact-topic] [--tag TAG] [--folder DIR] [--pinned] [--json]
+  studio doc search       <query> [--project P | --dir .] [--type T] [--topic TOP] [--tag TAG] [--json]
+  studio doc grep         <pattern> [--project P | --dir .] [--regex] [--case] [--context N] [--limit N] [--per-file N] [--path P | --folder DIR | --topic TOP] [--json]
+  studio doc get          <path-or-id-or-alias> [--project P | --dir .] [--section HEADING] [--content-only] [--json]
+  studio doc create       <path> [--project P | --dir .] [--id ID] [--title T] [--type T] [--status S] [--topic TOP] [--aliases a,b] [--tags a,b] [--summary S] [--template T] [--pinned] [--body TEXT] [--json]
+  studio doc edit         <path> --find TEXT --replace TEXT [--occurrence N] [--expected-sha256 SHA] [--project P | --dir .] [--json]
+  studio doc meta         <path> [--project P | --dir .] [--id ID] [--title T] [--type T] [--status S] [--topic TOP] [--aliases a,b] [--tags a,b] [--related a,b] [--contradicts a,b] [--assets a,b] [--summary S] [--pinned true|false] [--json]
+  studio doc link-mention <source-path> <target-id-or-path> [--term TEXT] [--project P | --dir .] [--json]
+  studio doc lint         [--project P | --dir .] [--strict] [--fail-on warning|info] [--json]
+  studio doc taxonomy     [--project P | --dir .] [--json]`)
 }
 
 func runDocList(args []string) error {
 	fs := flag.NewFlagSet("doc list", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
 	projectDir := fs.String("dir", ".", "Project directory")
 	docType := fs.String("type", "", "Filter by doc type (concept|spec|adr|art-direction|reference|note|playbook|...)")
 	status := fs.String("status", "", "Filter by status (draft|active|superseded|archived)")
-	topic := fs.String("topic", "", "Filter by wiki topic")
+	topic := fs.String("topic", "", "Filter by wiki topic (includes descendant subtopics unless --exact-topic)")
+	exactTopic := fs.Bool("exact-topic", false, "Match only the exact topic without child subtopics")
 	tag := fs.String("tag", "", "Filter by tag")
 	folder := fs.String("folder", "", "Filter by folder prefix")
 	query := fs.String("q", "", "Optional search query")
@@ -91,7 +103,7 @@ func runDocList(args []string) error {
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args)
 
-	repo, err := loadDocsRepo(*projectDir)
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
 	if err != nil {
 		return err
 	}
@@ -100,6 +112,7 @@ func runDocList(args []string) error {
 		Type:       *docType,
 		Status:     *status,
 		Topic:      *topic,
+		ExactTopic: *exactTopic,
 		Tag:        *tag,
 		Folder:     *folder,
 		PinnedOnly: *pinned,
@@ -131,12 +144,14 @@ func runDocList(args []string) error {
 
 func runDocSearch(args []string) error {
 	fs := flag.NewFlagSet("doc search", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
 	projectDir := fs.String("dir", ".", "Project directory")
 	docType := fs.String("type", "", "Filter by doc type")
-	topic := fs.String("topic", "", "Filter by wiki topic")
+	topic := fs.String("topic", "", "Filter by wiki topic (includes subtopics)")
 	tag := fs.String("tag", "", "Filter by tag")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--project": true, "-project": true,
 		"--dir": true, "-dir": true,
 		"--type": true, "-type": true,
 		"--topic": true, "-topic": true,
@@ -149,7 +164,7 @@ func runDocSearch(args []string) error {
 	if q == "" {
 		return fmt.Errorf("search query is required")
 	}
-	repo, err := loadDocsRepo(*projectDir)
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
 	if err != nil {
 		return err
 	}
@@ -178,25 +193,142 @@ func runDocSearch(args []string) error {
 	return nil
 }
 
-func runDocGet(args []string) error {
-	fs := flag.NewFlagSet("doc get", flag.ExitOnError)
+func runDocGrep(args []string) error {
+	fs := flag.NewFlagSet("doc grep", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
 	projectDir := fs.String("dir", ".", "Project directory")
+	regexMode := fs.Bool("regex", false, "Treat pattern as an RE2 regular expression")
+	caseSens := fs.Bool("case", false, "Case-sensitive match (default ignores case)")
+	ctxLines := fs.Int("context", 2, "Lines of context before and after each match (0..20)")
+	limit := fs.Int("limit", 50, "Maximum total matches (1..500)")
+	perFile := fs.Int("per-file", 10, "Maximum matches per file (1..200)")
+	pathScope := fs.String("path", "", "Search one page (path, canonical id, or alias)")
+	folderScope := fs.String("folder", "", "Search a folder prefix (e.g. wiki/characters)")
+	topicScope := fs.String("topic", "", "Search a topic and all its subtopics")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--project": true, "-project": true,
 		"--dir": true, "-dir": true,
+		"--context": true, "-context": true,
+		"--limit": true, "-limit": true,
+		"--per-file": true, "-per-file": true,
+		"--path": true, "-path": true,
+		"--folder": true, "-folder": true,
+		"--topic": true, "-topic": true,
+	})
+	_ = fs.Parse(flagArgs)
+	posArgs = append(posArgs, fs.Args()...)
+
+	pattern := strings.TrimSpace(strings.Join(posArgs, " "))
+	if pattern == "" {
+		return fmt.Errorf("grep pattern is required")
+	}
+
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
+	if err != nil {
+		return err
+	}
+	res, err := repo.Grep(docs.GrepOptions{
+		Pattern:       pattern,
+		Regex:         *regexMode,
+		CaseSensitive: *caseSens,
+		Context:       *ctxLines,
+		Limit:         *limit,
+		PerFile:       *perFile,
+		Path:          *pathScope,
+		Folder:        *folderScope,
+		Topic:         *topicScope,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(res)
+	}
+	if len(res.Matches) == 0 {
+		fmt.Printf("No matches for %q across %d file(s).\n", pattern, res.TotalFiles)
+		return nil
+	}
+	for _, m := range res.Matches {
+		hdr := ""
+		if m.Heading != "" {
+			hdr = " [" + m.Heading + "]"
+		}
+		fmt.Printf("%s:%d%s\n", m.Path, m.Line, hdr)
+		for _, b := range m.Before {
+			fmt.Printf("  | %s\n", b)
+		}
+		fmt.Printf("  > %s\n", m.Text)
+		for _, a := range m.After {
+			fmt.Printf("  | %s\n", a)
+		}
+		fmt.Println()
+	}
+	truncNote := ""
+	if res.Truncated {
+		truncNote = " (truncated; narrow scope or raise --limit)"
+	}
+	fmt.Printf("%d match(es) across %d scoped file(s)%s\n", len(res.Matches), res.TotalFiles, truncNote)
+	return nil
+}
+
+func runDocGet(args []string) error {
+	fs := flag.NewFlagSet("doc get", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
+	projectDir := fs.String("dir", ".", "Project directory")
+	section := fs.String("section", "", "Return only this heading section (case-insensitive heading text or slug)")
+	contentOnly := fs.Bool("content-only", false, "Return only raw markdown content without graph metadata")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--project": true, "-project": true,
+		"--dir": true, "-dir": true,
+		"--section": true, "-section": true,
 	})
 	_ = fs.Parse(flagArgs)
 	posArgs = append(posArgs, fs.Args()...)
 	if len(posArgs) == 0 {
-		return fmt.Errorf("document path is required")
+		return fmt.Errorf("document path, id, or alias is required")
 	}
-	repo, err := loadDocsRepo(*projectDir)
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
 	if err != nil {
 		return err
 	}
+
+	if strings.TrimSpace(*section) != "" {
+		sec, err := repo.GetSection(posArgs[0], *section)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(sec)
+		}
+		fmt.Printf("# %s — %s (%s:%d-%d)\n---\n", sec.Title, sec.Heading, sec.Path, sec.StartLine, sec.EndLine)
+		fmt.Print(sec.Content)
+		if !strings.HasSuffix(sec.Content, "\n") {
+			fmt.Println()
+		}
+		return nil
+	}
+
 	detail, err := repo.Get(posArgs[0])
 	if err != nil {
 		return err
+	}
+	if *contentOnly {
+		if *asJSON {
+			return writeJSON(map[string]any{
+				"path":    detail.Path,
+				"id":      detail.ID,
+				"title":   detail.Title,
+				"sha256":  detail.SHA256,
+				"content": detail.Raw,
+			})
+		}
+		fmt.Print(detail.Raw)
+		if !strings.HasSuffix(detail.Raw, "\n") {
+			fmt.Println()
+		}
+		return nil
 	}
 	if *asJSON {
 		return writeJSON(detail)
@@ -245,6 +377,7 @@ func runDocGet(args []string) error {
 
 func runDocCreate(args []string) error {
 	fs := flag.NewFlagSet("doc create", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
 	projectDir := fs.String("dir", ".", "Project directory")
 	id := fs.String("id", "", "Canonical concept ID (optional; defaults to filename slug under wiki/)")
 	title := fs.String("title", "", "Document title")
@@ -259,6 +392,7 @@ func runDocCreate(args []string) error {
 	pinned := fs.Bool("pinned", false, "Pin doc to Project Overview")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--project": true, "-project": true,
 		"--dir": true, "-dir": true,
 		"--id": true, "-id": true,
 		"--title": true, "-title": true,
@@ -276,7 +410,7 @@ func runDocCreate(args []string) error {
 	if len(posArgs) == 0 {
 		return fmt.Errorf("document path is required (e.g. wiki/concepts/my-concept.md)")
 	}
-	repo, err := loadDocsRepo(*projectDir)
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
 	if err != nil {
 		return err
 	}
@@ -311,8 +445,87 @@ func runDocCreate(args []string) error {
 	return nil
 }
 
+func runDocEdit(args []string) error {
+	fs := flag.NewFlagSet("doc edit", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
+	projectDir := fs.String("dir", ".", "Project directory")
+	findText := fs.String("find", "", "Exact body text to replace")
+	replaceText := fs.String("replace", "", "Replacement body text")
+	occurrence := fs.Int("occurrence", 1, "Which occurrence of --find to replace (1-based)")
+	expectedSHA := fs.String("expected-sha256", "", "Optional optimistic SHA-256 lock")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--project": true, "-project": true,
+		"--dir": true, "-dir": true,
+		"--find": true, "-find": true,
+		"--replace": true, "-replace": true,
+		"--occurrence": true, "-occurrence": true,
+		"--expected-sha256": true, "-expected-sha256": true,
+	})
+	_ = fs.Parse(flagArgs)
+	posArgs = append(posArgs, fs.Args()...)
+	if len(posArgs) == 0 {
+		return fmt.Errorf("document path is required")
+	}
+	if *findText == "" {
+		return fmt.Errorf("--find is required")
+	}
+
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
+	if err != nil {
+		return err
+	}
+	detail, err := repo.Edit(docs.EditDocRequest{
+		Path:           posArgs[0],
+		Find:           *findText,
+		Replace:        *replaceText,
+		Occurrence:     *occurrence,
+		ExpectedSHA256: *expectedSHA,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(detail)
+	}
+	fmt.Printf("Edited %s (sha256:%s)\n", detail.Path, detail.SHA256[:12])
+	return nil
+}
+
+func runDocLinkMention(args []string) error {
+	fs := flag.NewFlagSet("doc link-mention", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
+	projectDir := fs.String("dir", ".", "Project directory")
+	term := fs.String("term", "", "Matched term/alias to wrap (defaults to target title)")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--project": true, "-project": true,
+		"--dir": true, "-dir": true,
+		"--term": true, "-term": true,
+	})
+	_ = fs.Parse(flagArgs)
+	posArgs = append(posArgs, fs.Args()...)
+	if len(posArgs) < 2 {
+		return fmt.Errorf("usage: studio doc link-mention <source-path> <target-id-or-path> [--term TEXT]")
+	}
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
+	if err != nil {
+		return err
+	}
+	detail, err := repo.LinkMention(posArgs[0], posArgs[1], *term)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(detail)
+	}
+	fmt.Printf("Linked mention in %s -> %s (%d remaining unlinked mentions)\n", posArgs[0], detail.Path, len(detail.UnlinkedMentions))
+	return nil
+}
+
 func runDocMeta(args []string) error {
 	fs := flag.NewFlagSet("doc meta", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
 	projectDir := fs.String("dir", ".", "Project directory")
 	id := fs.String("id", "", "Set canonical concept ID")
 	title := fs.String("title", "", "Set frontmatter title")
@@ -328,6 +541,7 @@ func runDocMeta(args []string) error {
 	pinnedStr := fs.String("pinned", "", "Set pinned (true|false)")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--project": true, "-project": true,
 		"--dir": true, "-dir": true,
 		"--id": true, "-id": true,
 		"--title": true, "-title": true,
@@ -404,7 +618,7 @@ func runDocMeta(args []string) error {
 		patch.Pinned = &val
 	}
 
-	repo, err := loadDocsRepo(*projectDir)
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
 	if err != nil {
 		return err
 	}
@@ -421,11 +635,24 @@ func runDocMeta(args []string) error {
 
 func runDocLint(args []string) error {
 	fs := flag.NewFlagSet("doc lint", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
 	projectDir := fs.String("dir", ".", "Project directory")
+	strict := fs.Bool("strict", false, "Exit non-zero if issues meet the --fail-on threshold (default: warning)")
+	failOn := fs.String("fail-on", "", "Severity threshold for non-zero exit: warning | info (implies --strict)")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args)
 
-	repo, err := loadDocsRepo(*projectDir)
+	threshold := strings.ToLower(strings.TrimSpace(*failOn))
+	if threshold != "" && threshold != "warning" && threshold != "info" {
+		return fmt.Errorf("invalid --fail-on %q (expected warning or info)", *failOn)
+	}
+	if threshold != "" {
+		*strict = true
+	} else if *strict {
+		threshold = "warning"
+	}
+
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
 	if err != nil {
 		return err
 	}
@@ -434,70 +661,113 @@ func runDocLint(args []string) error {
 		return err
 	}
 	if *asJSON {
-		return writeJSON(report)
-	}
-	if len(report.Issues) == 0 {
+		if err := writeJSON(report); err != nil {
+			return err
+		}
+	} else if len(report.Issues) == 0 {
 		fmt.Println("Wiki health: clean (0 issues)")
-		return nil
+	} else {
+		for _, iss := range report.Issues {
+			fmt.Printf("[%s] %-19s %-36s %s\n", strings.ToUpper(iss.Severity), iss.Kind, iss.Path, iss.Message)
+		}
+		modeNote := "advisory only"
+		if *strict {
+			modeNote = "strict: fail-on=" + threshold
+		}
+		fmt.Printf("\n%d warning(s), %d info(s) (%d total, %s)\n", report.Warnings, report.Infos, report.TotalIssues, modeNote)
 	}
-	for _, iss := range report.Issues {
-		fmt.Printf("[%s] %-16s %-36s %s\n", strings.ToUpper(iss.Severity), iss.Kind, iss.Path, iss.Message)
+
+	if *strict {
+		if threshold == "warning" && report.Warnings > 0 {
+			return fmt.Errorf("wiki lint failed: %d warning(s)", report.Warnings)
+		}
+		if threshold == "info" && report.TotalIssues > 0 {
+			return fmt.Errorf("wiki lint failed: %d warning(s), %d info(s)", report.Warnings, report.Infos)
+		}
 	}
-	fmt.Printf("\n%d warning(s), %d info(s) (%d total, advisory only)\n", report.Warnings, report.Infos, report.TotalIssues)
 	return nil
 }
 
 func runDocTaxonomy(args []string) error {
 	fs := flag.NewFlagSet("doc taxonomy", flag.ExitOnError)
+	projectRef := fs.String("project", "", "Hub project ID or directory")
 	projectDir := fs.String("dir", ".", "Project directory")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args)
 
-	repo, err := loadDocsRepo(*projectDir)
+	repo, err := loadDocsRepo(*projectRef, *projectDir)
 	if err != nil {
 		return err
 	}
-	tax, err := repo.Taxonomy()
+	rep, err := repo.TaxonomyReport()
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		return writeJSON(map[string]any{"taxonomy": tax})
+		return writeJSON(rep)
 	}
-	if tax == nil {
-		fmt.Println("No taxonomy.yml found (using built-in defaults).")
-		return nil
+	if rep.Taxonomy != nil {
+		fmt.Printf("Taxonomy (%s, version %d) — %d doc(s) (%d in wiki/)\n", rep.Taxonomy.Path, rep.Taxonomy.Version, rep.TotalDocs, rep.WikiDocs)
+	} else {
+		fmt.Printf("No taxonomy.yml found — showing live frontmatter coverage across %d doc(s)\n", rep.TotalDocs)
 	}
-	fmt.Printf("Taxonomy (%s, version %d)\n", tax.Path, tax.Version)
-	if len(tax.Types) > 0 {
-		fmt.Println("\nTypes:")
-		for _, t := range tax.Types {
-			if t.Description != "" {
-				fmt.Printf("  %-18s %s\n", t.Name, t.Description)
-			} else {
-				fmt.Printf("  %s\n", t.Name)
-			}
-		}
-	}
-	if len(tax.Topics) > 0 {
+	if len(rep.Topics) > 0 {
 		fmt.Println("\nTopics:")
-		for _, t := range tax.Topics {
-			parent := ""
-			if t.Parent != "" {
-				parent = " (parent: " + t.Parent + ")"
+		for _, t := range rep.Topics {
+			indent := strings.Repeat("  ", t.Depth+1)
+			counts := fmt.Sprintf("(%d)", t.DirectCount)
+			if t.SubtreeCount != t.DirectCount {
+				counts = fmt.Sprintf("(%d direct / %d subtree)", t.DirectCount, t.SubtreeCount)
 			}
-			fmt.Printf("  %-18s %s%s\n", t.Name, t.Description, parent)
-		}
-	}
-	if len(tax.Tags) > 0 {
-		fmt.Println("\nTags:")
-		for _, t := range tax.Tags {
+			overview := ""
+			if t.Overview != "" {
+				overview = " [overview: " + t.Overview + "]"
+			}
+			desc := ""
 			if t.Description != "" {
-				fmt.Printf("  %-18s %s\n", t.Name, t.Description)
-			} else {
-				fmt.Printf("  %s\n", t.Name)
+				desc = " — " + t.Description
 			}
+			fmt.Printf("%s%s %s%s%s\n", indent, t.Name, counts, overview, desc)
 		}
 	}
+	if len(rep.Unsorted) > 0 {
+		fmt.Printf("\nUnsorted (no topic: %d):\n", len(rep.Unsorted))
+		for _, p := range rep.Unsorted {
+			fmt.Printf("  %-38s %s (%s)\n", p.Path, p.Title, p.Type)
+		}
+	}
+	if len(rep.Types) > 0 {
+		fmt.Println("\nTypes:")
+		for _, t := range rep.Types {
+			desc := ""
+			if t.Description != "" {
+				desc = " — " + t.Description
+			}
+			fmt.Printf("  %-18s (%d)%s\n", t.Name, t.Count, desc)
+		}
+	}
+	if len(rep.Tags) > 0 {
+		fmt.Println("\nTags:")
+		for _, t := range rep.Tags {
+			desc := ""
+			if t.Description != "" {
+				desc = " — " + t.Description
+			}
+			fmt.Printf("  %-18s (%d)%s\n", t.Name, t.Count, desc)
+		}
+	}
+	if len(rep.UnlistedTopics) > 0 || len(rep.UnlistedTypes) > 0 || len(rep.UnlistedTags) > 0 {
+		fmt.Println("\nUnlisted values in use (not in taxonomy.yml):")
+		for _, u := range rep.UnlistedTopics {
+			fmt.Printf("  topic:%-16s (%d)\n", u.Name, u.Count)
+		}
+		for _, u := range rep.UnlistedTypes {
+			fmt.Printf("  type:%-17s (%d)\n", u.Name, u.Count)
+		}
+		for _, u := range rep.UnlistedTags {
+			fmt.Printf("  tag:%-18s (%d)\n", u.Name, u.Count)
+		}
+	}
+	fmt.Printf("\nLint summary: %d warning(s), %d info(s)\n", rep.LintWarnings, rep.LintInfos)
 	return nil
 }

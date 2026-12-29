@@ -51,9 +51,9 @@ type UnlinkedMention struct {
 	Snippet     string `json:"snippet"`
 }
 
-// LintIssue describes one non-blocking wiki health hint.
+// LintIssue describes one wiki health finding (advisory by default, or gating under `studio doc lint --strict`).
 type LintIssue struct {
-	Kind     string `json:"kind"`     // broken_link | duplicate_id | duplicate_alias | taxonomy_type | taxonomy_tag | taxonomy_topic | orphan
+	Kind     string `json:"kind"`     // broken_link | duplicate_id | duplicate_alias | missing_frontmatter | missing_topic | missing_summary | taxonomy_type | taxonomy_tag | taxonomy_topic | orphan
 	Severity string `json:"severity"` // warning | info
 	Path     string `json:"path"`
 	Title    string `json:"title,omitempty"`
@@ -510,7 +510,50 @@ func computeWikiLint(items []*cachedDoc, tax *Taxonomy, outbound map[string][]Re
 		}
 	}
 
-	// 2. Per-doc checks: broken links, taxonomy alignment, orphans (for wiki/ pages)
+	// 2. Taxonomy integrity checks (missing or cyclic topic parents)
+	if tax != nil && len(tax.Topics) > 0 {
+		topicSet := make(map[string]TaxonomyTopic, len(tax.Topics))
+		for _, top := range tax.Topics {
+			if top.Name != "" {
+				topicSet[top.Name] = top
+			}
+		}
+		for _, top := range tax.Topics {
+			if top.Parent == "" {
+				continue
+			}
+			if _, ok := topicSet[top.Parent]; !ok {
+				issues = append(issues, LintIssue{
+					Kind:     "taxonomy_topic",
+					Severity: "warning",
+					Path:     tax.Path,
+					Title:    top.Name,
+					Message:  fmt.Sprintf("Topic %q declares unknown parent %q", top.Name, top.Parent),
+					Target:   top.Parent,
+				})
+				continue
+			}
+			seen := map[string]bool{top.Name: true}
+			cur := top.Parent
+			for cur != "" {
+				if seen[cur] {
+					issues = append(issues, LintIssue{
+						Kind:     "taxonomy_topic",
+						Severity: "warning",
+						Path:     tax.Path,
+						Title:    top.Name,
+						Message:  fmt.Sprintf("Topic %q has a cyclic parent chain through %q", top.Name, cur),
+						Target:   cur,
+					})
+					break
+				}
+				seen[cur] = true
+				cur = topicSet[cur].Parent
+			}
+		}
+	}
+
+	// 3. Per-doc checks: broken links, wiki hygiene, taxonomy alignment, orphans (for wiki/ pages)
 	for _, it := range items {
 		for _, rel := range outbound[it.relPath] {
 			if !rel.Resolved {
@@ -526,6 +569,36 @@ func computeWikiLint(items []*cachedDoc, tax *Taxonomy, outbound map[string][]Re
 		}
 
 		isWikiPage := strings.HasPrefix(it.relPath, "wiki/")
+		if isWikiPage {
+			if !it.hasFrontmatter {
+				issues = append(issues, LintIssue{
+					Kind:     "missing_frontmatter",
+					Severity: "warning",
+					Path:     it.relPath,
+					Title:    it.summary.Title,
+					Message:  "Wiki page is missing YAML frontmatter (add id, title, type, topic, summary)",
+				})
+			} else {
+				if tax != nil && len(tax.Topics) > 0 && it.fm.Topic == "" {
+					issues = append(issues, LintIssue{
+						Kind:     "missing_topic",
+						Severity: "info",
+						Path:     it.relPath,
+						Title:    it.summary.Title,
+						Message:  fmt.Sprintf("Wiki page has no topic assigned (see %s)", tax.Path),
+					})
+				}
+				if strings.TrimSpace(it.fm.Summary) == "" {
+					issues = append(issues, LintIssue{
+						Kind:     "missing_summary",
+						Severity: "info",
+						Path:     it.relPath,
+						Title:    it.summary.Title,
+						Message:  "Wiki page has no frontmatter summary (used in hover tooltips and indexes)",
+					})
+				}
+			}
+		}
 		if tax != nil && (isWikiPage || it.hasFrontmatter) {
 			if it.fm.Type != "" && !tax.hasType(it.fm.Type) {
 				issues = append(issues, LintIssue{
