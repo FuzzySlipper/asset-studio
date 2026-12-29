@@ -49,7 +49,7 @@ var studioGuideDomains = []guideDomain{
 			"studio doc link-mention <source-path> <target-id-or-path> [--term TEXT] [--json]",
 			"studio doc lint [--project P | --dir .] [--strict] [--fail-on warning|info] [--json]",
 		},
-		DocFiles: []string{"docs/project-management.md"},
+		DocFiles: []string{"docs/wiki-guide.md", "docs/project-management.md"},
 	},
 	{
 		ID:      "tasks",
