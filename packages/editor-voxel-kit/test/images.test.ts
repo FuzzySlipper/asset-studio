@@ -3,7 +3,7 @@ import type { PixelPicture } from '../src/bake.js';
 import { pieceReferences, putPiece, putPieceReferences, putTexturedSurface } from '../src/edits.js';
 import { readKitDocument, type SurfaceSetSpec } from '../src/model.js';
 import { effectiveColor, muddySurfaces, samplePalette } from '../src/palette.js';
-import { pictureFromReference, shownOf } from '../src/picture-cut.js';
+import { compositeOver, cutPicture, hasTransparency, pictureBackdrop, pictureFromReference, shownOf } from '../src/picture-cut.js';
 import { importPiece } from '../src/piece-import.js';
 import { bled, drawnIn, frameOf, withoutBackdrop } from '../src/pixels.js';
 import { BLANK_REFERENCES, pieceViews, placeIn, soundReferences } from '../src/references.js';
@@ -205,6 +205,46 @@ describe('pictures over some cubes', () => {
   it('keep their part and their mirror when a model is read and written', () => {
     const pictures: Record<string, PictureSpec> = { sign: { side: 'south', marks: ['b'], image: 'sheet.png', region: [2, 0, 4, 2], flip: true } };
     expect(modelOfBody(readModel(model(pictures)), 'set').pictures).toEqual(pictures);
+  });
+
+  it('composite transparent RGBA pictures over explicit hex or underlying surface/texture colour', () => {
+    const sprite = picture('..', '.r');
+    expect(hasTransparency(sprite)).toBe(true);
+
+    // 1. Explicit hex background preserves opaque pixels bit-for-bit and fills transparent pixels opaque.
+    const explicit = cutPicture({ side: 'south', marks: ['b'] }, sprite, { background: '#204060', opaque: true });
+    expect(hasTransparency(explicit)).toBe(false);
+    expect(pixel(explicit, 0, 0)).toEqual([32, 64, 96, 255]);
+    expect(pixel(explicit, 1, 1)).toEqual([200, 30, 30, 255]);
+
+    // 2. Auto-backdrop over untextured solid-colour voxel surface (mark 'b' -> blue #1e32dc).
+    const spec: PictureSpec = { side: 'south', marks: ['b'], image: 'ankh.png' };
+    const autoSolid = pictureBackdrop(model({ sign: spec }), spec, set, {})!;
+    expect(autoSolid).not.toBeNull();
+    const overBlue = cutPicture(spec, sprite, { background: autoSolid, opaque: true });
+    expect(pixel(overBlue, 0, 0)).toEqual([30, 50, 220, 255]);
+    expect(pixel(overBlue, 1, 1)).toEqual([200, 30, 30, 255]);
+
+    // 3. Auto-backdrop over textured + tinted voxel surface uses average texture colour × tint.
+    const texturedSet: SurfaceSetSpec = {
+      type: 'surface_set',
+      id: 'ts',
+      surfaces: { tinted: { texture: 'grey', color: '#ff0000' } },
+    };
+    const texturedModel: VoxelModelSpec = {
+      type: 'voxel_model', id: 'm', surfaces: 'ts', cube: 0.125, size: [2, 1, 1],
+      legend: { t: 'tinted' }, layers: [{ rows: ['tt'] }],
+    };
+    const greyTex: PixelPicture = { width: 1, height: 1, data: Uint8ClampedArray.from([224, 224, 224, 255]) };
+    const autoTex = pictureBackdrop(texturedModel, { side: 'south', marks: ['t'] }, texturedSet, { grey: greyTex })!;
+    const overTex = cutPicture({ side: 'south', marks: ['t'] }, sprite, { background: autoTex, opaque: true });
+    expect(pixel(overTex, 0, 0)).toEqual([224, 0, 0, 255]);
+
+    // 4. Semi-transparent edge pixel blends cleanly in linear light and outputs alpha=255.
+    const semi: PixelPicture = { width: 1, height: 1, data: Uint8ClampedArray.from([255, 255, 255, 128]) };
+    const blended = compositeOver(semi, '#000000');
+    expect(pixel(blended, 0, 0)[3]).toBe(255);
+    expect(pixel(blended, 0, 0)[0]).toBeGreaterThan(150);
   });
 });
 

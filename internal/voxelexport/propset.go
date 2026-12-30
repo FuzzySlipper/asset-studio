@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -19,13 +20,16 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
 )
 
+var hexColorPattern = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
+
 // Options say how a prop set is written.
 type Options struct {
-	RepoRoot string // where the Node worker is
-	Set      string // the id of the prop set; the only one of the file where it is blank
-	Folder   string // the folder of the module it goes to, absolute
-	Rusty    string // the Engine's command, to pack cube objects; found by itself where it is blank
-	Force    bool   // write over a file with other definitions
+	RepoRoot  string // where the Node worker is
+	Set       string // the id of the prop set; the only one of the file where it is blank
+	Folder    string // the folder of the module it goes to, absolute
+	Rusty     string // the Engine's command, to pack cube objects; found by itself where it is blank
+	Force     bool   // write over a file with other definitions
+	PictureBg string // optional #rgb/#rrggbb backdrop for transparent model pictures (default: underlying voxel surface/texture colour)
 }
 
 // Output is one file to write.
@@ -94,6 +98,12 @@ func MakePropSet(ctx context.Context, doc *voxelkit.Document, options Options) (
 	target := voxelkit.ModuleOf(options.Folder)
 	if target != "" && doc.Module != "" && target != doc.Module {
 		params["module"] = doc.Module
+	}
+	if options.PictureBg != "" {
+		if !hexColorPattern.MatchString(options.PictureBg) {
+			return nil, fmt.Errorf("picture-bg must be a hex colour as #RGB or #RRGGBB, not %q", options.PictureBg)
+		}
+		params["pictureBg"] = options.PictureBg
 	}
 	type asset struct {
 		Asset  string `json:"asset"`

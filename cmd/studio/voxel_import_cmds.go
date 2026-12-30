@@ -643,15 +643,19 @@ func replaceVoxelFile(doc *voxelkit.Document, path, text string) error {
 
 func runVoxelCutPictures(args []string) error {
 	const command = "cut-pictures"
-	flags, pos := splitFlagsAndPositionals(args, takesValues("model", "folder", "surfaces"))
+	flags, pos := splitFlagsAndPositionals(args, takesValues("model", "folder", "surfaces", "picture-bg"))
 	set := flag.NewFlagSet("voxel cut-pictures", flag.ExitOnError)
 	model := set.String("model", "", "voxel_model whose pictures to cut (default: the first of the file)")
 	folder := set.String("folder", "pictures", "Folder for the images, from the file's own")
 	surfaces := set.String("surfaces", "", "File with the surface set, where it is not found by itself")
+	pictureBg := set.String("picture-bg", "", "Hex background (#RRGGBB or #RGB) to composite transparent pixels over (default: underlying voxel surface/texture colour)")
 	asJSON := set.Bool("json", false, "Emit JSON output")
 	_ = set.Parse(flags)
 	if len(pos) != 1 {
 		return fmt.Errorf("%s: expected one file", command)
+	}
+	if *pictureBg != "" && !voxelHex.MatchString(*pictureBg) {
+		return fmt.Errorf("%s: --picture-bg takes a hex colour as #RGB or #RRGGBB, not %q", command, *pictureBg)
 	}
 	to := filepath.ToSlash(filepath.Clean(*folder))
 	if filepath.IsAbs(*folder) {
@@ -670,7 +674,11 @@ func runVoxelCutPictures(args []string) error {
 		Text  string      `json:"text"`
 		Files []voxelMade `json:"files"`
 	}
-	if err := callVoxelWorker("voxel.cutPictures", doc, map[string]any{"subject": *model, "folder": to, "images": voxelImages(doc)}, &result); err != nil {
+	params := map[string]any{"subject": *model, "folder": to, "images": voxelImages(doc), "pictures": voxelPictures(doc)}
+	if *pictureBg != "" {
+		params["pictureBg"] = *pictureBg
+	}
+	if err := callVoxelWorker("voxel.cutPictures", doc, params, &result); err != nil {
 		return err
 	}
 	files := map[string][]byte{}

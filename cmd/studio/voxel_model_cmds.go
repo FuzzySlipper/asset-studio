@@ -473,12 +473,13 @@ func runVoxelExportProps(args []string) error {
 }
 
 func runVoxelExportPropSet(args []string) error {
-	flags, pos := splitFlagsAndPositionals(args, takesValues("output", "set", "surfaces", "rusty"))
+	flags, pos := splitFlagsAndPositionals(args, takesValues("output", "set", "surfaces", "rusty", "picture-bg"))
 	set := flag.NewFlagSet("voxel export-prop-set", flag.ExitOnError)
 	output := set.String("output", "", "Folder of the module to write to (required)")
 	id := set.String("set", "", "prop_set to export (default: the only one of the file)")
 	surfaces := set.String("surfaces", "", "File with the surface set, where it is not found by itself")
 	rusty := set.String("rusty", "", "The Engine's command that packs cube objects (default: STUDIO_RUSTY, the one on PATH, or the newest installed)")
+	pictureBg := set.String("picture-bg", "", "Hex background (#RRGGBB or #RGB) to composite transparent pixels in model pictures over (default: underlying voxel surface/texture colour)")
 	force := set.Bool("force", false, "Write over a file that holds other definitions")
 	asJSON := set.Bool("json", false, "Emit JSON output")
 	_ = set.Parse(flags)
@@ -488,6 +489,9 @@ func runVoxelExportPropSet(args []string) error {
 	if *output == "" {
 		return fmt.Errorf("export-prop-set: --output FOLDER is required")
 	}
+	if *pictureBg != "" && !voxelHex.MatchString(*pictureBg) {
+		return fmt.Errorf("export-prop-set: --picture-bg takes a hex colour as #RGB or #RRGGBB, not %q", *pictureBg)
+	}
 	folder, err := filepath.Abs(*output)
 	if err != nil {
 		return err
@@ -496,7 +500,7 @@ func runVoxelExportPropSet(args []string) error {
 	if err != nil {
 		return err
 	}
-	made, err := voxelexport.MakePropSet(context.Background(), doc, voxelexport.Options{RepoRoot: findRepoRoot(), Set: *id, Folder: folder, Rusty: *rusty, Force: *force})
+	made, err := voxelexport.MakePropSet(context.Background(), doc, voxelexport.Options{RepoRoot: findRepoRoot(), Set: *id, Folder: folder, Rusty: *rusty, Force: *force, PictureBg: *pictureBg})
 	if err != nil {
 		return fmt.Errorf("export-prop-set: %w", err)
 	}

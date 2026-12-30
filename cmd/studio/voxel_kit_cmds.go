@@ -64,9 +64,10 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
       with blended outward wood normals, root-heel/under-canopy AO, floating-voxel pruning, and strictly matte foliage.
   export-props <file.json> --out prop_shapes.json [--model ID] [--name ID] [--cell METRES] [--resolution N] [--json]
       Take a model apart into few boxes, as the prop_shapes of an area have them.
-  export-prop-set <file.json> --output FOLDER [--set ID] [--surfaces FILE] [--rusty FILE] [--force] [--json]
+  export-prop-set <file.json> --output FOLDER [--set ID] [--surfaces FILE] [--rusty FILE] [--picture-bg #RRGGBB] [--force] [--json]
       Write a prop_set into a folder of a Rusty Tales module: <set>.json with the entries of its assets, the models of
       its breakable props as objects/*.cubeobject, packed by the Engine's rusty, and those of the others as GLB.
+      Transparent RGBA PNGs in voxel_model.pictures are composited opaque over --picture-bg or the underlying voxel surface.
   import-props <file.json> --model NAME --out model.json [--id ID] [--resolution N] [--json]
       Make a voxel_model of a prop.
   import-vox <file.vox> --surfaces FILE --out model.json [--set ID] [--id ID] [--cube METRES] [--index N] [--json]
@@ -83,8 +84,8 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
       Make a piece of a voxel_kit of a picture of what is on a wall. --depth is how many cubes it stands out, below 0 how
       far it is cut in, and 0 only colours the wall; white of --depth-mask is that deep, and black level with the wall.
       --texture shows the art itself on its foremost cubes, where it is placed by hand --foot cubes above the floor.
-  cut-pictures <file.json> [--model ID] [--folder NAME] [--json]
-      Write each picture of a model that shows part of an image as an image of its own, as a game needs them.
+  cut-pictures <file.json> [--model ID] [--folder NAME] [--picture-bg #RRGGBB] [--json]
+      Write each picture of a model that shows part of an image (or has transparency) as an opaque image of its own, as a game needs them.
   sample-palette <IMAGE> [--colors N] [--texture ID --surfaces FILE | --neutral grey.png] [--ignore #RRGGBB] [--json]
       Print the colours of a picture as surfaces of a set. Over a texture each tint makes up for the texture's own colour;
       --neutral writes a pale grey one for that.

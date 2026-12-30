@@ -241,6 +241,60 @@ func TestExportPropSet(t *testing.T) {
 	if _, said := show(pictured(`{"side": "south", "marks": ["s"]}`)); !strings.Contains(said, `picture "sign" has no image`) {
 		t.Errorf("a picture without an image: %q", said)
 	}
+	// Transparent RGBA sprites in voxel_model.pictures auto-composite opaque over the underlying surface/texture colour,
+	// or over an explicit --picture-bg hex colour (#13232).
+	writeTestPNG(t, put("pictured/source/wall.png", "", 0o644), []string{"bb", "bb"}) // steel texture average = blue (30,50,220)
+	writeTestPNG(t, put("pictured/source/ankh.png", "", 0o644), []string{"..", ".r"}) // transparent corners + red emblem
+	showArgs := func(models string, extra ...string) (map[string]any, string) {
+		t.Helper()
+		text := strings.TrimSuffix(strings.TrimSpace(models), "]") + `, {"type": "prop_set", "id": "shown", "name": "Shown", "surfaces": "set", "props": {"drum": {"object": "drum"}}}]`
+		return run(append([]string{put("pictured/source/props.json", text, 0o644), "--output", filepath.Join(dir, "pictured")}, extra...)...)
+	}
+	ankhModel := pictured(`{"side": "south", "marks": ["s"], "shows": "ankh", "image": "ankh.png"}`)
+	if result, said := showArgs(ankhModel); said != "" || len(result["images"].([]any)) != 1 {
+		t.Fatalf("transparent RGBA picture auto-composite: %v %s", result, said)
+	}
+	checkPixel := func(rel string, x, y int, want color.NRGBA) {
+		t.Helper()
+		f, err := os.Open(filepath.Join(dir, "pictured", rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(f)
+		_ = f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Verify every pixel is strictly opaque (alpha == 255).
+		b := img.Bounds()
+		for py := b.Min.Y; py < b.Max.Y; py++ {
+			for px := b.Min.X; px < b.Max.X; px++ {
+				if c := color.NRGBAModel.Convert(img.At(px, py)).(color.NRGBA); c.A != 255 {
+					t.Fatalf("%s (%d,%d) has transparent alpha=%d; expected opaque", rel, px, py, c.A)
+				}
+			}
+		}
+		if got := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA); got != want {
+			t.Errorf("%s (%d,%d): got %+v, want %+v", rel, x, y, got, want)
+		}
+	}
+	// Transparent corner (0,0) auto-composited onto underlying steel texture (wall.png = blue 30,50,220); opaque (1,1) stays red.
+	checkPixel("objects/drum_ankh.png", 0, 0, color.NRGBA{30, 50, 220, 255})
+	checkPixel("objects/drum_ankh.png", 1, 1, color.NRGBA{200, 30, 30, 255})
+	// Explicit --picture-bg #204060 overrides the backdrop colour.
+	if result, said := showArgs(ankhModel, "--picture-bg", "#204060"); said != "" || len(result["images"].([]any)) != 1 {
+		t.Fatalf("transparent RGBA picture with --picture-bg: %v %s", result, said)
+	}
+	checkPixel("objects/drum_ankh.png", 0, 0, color.NRGBA{32, 64, 96, 255})
+	checkPixel("objects/drum_ankh.png", 1, 1, color.NRGBA{200, 30, 30, 255})
+	// Invalid --picture-bg is refused with a hex colour diagnostic.
+	if _, said := showArgs(ankhModel, "--picture-bg", "nothex"); !strings.Contains(said, "--picture-bg") {
+		t.Errorf("invalid --picture-bg: %q", said)
+	}
+	// Restore exitSign before the remaining asset-sharing checks.
+	if result, said := show(pictured(`{"side": "south", "marks": ["s"], "shows": "exit", "image": "signs.png", "region": [2, 0, 2, 2]}`)); said != "" || len(result["images"].([]any)) != 1 {
+		t.Fatalf("restore exit picture: %v %s", result, said)
+	}
 	// The same object with other pictures is an asset of the module's own, which uses the file and keeps it.
 	put("pictured/more.json", `[{"type": "asset", "id": "drum_way_in", "media": "cube_object", "file": "objects/drum.cubeobject", "pictures": {"exit": "way_in"}}]`, 0o644)
 	if _, said := show(pictured(`{"side": "south", "marks": ["s"], "shows": "exit", "image": "signs.png"}`)); said != "" {

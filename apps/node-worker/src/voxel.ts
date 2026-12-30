@@ -5,16 +5,20 @@ import {
   DEFAULT_CUBE,
   assetEntry,
   besideFile,
+  compositeOver,
   cropped,
   cutPicture,
+  encodeRgbPng,
   encodeRgbaPng,
   findSubject,
+  hasTransparency,
   importPiece,
   importViews,
   importVox,
   modelGlb,
   modelOfBody,
   onCubes,
+  pictureBackdrop,
   printJson,
   propSetFiles,
   putField,
@@ -78,16 +82,30 @@ const imageOf = (job: Job, { image }: PictureSpec): PixelPicture | null => {
 };
 
 /** What the pictures of a model show, by their names. */
-function shownIn(job: Job, body: ModelBody): Record<string, PixelPicture> {
+function shownIn(job: Job, body: ModelBody, pictureBg?: string): Record<string, PixelPicture> {
   return Object.fromEntries(
     Object.entries(body.pictures ?? {}).flatMap(([name, spec]) => {
       const image = imageOf(job, spec);
-      return image ? [[name, shownOf(spec, image)]] : [];
+      if (!image) return [];
+      const shown = shownOf(spec, image);
+      return [[name, pictureBg ? compositeOver(shown, pictureBg) : shown]];
     }),
   );
 }
 
 const png = async ({ width, height, data }: PixelPicture): Promise<string> => Buffer.from(await encodeRgbaPng(width, height, data)).toString('base64');
+
+const rgbPng = async ({ width, height, data }: PixelPicture): Promise<string> => {
+  const rgb = new Uint8Array(width * height * 3);
+  for (let i = 0, j = 0; i < data.length; i += 4, j += 3) {
+    rgb[j] = data[i];
+    rgb[j + 1] = data[i + 1];
+    rgb[j + 2] = data[i + 2];
+  }
+  return Buffer.from(await encodeRgbPng(width, height, rgb)).toString('base64');
+};
+
+const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 function setOf(job: Job, id: string): SurfaceSetSpec {
   const set = documentOf(job).sets.find((one) => one.spec.id === id)?.spec;
@@ -160,21 +178,32 @@ function exportProps(job: Job & { cellMetres?: number; resolution?: number; name
 }
 
 /** A prop set for a module: its text, and the assets it names. Meshes are baked and pictures cut out here; the Engine packs the cubes. */
-async function exportPropSet(job: Job & { set?: string; module?: string }) {
+async function exportPropSet(job: Job & { set?: string; module?: string; pictureBg?: string }) {
+  if (job.pictureBg && !HEX_COLOR.test(job.pictureBg)) {
+    throw new Error(`--picture-bg takes a hex colour as #rgb or #rrggbb, not "${job.pictureBg}"`);
+  }
   const document = documentOf(job);
   const { objects, meshes, images, ...rest } = propSetFiles(document, job.set, job.module);
   const pictures = picturesOf(job);
   const baked = [];
   for (const { asset, file, model } of meshes) {
     const body = readModel(model);
-    const { bytes } = await modelGlb(body, setNamed(document, model.surfaces), pictures, { images: shownIn(job, body) });
+    const { bytes } = await modelGlb(body, setNamed(document, model.surfaces), pictures, { images: shownIn(job, body, job.pictureBg) });
     baked.push({ asset, file, model: model.id, base64: Buffer.from(bytes).toString('base64') });
   }
+  const modelsById = new Map(objects.map(({ model }) => [model.id, model]));
   const cut = [];
   for (const { asset, file, model, name, picture } of images) {
     const image = imageOf(job, picture);
     if (!image) throw new Error(`${model}: its picture "${name}" has no image${picture.image === undefined ? '' : ` at ${picture.image}`}, which the game needs: give it one, or take the picture out`);
-    cut.push({ asset, file, model, base64: await png(cutPicture(picture, image)) });
+    const modelSpec = modelsById.get(model);
+    const shown = shownOf(picture, image);
+    const bg =
+      job.pictureBg ??
+      (hasTransparency(shown) && modelSpec
+        ? pictureBackdrop(modelSpec, picture, setNamed(document, modelSpec.surfaces), pictures)
+        : null);
+    cut.push({ asset, file, model, base64: await rgbPng(cutPicture(picture, image, { background: bg, opaque: true })) });
   }
   return { ...rest, objects: objects.map(({ asset, file, model }) => ({ asset, file, model: model.id })), source: JSON.stringify(objects.map(({ model }) => model)), meshes: baked, images: cut };
 }
@@ -274,20 +303,27 @@ async function importPiecePicture(job: Job & { source: Given; mask?: Sent; id: s
 }
 
 /** Gives the pictures of a model that show a part of an image an image each, as the game needs them. */
-async function cutPictures(job: Job & { folder: string }) {
+async function cutPictures(job: Job & { folder: string; pictureBg?: string }) {
+  if (job.pictureBg && !HEX_COLOR.test(job.pictureBg)) {
+    throw new Error(`--picture-bg takes a hex colour as #rgb or #rrggbb, not "${job.pictureBg}"`);
+  }
   let document = documentOf(job);
   const model = document.models.find((one) => !job.subject || one.spec.id === job.subject);
   if (!model) throw new Error(job.subject ? `no voxel_model "${job.subject}"` : 'the file has no voxel_model');
+  const modelSet = setNamed(document, model.spec.surfaces);
+  const texPictures = picturesOf(job);
   const pictures = { ...(readModel(model.spec).pictures ?? {}) };
   const files: { path: string; base64: string }[] = [];
   const cut: string[] = [];
   for (const [name, spec] of Object.entries(pictures)) {
-    if (!spec.region && !spec.flip) continue;
     const image = imageOf(job, spec);
+    if (!spec.region && !spec.flip && !(image && (job.pictureBg || hasTransparency(shownOf(spec, image))))) continue;
     if (!image) throw new Error(`the image of its picture ${name} is not there`);
     const { region: _region, flip: _flip, ...rest } = spec;
     const path = `${job.folder ? `${job.folder}/` : ''}${model.spec.id}_${name}.png`;
-    files.push({ path, base64: await png(cutPicture(spec, image)) });
+    const shown = shownOf(spec, image);
+    const bg = job.pictureBg ?? (hasTransparency(shown) ? pictureBackdrop(model.spec, spec, modelSet, texPictures) : null);
+    files.push({ path, base64: await rgbPng(cutPicture(spec, image, { background: bg, opaque: true })) });
     pictures[name] = { ...rest, image: path };
     cut.push(name);
   }
