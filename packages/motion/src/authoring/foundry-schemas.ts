@@ -9,6 +9,7 @@
  */
 import type { MotionClipMarks, MotionEventCue, MotionPoseSpec } from './spec.js';
 import type { ControlValues, Side } from './types.js';
+import type { HandIntent } from './hand-intent.js';
 
 export type Vec3Tuple = [number, number, number];
 export type QuatTuple = [number, number, number, number];
@@ -744,6 +745,8 @@ export interface MotionSequenceSegment {
    * into the outgoing tail and incoming head, independently per free hand.
    * Keep the arm path unless includeArm is set. */
   handTransition?: Partial<Record<Side, { beforeSec: number; afterSec: number; includeArm?: boolean }>>;
+  /** Changes once on the first traversal. Omitted hands retain their previous intent across clips and loops. */
+  handIntents?: HandIntent[];
   /** How to align root XZ between segments: `'chain'` continues from previous XZ, `'in_place'` keeps origin. */
   rootAlign?: 'chain' | 'in_place';
   /** Optional yaw offset applied to this segment (degrees). */
@@ -773,6 +776,27 @@ export function validateMotionSequenceSpec(raw: unknown): { ok: boolean; errors:
     for (let i = 0; i < obj.segments.length; i++) {
       const s = obj.segments[i] as Record<string, unknown>;
       if (!s || typeof s.clip !== 'string' || !s.clip.trim()) errors.push(`segments[${i}].clip must be a non-empty string`);
+      if (s?.handIntents !== undefined) {
+        if (!Array.isArray(s.handIntents)) errors.push(`segments[${i}].handIntents must be an array`);
+        else for (const [j,cue] of s.handIntents.entries()) {
+          const key = `segments[${i}].handIntents[${j}]`;
+          if (!cue || !['L','R'].includes(cue.side) || !['free','release','reach','hold','rest','support'].includes(cue.mode)) {
+            errors.push(`${key} requires a side (L/R) and known mode`);
+            continue;
+          }
+          if (!Number.isFinite(cue.timeSec) || cue.timeSec < 0 || (cue.blendSec !== undefined && (!Number.isFinite(cue.blendSec) || cue.blendSec < 0)))
+            errors.push(`${key} needs nonnegative seconds`);
+          if(cue.position!==undefined && !isVec3(cue.position)) errors.push(`${key}.position needs three coordinates`);
+          if(cue.anchor!==undefined && (typeof cue.anchor!=='string'||!cue.anchor.trim())) errors.push(`${key}.anchor needs a node name or world`);
+          if((cue.mode==='free'||cue.mode==='release')&&(cue.anchor||cue.position||cue.rotation||cue.grip||cue.shape))
+            errors.push(`${key} cannot pin and release the same hand at once`);
+          if(cue.rotation!==undefined && (!Array.isArray(cue.rotation)||cue.rotation.length!==4||!cue.rotation.every(Number.isFinite)||Math.hypot(...cue.rotation)<1e-8))
+            errors.push(`${key}.rotation needs an xyzw quaternion`);
+          if(cue.mode==='reach' && !cue.position) errors.push(`${key} needs a wrist position for reach`);
+          if(cue.prop!==undefined && (cue.mode!=='hold'||typeof cue.prop!=='string'||!cue.prop.trim()))
+            errors.push(`${key}.prop names the node to attach during hold`);
+        }
+      }
       // Negative spans or an unknown side would blend unrelated action frames.
       if (s?.handTransition !== undefined) {
         const path = `segments[${i}].handTransition`;

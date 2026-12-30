@@ -329,22 +329,20 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         return clips.find((c) => c.name.toLowerCase() === lower) ?? clips.find((c) => c.name.toLowerCase().includes(lower)) ?? clips[0];
       };
       let primaryClip = pickClip(loaded.animations, job.clip);
+      const display = job.characterGlbUrl ? await loadGlbAsset(job.characterGlbUrl) : loaded;
       if (job.sequence && loaded.animations.length > 0) {
         const byName = new Map(loaded.animations.map((c) => [c.name, c]));
-        primaryClip = stitchClipsSequence(byName, job.sequence);
+        const rig = job.sequence.segments.some(s => s.handIntents?.length)
+          ? extractSkeletonFromGlbScene(display.scene, display.skeletons, loaded.animations) : undefined;
+        primaryClip = stitchClipsSequence(byName, job.sequence,rig?{root:rig.rootObject,skeleton:rig.skeleton}:undefined);
       } else if (primaryClip && job.loopCycles && job.loopCycles > 1) {
         primaryClip = repeatClipCycles(primaryClip, job.loopCycles, job.videoFps ?? 30);
       }
 
       // If `--character-glb` was also provided alongside a skeleton-only motion pack GLB, play the
       // clip on the skinned character mesh directly (matching bone names).
-      let displayRoot = loaded.scene;
-      let displayAssetExtras = loaded.asset?.extras;
-      if (job.characterGlbUrl) {
-        const loadedChar = await loadGlbAsset(job.characterGlbUrl);
-        displayRoot = loadedChar.scene;
-        displayAssetExtras = loadedChar.asset?.extras ?? displayAssetExtras;
-      }
+      const displayRoot = display.scene;
+      const displayAssetExtras = display.asset?.extras ?? loaded.asset?.extras;
       const eyeAnchorRest = extractGlbEyeAnchor(displayAssetExtras);
 
       if (job.headless ?? hasFpsView) {

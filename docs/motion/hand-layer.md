@@ -44,6 +44,79 @@ The output is a copy of the input GLB with new rotation samples for the requeste
 - `rig` on a key reads `fingerQuaternions` from a weapon-rig file relative to the layer JSON. Alternatively, `grip` takes an inline map of joint name to local xyzw values and overrides those joints' shape angles. Maintain a grip across an interval with the same lock at both ends and full weight.
 - In TypeScript use `bindHandLayer(root, skeleton, 'R')` once, then `animateHandLayer(clip, layer, {keys, digits})` for a clip or `layer.apply(handAngles(shape), grip)` inside an existing solve. These use the same fitted axes as the grip solver. The independent hand layer works with articulated MPFB full-body and 57-joint FPS characters.
 
+## Persistent hand intent
+
+Use a cue when a hand has a job that outlasts its current body clip. The first frame of a new segment does not clear that job. Each hand has its own state. The mixer composes the body, repairs any marked hand transitions and then applies the active intents. Body clips still own the torso, legs and unclaimed hand.
+
+For example, a villager can notice a passerby while holding a cup. This excerpt assumes that the preceding clip has already closed the fingers around the cup. At the start of the overlap, the right hand captures its current wrist transform relative to the chest and its fitted local finger rotations. The next two actions have no instructions for the right hand.
+
+```json
+{
+  "schema": "motion-sequence/1",
+  "name": "GreetWithCup",
+  "glb": "greeting-source.glb",
+  "fps": 60,
+  "segments": [
+    { "clip": "LiftCup" },
+    {
+      "clip": "Notice",
+      "blendSec": 0.30,
+      "handIntents": [
+        { "side": "R", "timeSec": 0, "mode": "hold", "anchor": "spine_03", "prop": "DrinkingCup" }
+      ]
+    },
+    { "clip": "Wave", "blendSec": 0.23 },
+    { "clip": "Settle", "blendSec": 0.20 }
+  ]
+}
+```
+
+The [complete example](../../packages/motion/studies/motionbricks/greeting.sequence.json) adds left palm support, frees it for the wave and gives the right arm back to the drinking motion while retaining the grip. The final release leaves the cup on the table.
+
+| Mode | Behavior until the next cue on this side |
+| --- | --- |
+| `hold` | Capture finger rotations. The arm follows its clip unless anchored. Optionally attach a named prop at its current offset to the wrist. |
+| `support` | Keep the captured wrist position, orientation and fingers fixed in world space or relative to a named node. |
+| `reach` | Ease the wrist toward a supplied `position`, with optional `rotation`, then track the target. |
+| `rest` | Ease into a relaxed fitted hand or an authored `shape`. An optional anchor also governs the arm. |
+| `release` | Park the held prop at its current world pose and blend back to the body's hand tracks. The parked prop stays there until picked up again. |
+| `free` | Return control to the authored tracks. When leaving a hold this also hands the prop directly back to its authored path. |
+
+**Clock.** `timeSec` is measured from the start of the trimmed segment including its incoming overlap. Commands fire once on the first traversal. A loop or another action can supply keys for the same bones without overriding an active grip. `blendSec` on a cue is separate from the segment crossfade. It defaults to zero for hold and support, 0.22 s otherwise. Start a new cue during a blend to capture the pose already reached.
+
+**Coordinates.** `anchor` names a node in the loaded rig or scene, or `world`. Wrist `position` uses metres and `rotation` uses xyzw. Unspecified components are captured. For example, use `thigh_l` for a moving lap and `spine_03` for a chest-relative carry. A second hand can support the prop by naming it as an anchor. Give a rigid prop a single driving hand. To transfer ownership, release the giver and issue a hold to the receiver at the same timestamp. Both hands must already be at the prop.
+
+**Grip.** Supply a hand-layer `shape` or a `grip` map of joint name to local xyzw rotation to override captured fingers. For a first-person grip, omit anchor and position to preserve the authored arm and camera path. The controller assumes articulated MPFB arms and a rigid object represented by a named scene node. It retains a grasp, so fit the grasp and ensure physical clearance before acquisition.
+
+### Bake and verify
+
+```sh
+studio motion sequence greeting.sequence.json --out greeted.glb --json
+studio motion preview --glb greeting-source.glb --sequence greeting.sequence.json \
+  --at 7.6 --views three-quarter-right --focus hand_r --out wave.png
+```
+
+The bake uses one source GLB. The GLB path is relative to the sequence document. Use `--glb` to override the source path. The output has one assembled animation with the original scene and meshes. Use the sequence on a matching fitted character. A full scene is needed for props named in the cues.
+
+The JSON report distinguishes wrist reach error in the solver from drift measured by reopening the output at 120 Hz or twice the bake rate, whichever is higher. Drift is measured after each blend from the first fully controlled sample until the next change. Look for `maxPropDriftMm` in wrist space, `maxAnchorDriftMm` in anchor space and `maxFingerAngleDeg` in the captured grasp. A span with no steady samples has no drift estimate. A stationary but poorly seated prop can pass a drift check. Inspect finger contact and penetration separately. Keep existing foot, body and seam checks.
+
+### Live TypeScript playback
+
+Use one controller per fitted actor. Send changes once. The controller restores the prior underlay before it advances the body mixer and applies active hand constraints last.
+
+```ts
+import { createHandIntentController, type HandCommand } from '@asset-studio/motion';
+
+const hands = createHandIntentController({ root: scene, skeleton });
+function step(simTime: number, dt: number, changes: HandCommand[] = []) {
+  hands.update(simTime, () => mixer.update(dt), changes);
+}
+// At contact, send [{ side: 'R', mode: 'hold', prop: 'DrinkingCup', anchor: 'spine_03' }].
+// Later call step without changes until the hand gets another job.
+```
+
+Use a monotonically increasing simulation clock across clip changes. `hands.current('R')` exposes the active command. `hands.reset()` restores the underlying body and clears ownership. After discontinuous seeks rebuild state from the relevant cue history, or use the baked clip for random access. This API handles a single actor's hands. Game code decides when an interaction starts, whether to interrupt it and where a released object goes next.
+
 ## Between clips
 
 Inspect the source tracks at the seam first. An absent finger channel and a fully keyed return to a generic pose need different treatment.

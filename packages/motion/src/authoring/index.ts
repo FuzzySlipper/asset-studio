@@ -28,6 +28,8 @@ export * from './foundry-schemas.js';
 export * from './humanoid-audit.js';
 export * from './additive-layer.js';
 export * from './sequence.js';
+export * from './hand-intent.js';
+export * from './hand-intent-audit.js';
 export * from './audit-glb.js';
 export * from './grip-reference.js';
 export * from './grip-solver.js';

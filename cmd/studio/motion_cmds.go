@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|physics|physics-audit|finish|merge|extract|compare|grip|hands|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|physics|physics-audit|finish|merge|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -83,6 +83,8 @@ func runMotion(args []string) error {
             [--reference-rig ref.glb] [--foot-style digitigrade|unguligrade|plantigrade|graviportal]
             [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
       Audit any humanoid or creature GLB clip for joint coverage, root scale/pivot traps, rest-pose divergence, scale-normalized foot slide, ground penetration (joints + skinned surface), jitter/pops, stance sweep, IK bend, triangle stretch, and loop seams.
+  sequence <sequence.json> [--glb source.glb] --out <out.glb> [--json]
+      Bake a motion-sequence/1 action with persistent per-hand intents and report contact errors.
   hands <in.glb> --clip NAME --layer gesture.hand.json --out <out.glb> [--as NEW_NAME] [--json]
       Apply hand-layer/1 to fingers only. Keep all other channels and clips. Use --as to add a variant.
   finish <in.glb> --out <out.glb> [--clip NAME] [--rename NEW_NAME] [--reference-rig char.glb] [--rig mpfb-123]
@@ -1246,6 +1248,40 @@ func runMotion(args []string) error {
 		}
 		return nil
 
+	case "sequence":
+		flags, pos := splitFlagsAndPositionals(subArgs, map[string]bool{
+			"--out": true, "-out": true, "--glb": true, "-glb": true,
+		})
+		fs := flag.NewFlagSet("motion sequence", flag.ExitOnError)
+		glb := fs.String("glb", "", "Source pack, overrides the file named in the sequence")
+		out := fs.String("out", "", "Destination GLB with the assembled action")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+		if len(pos) != 1 || *out == "" {
+			return fmt.Errorf("usage: studio motion sequence sequence.json [--glb source.glb] --out out.glb")
+		}
+		params := map[string]any{}
+		for key, file := range map[string]string{"sequence": pos[0], "inGlb": *glb, "out": *out} {
+			if file == "" {
+				continue
+			}
+			abs, err := filepath.Abs(file)
+			if err != nil {
+				return err
+			}
+			params[key] = abs
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		var report map[string]any
+		if err := worker.Call(ctx, "motion.sequence", params, &report); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(report)
+		}
+		fmt.Printf("%v  %v tracks, maximum wrist target error %.2f mm -> %v\n", report["clip"], report["tracks"], report["maxTargetErrorMm"], report["out"])
+		return nil
 	case "hands":
 		takes := map[string]bool{}
 		for _, k := range []string{"clip", "layer", "out", "as"} {

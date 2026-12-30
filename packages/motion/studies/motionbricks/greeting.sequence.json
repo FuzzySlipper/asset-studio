@@ -1,0 +1,62 @@
+{
+  "schema": "motion-sequence/1",
+  "name": "Drink_Wave_Resume",
+  "glb": "greeting-source.glb",
+  "fps": 60,
+  "segments": [
+    {
+      "clip": "LiftCup"
+    },
+    {
+      "clip": "Notice",
+      "blendSec": 0.3,
+      "handIntents": [
+        {
+          "timeSec": 0,
+          "side": "R",
+          "mode": "hold",
+          "anchor": "spine_03",
+          "prop": "DrinkingCup"
+        },
+        {
+          "timeSec": 0,
+          "side": "L",
+          "mode": "support",
+          "anchor": "thigh_l"
+        },
+        {
+          "timeSec": 0.32,
+          "side": "L",
+          "mode": "free",
+          "blendSec": 0.12
+        }
+      ]
+    },
+    {
+      "clip": "Wave",
+      "blendSec": 0.23333333333333334
+    },
+    {
+      "clip": "Settle",
+      "blendSec": 0.2
+    },
+    {
+      "clip": "DrinkAndStand",
+      "blendSec": 0.3,
+      "handIntents": [
+        {
+          "timeSec": 0.3,
+          "side": "R",
+          "mode": "hold",
+          "prop": "DrinkingCup"
+        },
+        {
+          "timeSec": 3.64,
+          "side": "R",
+          "mode": "release",
+          "blendSec": 0.16
+        }
+      ]
+    }
+  ]
+}

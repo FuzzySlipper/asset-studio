@@ -8,6 +8,7 @@
 import {
   AnimationClip,
   type KeyframeTrack,
+  NumberKeyframeTrack,
   Quaternion,
   QuaternionKeyframeTrack,
   Vector3,
@@ -15,6 +16,8 @@ import {
 } from 'three';
 import { ensureQuaternionContinuity } from './mixamo-rig.js';
 import type { MotionSequenceSegment, MotionSequenceSpec } from './foundry-schemas.js';
+import { validateMotionSequenceSpec } from './foundry-schemas.js';
+import { bakeHandIntents, type HandIntent, type HandIntentRig } from './hand-intent.js';
 
 interface TrackInterpolant {
   boneName: string;
@@ -83,9 +86,11 @@ function bridgeTrack(track: KeyframeTrack, a: number, b: number) {
 function buildClipInterpolants(clip: AnimationClip): {
   quats: Map<string, TrackInterpolant>;
   pos: Map<string, TrackInterpolant>;
+  extras: Map<string, { evaluate: (t: number) => ArrayLike<number> }>;
 } {
   const quats = new Map<string, TrackInterpolant>();
   const pos = new Map<string, TrackInterpolant>();
+  const extras = new Map<string, { evaluate: (t: number) => ArrayLike<number> }>();
   for (const tr of clip.tracks) {
     const dot = tr.name.lastIndexOf('.');
     if (dot <= 0) continue;
@@ -98,9 +103,11 @@ function buildClipInterpolants(clip: AnimationClip): {
       quats.set(boneName, { boneName, prop: 'quaternion', evaluate: (t) => interp.evaluate(t) });
     } else if (prop === 'position') {
       pos.set(boneName, { boneName, prop: 'position', evaluate: (t) => interp.evaluate(t) });
+    } else if (prop === 'scale' || prop === 'morphTargetInfluences') {
+      extras.set(tr.name, interp);
     }
   }
-  return { quats, pos };
+  return { quats, pos, extras };
 }
 
 /**
@@ -126,7 +133,14 @@ export function repeatClipCycles(clip: AnimationClip, cycles: number, fps = 30):
 export function stitchClipsSequence(
   clipsByName: ReadonlyMap<string, AnimationClip>,
   spec: MotionSequenceSpec,
+  rig?: HandIntentRig,
 ): AnimationClip {
+  if (spec.segments.some((s) => s.handIntents?.length)) {
+    const checked = validateMotionSequenceSpec(spec);
+    // Silently ignoring these cues could drop an object in the middle of a gesture.
+    if (!checked.ok) throw new Error(checked.errors.join(', '));
+    if (!rig) throw new Error('Hand intents require the playback rig to solve wrist contacts');
+  }
   const fps = spec.fps && spec.fps > 0 ? spec.fps : 30;
   const dt = 1 / fps;
 
@@ -153,6 +167,7 @@ export function stitchClipsSequence(
     rootAlign: 'chain' | 'in_place';
     yawRad: number;
     handTransition?: MotionSequenceSegment['handTransition'];
+    handIntents?: HandIntent[];
   }
 
   const expanded: ExpandedSegment[] = [];
@@ -176,6 +191,7 @@ export function stitchClipsSequence(
         rootAlign: seg.rootAlign ?? 'in_place',
         yawRad,
         handTransition: l === 0 && expanded.length > 0 ? seg.handTransition : undefined,
+        handIntents: l === 0 ? seg.handIntents : undefined,
       });
     }
   }
@@ -233,7 +249,7 @@ export function stitchClipsSequence(
   // last clip that actually keyed it and clamp at its end. For a missing
   // prefix, use the first authored sample. Never borrow another joint's
   // temporary value or introduce an identity pose during a gap.
-  function channelOwners(bones: Set<string>, kind: 'pos' | 'quats') {
+  function channelOwners(bones: Set<string>, kind: 'pos' | 'quats' | 'extras') {
     const owners = new Map<string, ScheduledSegment[]>();
     for (const name of bones) {
       let source = schedule.find((s) => s.interps[kind].has(name))!;
@@ -249,6 +265,9 @@ export function stitchClipsSequence(
   }
   const quatOwners = channelOwners(allQuatBones, 'quats');
   const posOwners = channelOwners(allPosBones, 'pos');
+  const extras = channelOwners(new Set(schedule.flatMap((s) => [...s.interps.extras.keys()])), 'extras');
+  const extraBuffers = new Map<string, number[]>();
+  for (const name of extras.keys()) extraBuffers.set(name, []);
 
   const totalDur = cursor;
   const frameCount = Math.max(2, Math.round(totalDur * fps) + 1);
@@ -309,6 +328,17 @@ export function stitchClipsSequence(
     // Smoothstep ease on crossfade alpha
     const smoothAlpha = alpha * alpha * (3 - 2 * alpha);
 
+    // Keep expressions, object scale and animated liquid surfaces on the
+    // same clock as the hands. These can have multiple weights per key.
+    for (const [name, owners] of extras) {
+      const sample = (s: ScheduledSegment) =>
+        s.interps.extras.get(name)!.evaluate(Math.max(s.startSrc, Math.min(s.endSrc, s.startSrc + t - s.tStart)));
+      const incoming = Array.from(sample(owners[curIdx]));
+      const outgoing = prevSeg && owners[curIdx - 1] !== owners[curIdx] ? sample(owners[curIdx - 1]) : incoming;
+      const buffer = extraBuffers.get(name)!;
+      incoming.forEach((v, i) => buffer.push(outgoing[i] + (v - outgoing[i]) * smoothAlpha));
+    }
+
     for (const bone of allQuatBones) {
       const buf = quatBuffers.get(bone)!;
       const owners = quatOwners.get(bone)!;
@@ -338,6 +368,10 @@ export function stitchClipsSequence(
   }
 
   const outTracks: KeyframeTrack[] = [];
+  for (const [name, values] of extraBuffers) {
+    const Track = name.endsWith('.scale') ? VectorKeyframeTrack : NumberKeyframeTrack;
+    outTracks.push(new Track(name, times, values));
+  }
   for (const [b, vals] of posBuffers.entries()) {
     outTracks.push(new VectorKeyframeTrack(`${b}.position`, times, vals));
   }
@@ -362,5 +396,12 @@ export function stitchClipsSequence(
       }
     }
   }
-  return result;
+  const cues: HandIntent[] = [];
+  for (const seg of schedule)
+    for (const cue of seg.handIntents ?? []) {
+      // A cue past the trimmed interval would affect an unrelated action.
+      if (cue.timeSec > seg.dur + 1e-5) throw new Error('Hand intent outside trimmed clip ' + seg.clip.name);
+      cues.push({ ...cue, timeSec: seg.tStart + Math.min(cue.timeSec, seg.dur) });
+    }
+  return cues.length ? bakeHandIntents(result, cues, rig!, fps) : result;
 }

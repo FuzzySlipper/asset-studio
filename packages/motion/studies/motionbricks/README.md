@@ -141,6 +141,30 @@ At 60 Hz across the 32 fitted performances (two layouts × four bodies × two pa
 
 This setup assumes a right-hand cylindrical grasp, a seat-facing +Z frame and a precomputed approach. A handle, a second hand on the object or a different movement around the furniture needs a new grasp or approach. See [hand animation](../../../../docs/motion/hand-layer.md#between-clips) for the shared sequence mixer.
 
+## Interrupted drink and persistent hand intent
+
+The [greeting fixture](greeting.ts) takes the player's portable **Save GLB** result for `Drink_55_slow_L`. It prepares five actions for testing. The lift stops below the mouth. The actor notices someone, waves and settles, then continues the drink. The three greeting pieces have an empty right hand keyed near the lap. A body blend alone leaves the cup suspended. This is a controlled conflict, not a spontaneous interruption detector.
+
+The [sequence file](greeting.sequence.json) gives the cup to the right hand at the first greeting overlap. The wrist stays relative to the chest and the fingers stay closed. The left hand rests against the moving thigh until it is needed. When the actor resumes drinking, the original wrist motion takes over while the hold keeps the fitted grip. The cup is parked at set-down.
+
+To reproduce from this directory, set `DRINK_GLB` to the portable scene and `OUT`, `RULES`, and `ESBUILD` as above. Use a current motion library and Studio worker build.
+
+```sh
+"$ESBUILD" greeting.ts --bundle --platform=node --format=esm --outfile="$OUT/greeting.mjs"
+node "$OUT/greeting.mjs" "$DRINK_GLB" "$OUT/greeting-source.glb" "$RULES"
+cp greeting.sequence.json "$OUT/"
+studio motion sequence "$OUT/greeting.sequence.json" --out "$OUT/interrupt.glb" --json > "$OUT/report.json"
+jq 'del(.segments[].handIntents)' "$OUT/greeting.sequence.json" > "$OUT/body-only.json"
+studio motion sequence "$OUT/body-only.json" --out "$OUT/body-only.glb"
+node preview.mjs --greeting "$OUT/interrupt.glb" "$OUT/interrupt.html" "$OUT/body-only.glb"
+```
+
+Open the player, click **Wave**, and switch versions. Both are paused at 7.60 seconds. The player uses the complete exported scenes. The comparison removes the hand cues and keeps the same body blend. For live handovers, cue timing and the independent drift audit, see [persistent hand intent](../../../../docs/motion/hand-layer.md#persistent-hand-intent).
+
+On the original man, the exported 60 Hz clip sampled at 120 Hz showed less than 0.003 mm prop drift during the 3.2 s interruption. At the resulting handover the next hold starts a new measurement interval. The 17.1 s performance also includes an approach, pickup and set-down. A separate check over the whole loaded carry measured 0.3451 mm peak displacement in wrist space, including the earlier authored lift. Changing grip geometry still calls for a new fit.
+
+Rusty Engine d81e8d7b8 retained 194 of the 196 animation channels in this example. Body and cup transforms sampled within 0.001 mm of the Studio player. The native clip decoder skips the two morph channels for the face and liquid. See rusty-engine task #13223.
+
 ## Check turn and landing slip
 
 Measure the whole sequence, including the frames before and after the shoe is fully planted. `verify.ts` skins the actual boot vertices at every sample. Each vertex gets its own horizontal origin when it enters a height band and loses that origin when it leaves. The largest displacement of one continuously low vertex anywhere in the take is the drift for that band. This works independently of the predicted labels and the fitted clip's declared locks. The estimator assumes the stationary floor of this study. It cannot establish contact force.

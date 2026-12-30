@@ -11,6 +11,7 @@ import type { DrinkTrack } from './cup-track.ts';
 import { drinkStation } from './drink-station.ts';
 import type { StationSpec } from '../../src/authoring/foundry-schemas.ts';
 type Entry = {
+  sceneClip?: boolean;
   station?: StationSpec;
   drink?: DrinkTrack[];
   earlierDrink?: DrinkTrack[];
@@ -141,14 +142,15 @@ if (layout.seat && !layout.backrest) {
   box(0.356, 0.064, 0.026, 0, seat - 0.07, 0.18, 0x875332);
 }
 const serving = Object.values(actors)[0].drink ? service(scene, layout) : undefined;
-const room = serving ? commonRoom() : undefined;
+const combined = Object.values(actors)[0].sceneClip;
+const room = serving || combined ? commonRoom() : undefined;
 let roomEnabled = true;
 function setRoom() {
   if (!room) return;
   room.visible = roomEnabled && !closeView;
   floor.visible = !room.visible;
 }
-if (serving && room) {
+if (room) {
   scene.add(room);
   floor.visible = false;
   scene.fog = new T.FogExp2(0x4d4540, 0.083);
@@ -179,13 +181,14 @@ if (serving && room) {
       animation = clip,
       entry = actors[id];
     const track = currentDrink(entry, animation.name);
-    if (!track) return;
+    if (!track && !combined) return;
     pause(true);
     save.disabled = true;
     save.textContent = 'Exporting…';
     try {
-      const { scene: body } = await decode(entry.body);
-      const data = await exportDrink(body, chair, animation, track, layout);
+      const data = combined
+        ? await unpack(version.value === 'earlier' ? entry.earlier! : entry.body)
+        : await exportDrink((await decode(entry.body)).scene, chair, animation, track!, layout);
       const link = document.createElement('a');
       link.download = id + '.' + animation.name + '.glb';
       link.href = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }));
@@ -199,6 +202,14 @@ if (serving && room) {
   document.querySelector('header')!.append(toggle, save);
   document.title = 'Parahuman · A drink at the table';
   document.querySelector('header strong')!.lastChild!.textContent = 'A drink at the table';
+  if (combined) {
+    chair.visible = false;
+    takes.hidden = people.hidden = true;
+    document.title = 'Parahuman · Interrupted drink';
+    document.querySelector('header strong')!.lastChild!.textContent = 'Interrupted drink';
+    version.options[0].textContent = 'Persistent intent';
+    version.options[1].textContent = 'Body blend only';
+  }
   const select = $<HTMLSelectElement>('camera');
   for (const [value, label] of [
     ['follow', 'Follow action'],
@@ -215,10 +226,13 @@ if (serving && room) {
   grid.visible = false;
 }
 const loader = new GLTFLoader();
-async function decode(data: string) {
+async function unpack(data: string) {
   const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return loader.parseAsync(await new Response(stream).arrayBuffer(), '');
+  return new Response(stream).arrayBuffer();
+}
+async function decode(data: string) {
+  return loader.parseAsync(await unpack(data), '');
 }
 let arrival = 0;
 let focus: T.Vector3[] = [],
@@ -269,7 +283,7 @@ function followTarget(t: number) {
       ? T.MathUtils.smoothstep(t, arrival - 1.47, arrival + 1.39) *
         (1 - T.MathUtils.smoothstep(t, release - 0.98, release + 1.3))
       : 0;
-  if (serving && (detail || viewName === 'follow')) {
+  if (room && (detail || viewName === 'follow')) {
     if (viewName === 'meal' || viewName === 'follow') {
       target.copy(actor).lerp(new T.Vector3(-0.14, 0.86, 0.53), 0.6);
       target.y = 0.91;
@@ -279,7 +293,7 @@ function followTarget(t: number) {
     } else if (viewName === 'sip') {
       target.copy(character.getObjectByName('head')!.getWorldPosition(new T.Vector3()));
       target.z += 0.115;
-    } else target.copy(serving.prop.position);
+    } else target.copy((serving?.prop ?? character.getObjectByName('DrinkingCup')!).position);
   }
   const distance = Math.max(0, actor.distanceTo(fixedTarget) - 0.4);
   camera.zoom =
@@ -333,7 +347,7 @@ function seek(t: number, mix = 0) {
   $('toggle').textContent = playing ? 'Pause' : t >= clip.duration ? 'Replay' : 'Play';
   renderer.render(scene, camera);
 }
-function playClip() {
+function playClip(initialTime = 0) {
   mixer.stopAllAction();
   if (idle) mixer.uncacheClip(idle.getClip());
   looping = false;
@@ -373,8 +387,11 @@ function playClip() {
   const events = actors[people.value].clips[takes.selectedIndex].events.filter((e) => !e.name.startsWith('hand'));
   arrival = events.find((e) => e.name === 'seated')!.time;
   release = events.find((e) => e.name === 'lean')!.time;
-  idle = mixer.clipAction(new T.AnimationClip('seated hold', clip.duration, clip.tracks));
-  idle.play().paused = true;
+  action.reset().setEffectiveWeight(1).play().paused = true;
+  if (!room) {
+    idle = mixer.clipAction(new T.AnimationClip('seated hold', clip.duration, clip.tracks));
+    idle.play().paused = true;
+  }
   $('events').replaceChildren();
   for (const e of events.slice(0, -1)) {
     const b = document.createElement('button');
@@ -386,12 +403,14 @@ function playClip() {
     };
     $('events').appendChild(b);
   }
-  seek(0);
+  seek(Math.min(initialTime, clip.duration));
 }
 const cache = new Map<string, [T.Group, T.AnimationClip[], T.AnimationClip[]?]>();
 function selectVersion(id: string) {
   const [, current, previous] = cache.get(id)!;
-  clips = current.map((c) => (version.value === 'earlier' ? (previous?.find((p) => p.name === c.name) ?? c) : c));
+  clips = current.map((c) =>
+    version.value === 'earlier' ? ((combined ? previous?.[0] : previous?.find((p) => p.name === c.name)) ?? c) : c,
+  );
 }
 async function choose(id: string) {
   const prior = takes.value;
@@ -400,7 +419,7 @@ async function choose(id: string) {
   if (!cache.has(id)) {
     const [body, pack, previous] = await Promise.all([
       decode(entry.body),
-      decode(entry.pack),
+      entry.pack ? decode(entry.pack) : undefined,
       entry.earlier && decode(entry.earlier),
     ]);
     body.scene.traverse((o) => {
@@ -410,7 +429,7 @@ async function choose(id: string) {
         o.frustumCulled = false;
       }
     });
-    cache.set(id, [body.scene, pack.animations, previous ? previous.animations : undefined]);
+    cache.set(id, [body.scene, pack?.animations ?? body.animations, previous ? previous.animations : undefined]);
   }
   if (people.value !== id) return;
   if (character) {
@@ -439,15 +458,14 @@ function pause(stopped: boolean) {
 }
 for (const id in actors) people.add(new Option(id[0].toUpperCase() + id.slice(1), id));
 people.onchange = () => choose(people.value);
-takes.onchange = playClip;
+takes.onchange = () => playClip();
 version.onchange = () => {
   if (!cache.has(people.value)) return;
   const time = clock,
     finish = stopAtEnd;
   selectVersion(people.value);
-  playClip();
+  playClip(time);
   stopAtEnd = finish;
-  seek(Math.min(time, clip.duration));
 };
 timeline.onkeydown = (e) => {
   if (!clip || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
@@ -519,7 +537,7 @@ function tick(now: number) {
       looping = false;
     }
     const w = looping ? (t - release + blendTime) / blendTime : 0;
-    if (t >= clip.duration && (stopAtEnd || serving)) {
+    if (t >= clip.duration && (stopAtEnd || room)) {
       pause(true);
       seek(clip.duration);
     } else if (t >= clip.duration) playClip();
@@ -529,7 +547,7 @@ function tick(now: number) {
   requestAnimationFrame(tick);
 }
 choose(people.value).then(() => {
-  view(serving ? 'follow' : 'oblique');
+  view(room ? 'follow' : 'oblique');
   Object.assign(window, { study: { seek, view, choose, playClip, pause } });
   requestAnimationFrame(tick);
 });
