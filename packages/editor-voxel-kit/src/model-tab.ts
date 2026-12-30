@@ -312,7 +312,7 @@ export class ModelTab implements LabTab {
         this.looks.element,
         this.clips,
         check('Turntable', 'Turn it slowly', false, (on) => this.stage?.setTurning(on)),
-        check('Scale', 'The ground with cells of 1 m and cubes of 6.25 cm, and a ruler', true, (on) => this.stage?.setGround(on)),
+        check('Scale', 'The ground with 1 m cells, model-scale cube grid, and a ruler', true, (on) => this.stage?.setGround(on)),
         this.overlaid,
         this.glbTold,
       ),

@@ -4,7 +4,7 @@ import { button, coalesced, fill, h, keepText, options, rebuilt } from './dom.js
 import { imageList } from './image-list.js';
 import { pieceReferences, putLegend, putPieceReferences, putPieceRows, removeLegend } from './edits.js';
 import type { LabContext, LabTab } from './lab.js';
-import { defaultWallSurface, stylesOf, surfaceOfRole, type LayerSpec, type PieceSpec, type StyleSpec } from './model.js';
+import { defaultWallSurface, resolveKitScale, stylesOf, surfaceOfRole, type LayerSpec, type PieceSpec, type StyleSpec } from './model.js';
 import { GridPainter } from './painter.js';
 import { frontOf } from './piece.js';
 import { pieceScene } from './scenes.js';
@@ -228,7 +228,14 @@ export class PieceTab implements LabTab {
     const { piece, id } = this;
     if (!kit || !set || !piece || !id || this.stages.hidden) return;
     const spec = this.draft ? { ...kit.spec, pieces: { ...kit.spec.pieces, [id]: { ...piece, rows: this.draft } } } : kit.spec;
-    const scene = pieceScene(spec, set.spec, id, { ...this.worn(), worn: this.lab.view.worn, foot: pieceReferences(this.lab.document, kit.spec.id, id).height });
+    const scale = resolveKitScale(this.lab.document, spec, set.spec);
+    const scene = pieceScene(spec, set.spec, id, {
+      ...this.worn(),
+      worn: this.lab.view.worn,
+      foot: pieceReferences(this.lab.document, kit.spec.id, id).height,
+      cellMetres: scale.cellMetres,
+      cubeMetres: scale.cubeMetres,
+    });
     if (!scene) return;
     await this.row.show(0, scene, set.spec, this.fitted !== id);
     this.fitted = id;

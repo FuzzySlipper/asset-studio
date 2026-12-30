@@ -1,10 +1,12 @@
 /** Proof sheets of a kit, for `studio voxel-kit render` and for posting where nobody can turn the view. */
 import {
+  defaultFloorSurface,
   defaultWallSurface,
   firstStyleOf,
   firstSurface,
   readKitDocument,
   reliefOf,
+  resolveKitScale,
   setOfKit,
   type KitDocument,
   type KitFile,
@@ -18,10 +20,11 @@ import { drawnIn } from './pixels.js';
 import { effectiveBorder, readPicture, sameRelief } from './picture.js';
 import { imagesOf, picturesOf, pixelReader } from './colors.js';
 import { modelGlb, type ModelGlb } from './model-glb.js';
-import { RELIEF_WALLS, bayScene, modelScene, pieceScene, reliefWall, type VoxelScene } from './scenes.js';
+import { reliefDistances } from './relief.js';
+import { RELIEF_WALLS, bayScene, modelScene, pieceScene, reliefWall, type SceneLamp, type VoxelScene } from './scenes.js';
 import { pieceReferences } from './edits.js';
 import { STRAIGHT_VIEWS, VIEW_NAMES, pieceViews, type ViewName } from './references.js';
-import { DEFAULT_LIGHT, FREE_VIEW, VoxelStage, texturesFromUrls, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
+import { DEFAULT_LIGHT, FREE_VIEW, GAME_SCREEN, VoxelStage, texturesFromUrls, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
 import { findSubject, subjectKeys, type Subject } from './subject.js';
 import { besideFile, writeBoxes } from './voxel-model.js';
 
@@ -56,6 +59,16 @@ export interface ProofJob {
   model?: string;
   /** What the relief is shown on, or what `main` is made of. */
   surface?: string;
+  /** Optional floor surface for `--style` (defaults to companion tileset/theme floor or neutral matte ground). */
+  floor?: string;
+  /** Optional physical voxel edge length in cm (overrides inferred kit/tileset scale). */
+  voxelCm?: number;
+  /** Optional world-space cell edge length in metres (overrides default tileset/kit cell size). */
+  cellSize?: number;
+  /** Target display height in pixels for SmallestCube=2px relief LOD cutoff (default 1080). */
+  displayHeight?: number;
+  /** Add night grazing point-light preview row honouring piece lights (or a wall-mounted grazing point light). */
+  pointLight?: boolean;
   light?: Partial<RakingLight>;
   worn?: boolean;
   seed?: number;
@@ -69,15 +82,26 @@ export interface ProofSheet {
   kind: 'relief' | 'piece' | 'style' | 'model' | 'overview' | 'glb';
   subject: string;
   surface: string;
+  floor?: string;
+  voxelCm?: number;
+  displayHeight?: number;
+  reliefReachM?: number;
   notes: string[];
 }
 
 const PAGE = '#15181d';
 const PANEL = '#1d2128';
+const NIGHT_BG = '#0a0d15';
+const NEUTRAL_GROUND = '__neutral_ground';
 const INK = '#e6e9ee';
 const QUIET = '#97a1af';
 const GAP = 16;
 const FONT = 'system-ui, "Segoe UI", sans-serif';
+
+function formatCm(cm: number): string {
+  const rounded = Math.round(cm * 1000) / 1000;
+  return String(rounded);
+}
 
 interface View {
   azimuthDeg: number;
@@ -91,15 +115,25 @@ interface View {
 /** Draws scenes one after another with one renderer: a browser keeps only so many. */
 class Photographer {
   private readonly stage: VoxelStage;
+  private readonly dayLight: RakingLight;
 
   constructor(
     private readonly set: SurfaceSetSpec | null,
     readonly textures: TextureSource,
     light: Partial<RakingLight>,
     files: FileSource,
+    displayHeight = GAME_SCREEN.height,
   ) {
-    this.stage = new VoxelStage(document.createElement('div'), { still: true, alpha: true, textures, files, background: PANEL });
-    this.stage.setLight({ ...DEFAULT_LIGHT, ...light });
+    this.dayLight = { ...DEFAULT_LIGHT, ...light };
+    this.stage = new VoxelStage(document.createElement('div'), {
+      still: true,
+      alpha: true,
+      textures,
+      files,
+      background: PANEL,
+      displayHeight,
+    });
+    this.stage.setLight(this.dayLight);
   }
 
   async take(scene: VoxelScene, width: number, height: number, relief: ReliefMode, views: View[], set: SurfaceSetSpec | null = this.set): Promise<HTMLCanvasElement[]> {
@@ -118,6 +152,21 @@ class Photographer {
       });
       return this.shot(width, height);
     });
+  }
+
+  /** Renders a scene against a dark night backdrop with dim moonlight so point lights dominate grazing illumination. */
+  async takeNight(scene: VoxelScene, width: number, height: number, relief: ReliefMode, views: View[], set: SurfaceSetSpec | null = this.set): Promise<HTMLCanvasElement[]> {
+    this.stage.setBackground(NIGHT_BG);
+    this.stage.setLight({ ...this.dayLight, strength: 0.3, fill: 0.14 });
+    this.stage.setLamps(true);
+    this.stage.setPointLightShadows(true);
+    try {
+      return await this.take(scene, width, height, relief, views, set);
+    } finally {
+      this.stage.setPointLightShadows(false);
+      this.stage.setBackground(PANEL);
+      this.stage.setLight(this.dayLight);
+    }
   }
 
   /** A GLB where the scene that was taken last stands, at rest and then so far into its clips. */
@@ -324,6 +373,7 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
     return url ? { url, nearest: document_.textures.get(id)?.nearest ?? false } : null;
   }, (path) => (job.images?.[path] ? { url: job.images[path], nearest: false } : null));
   const files = (path: string) => job.images?.[path] ?? null;
+  const displayHeight = job.displayHeight && job.displayHeight > 0 ? Math.round(job.displayHeight) : GAME_SCREEN.height;
   const props = document_.models.length + document_.shapes.length;
   const wantDefaultModel =
     props > 0 &&
@@ -334,7 +384,7 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
     (!document_.sets.length || job.alphaProof === true);
   if (job.model !== undefined || wantDefaultModel) {
     const subject = findSubject(document_, job.model);
-    const photographer = new Photographer(subject.set, textures, job.light ?? {}, files);
+    const photographer = new Photographer(subject.set, textures, job.light ?? {}, files, displayHeight);
     try {
       return await modelSheet(photographer, subject, job);
     } finally {
@@ -343,28 +393,41 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
   }
   const { kit, set } = choose(document_, job);
   if (job.surface && !set.surfaces[job.surface]) throw known('surface', job.surface, Object.keys(set.surfaces));
-  const photographer = new Photographer(set, textures, job.light ?? {}, files);
+  if (job.floor && !set.surfaces[job.floor]) throw known('surface', job.floor, Object.keys(set.surfaces));
+  const photographer = new Photographer(set, textures, job.light ?? {}, files, displayHeight);
   try {
-    if (job.relief !== undefined) return await reliefSheet(photographer, set, job, job.relief);
+    if (job.relief !== undefined) return await reliefSheet(photographer, set, job, job.relief, kit, document_, displayHeight);
     if (!kit) {
       if (job.piece !== undefined || job.style !== undefined) throw new Error('the file has no voxel_kit');
       return await overviewSheet(photographer, null, set, job, document_);
     }
     if (job.piece !== undefined) return await pieceSheet(photographer, kit, set, job, job.piece, document_);
-    if (job.style !== undefined) return await styleSheet(photographer, kit, set, job, job.style, document_);
+    if (job.style !== undefined) return await styleSheet(photographer, kit, set, job, job.style, document_, displayHeight);
     return await overviewSheet(photographer, kit, set, job, document_);
   } finally {
     photographer.dispose();
   }
 }
 
-async function reliefSheet(photographer: Photographer, set: SurfaceSetSpec, job: ProofJob, id: string): Promise<ProofSheet> {
+async function reliefSheet(
+  photographer: Photographer,
+  set: SurfaceSetSpec,
+  job: ProofJob,
+  id: string,
+  kit: VoxelKitSpec | null,
+  document_: KitDocument,
+  displayHeight: number,
+): Promise<ProofSheet> {
   const relief = set.reliefs?.[id];
   if (!relief) throw known('relief', id, Object.keys(set.reliefs ?? {}));
   const picture = readPicture(relief.picture);
   if (!picture) throw new Error(`relief "${id}" has no row that is not blank`);
   const users = surfacesWith(set, id);
   const surface = job.surface ?? users[0] ?? firstSurface(set);
+  const scale = resolveKitScale(document_, kit, set, { voxelCm: job.voxelCm, cellSize: job.cellSize });
+  const cubeCm = Math.round(scale.cubeMetres * 100 * 1000) / 1000;
+  const halfCm = Math.round(scale.cubeMetres * 50 * 1000) / 1000;
+  const dist = reliefDistances(scale.cubeMetres, displayHeight);
   const notes: string[] = [];
   let shown = set;
   if (!sameRelief(reliefOf(set, set.surfaces[surface]), relief)) {
@@ -378,8 +441,9 @@ async function reliefSheet(photographer: Photographer, set: SurfaceSetSpec, job:
   const [high, front] = [540, { azimuthDeg: 0, pitchDeg: 0 }];
   const [on, off]: Tile[][] = [[], []];
   const far: Tile[] = [];
+  const night: Tile[] = [];
   for (const { id: wall, label } of RELIEF_WALLS) {
-    const scene = reliefWall(shown, surface, wall, { worn: job.worn });
+    const scene = reliefWall(shown, surface, wall, { worn: job.worn, cubeMetres: scale.cubeMetres });
     const width = wall === 'strip' ? 160 : 400;
     const [image] = await photographer.take(scene, width, high, 'on', [front], shown);
     on.push({ image, caption: wall === 'strip' ? label : `${label}, relief on` });
@@ -387,28 +451,57 @@ async function reliefSheet(photographer: Photographer, set: SurfaceSetSpec, job:
     off.push({ image: plain, caption: wall === 'strip' ? label : `${label}, whole cubes` });
     if (wall === 'blast') {
       const at: View = { azimuthDeg: 24, pitchDeg: 4 };
+      const stops = [dist.near, dist.mid, dist.justInside, dist.justPast];
       const images = await photographer.take(
         scene,
         400,
         400,
         'auto',
-        [{ ...at, distance: 2, target: [0.35, 0.4, 0] }, { ...at, distance: 6 }, { ...at, distance: 14 }],
+        stops.map((distance, idx) => (idx === 0 ? { ...at, distance, target: [0.35, 0.4, 0] as [number, number, number] } : { ...at, distance })),
         shown,
       );
-      images.forEach((one, index) => far.push({ image: one, caption: `${[2, 6, 14][index]} m away, as large as at 1080p` }));
+      images.forEach((one, index) => {
+        const d = stops[index];
+        const state = d <= dist.reach ? 'relief on' : 'whole cubes';
+        far.push({ image: one, caption: `${d} m (${displayHeight}p · ${state})` });
+      });
+    }
+    if (job.pointLight && (wall === 'wide' || wall === 'blast')) {
+      const outCubes = Math.max(2, Math.round(0.22 / scale.cubeMetres));
+      const grazingLamp: SceneLamp = {
+        at: [Math.round(scene.grid.size[0] * 0.58), Math.round(scene.grid.size[1] * 0.58), scene.grid.size[2] + outCubes],
+        color: '#ffbe78',
+        intensity: 2.2,
+        range: 6,
+      };
+      const [grazing] = await photographer.takeNight({ ...scene, lamps: [grazingLamp] }, 400, 400, 'on', [{ azimuthDeg: -22, pitchDeg: 4, distance: 2.2 }], shown);
+      night.push({ image: grazing, caption: `${label}: night grazing point light` });
     }
   }
   const border = effectiveBorder(relief.border ?? 0, picture.width, picture.height);
   on.push({ image: drawPicture(relief, 400, high), caption: border ? `Picture: the ${border} at each side (amber) keep to edges` : 'Picture: all of it repeats' });
+  const rows: Tile[][] = [on, off, far];
+  if (night.length) rows.push(night);
+  const reachRounded = Math.round(dist.reach * 100) / 100;
   const canvas = layout(
     job.title ?? `${id} on ${surface}`,
     [
-      `${picture.width} × ${picture.height} half cubes, border ${border}, wear ${relief.wear ?? 0}. ${users.length ? `Worn by ${users.join(', ')}.` : 'No surface has it yet.'}`,
+      `${picture.width} × ${picture.height} half cubes (${formatCm(cubeCm)} cm cube / ${formatCm(halfCm)} cm half-cube), SmallestCube=2px cutoff ${dist.reach.toFixed(1)} m at ${displayHeight}p, border ${border}, wear ${relief.wear ?? 0}. ${users.length ? `Worn by ${users.join(', ')}.` : 'No surface has it yet.'}`,
       ...notes,
     ],
-    [on, off, far],
+    rows,
   );
-  return { canvas, renderCanvas: on[0]?.image, kind: 'relief', subject: id, surface, notes };
+  return {
+    canvas,
+    renderCanvas: on[0]?.image,
+    kind: 'relief',
+    subject: id,
+    surface,
+    voxelCm: cubeCm,
+    displayHeight,
+    reliefReachM: reachRounded,
+    notes,
+  };
 }
 
 async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: SurfaceSetSpec, job: ProofJob, id: string, document_: KitDocument): Promise<ProofSheet> {
@@ -417,8 +510,9 @@ async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
   const style = job.style !== undefined ? kit.styles[job.style] : firstStyleOf(kit, id);
   if (job.style !== undefined && !style) throw known('style', job.style, Object.keys(kit.styles));
   const surface = job.surface ?? defaultWallSurface(document_, kit, set, style);
+  const scale = resolveKitScale(document_, kit, set, { voxelCm: job.voxelCm, cellSize: job.cellSize });
   const { height } = pieceReferences(document_, kit.id, id);
-  const scene = pieceScene(kit, set, id, { style, main: surface, worn: job.worn, foot: height });
+  const scene = pieceScene(kit, set, id, { style, main: surface, worn: job.worn, foot: height, cellMetres: scale.cellMetres, cubeMetres: scale.cubeMetres });
   if (!scene) throw new Error(`piece "${id}" has no rows`);
   const names = referencesOf(job);
   const { beside, usual } = pieceViews(names);
@@ -427,43 +521,131 @@ async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
   const tiles = images.map((image, at) => ({ image, caption: views[at].caption }));
   const paired = await pairs(job, names, tiles, 460);
   const used = [...new Set(Object.values(spec.legend).flatMap((layers) => layers.map((layer) => layer.surface ?? '(cut away)')))];
+  const cubeCm = Math.round(scale.cubeMetres * 100 * 1000) / 1000;
   const canvas = layout(
     job.title ?? `${id} of ${kit.id}`,
-    [`${spec.rows[0].length} × ${spec.rows.length} cubes${spec.repeat ? ', repeats' : ''}. Made of ${used.join(', ')}; "main" is ${surface}.`],
+    [`${spec.rows[0].length} × ${spec.rows.length} cubes (${formatCm(cubeCm)} cm)${spec.repeat ? ', repeats' : ''}. Made of ${used.join(', ')}; "main" is ${surface}.`],
     [...inRows(paired, 2), ...inRows(tiles.slice(names.length), 2)],
   );
-  return { canvas, renderCanvas: images[names.length] ?? images[0], kind: 'piece', subject: id, surface, notes: [] };
+  return { canvas, renderCanvas: images[names.length] ?? images[0], kind: 'piece', subject: id, surface, voxelCm: cubeCm, notes: [] };
 }
 
-async function styleSheet(photographer: Photographer, kit: VoxelKitSpec, set: SurfaceSetSpec, job: ProofJob, id: string, document_: KitDocument): Promise<ProofSheet> {
+async function styleSheet(
+  photographer: Photographer,
+  kit: VoxelKitSpec,
+  set: SurfaceSetSpec,
+  job: ProofJob,
+  id: string,
+  document_: KitDocument,
+  displayHeight: number,
+): Promise<ProofSheet> {
   const style = kit.styles[id];
   if (!style) throw known('style', id, Object.keys(kit.styles));
   const surface = job.surface ?? defaultWallSurface(document_, kit, set, style);
-  const scene = bayScene(kit, set, id, { wall: surface, seed: job.seed, worn: job.worn, ceiling: false });
+  const scale = resolveKitScale(document_, kit, set, { voxelCm: job.voxelCm, cellSize: job.cellSize });
+  const cubeCm = Math.round(scale.cubeMetres * 100 * 1000) / 1000;
+  const dist = reliefDistances(scale.cubeMetres, displayHeight);
+
+  const chosenFloor = job.floor ?? defaultFloorSurface(document_, kit, set, id);
+  const floorSurface = chosenFloor ?? NEUTRAL_GROUND;
+  const floorLabel = chosenFloor ?? 'neutral matte ground';
+  const shownSet: SurfaceSetSpec = chosenFloor
+    ? set
+    : { ...set, surfaces: { ...set.surfaces, [NEUTRAL_GROUND]: { color: '#565a62', roughness: 0.96, metalness: 0 } } };
+
+  const scene = bayScene(kit, shownSet, id, {
+    wall: surface,
+    floor: floorSurface,
+    seed: job.seed,
+    worn: job.worn,
+    ceiling: false,
+    cellMetres: scale.cellMetres,
+    cubeMetres: scale.cubeMetres,
+  });
   if (!scene) throw known('style', id, Object.keys(kit.styles));
-  const [front] = await photographer.take(scene, 1160, 620, 'on', [{ azimuthDeg: 0, pitchDeg: 6 }]);
-  const near = await photographer.take(scene, 572, 460, 'on', [
-    { azimuthDeg: 32, pitchDeg: 12, distance: 4.6, target: [0.8, -0.3, 0.3] },
-    { azimuthDeg: -20, pitchDeg: 4, distance: 2.4, target: [-1.2, 0, 0] },
-  ]);
+  const [front] = await photographer.take(scene, 1160, 620, 'on', [{ azimuthDeg: 0, pitchDeg: 6 }], shownSet);
+  const near = await photographer.take(
+    scene,
+    572,
+    460,
+    'on',
+    [
+      { azimuthDeg: 32, pitchDeg: 12, distance: 4.6, target: [0.8, -0.3, 0.3] },
+      { azimuthDeg: -20, pitchDeg: 4, distance: 2.4, target: [-1.2, 0, 0] },
+    ],
+    shownSet,
+  );
+  const bayMetres = Math.round(scene.grid.size[0] * scale.cubeMetres * 10) / 10;
   const rows: Tile[][] = [
-    [{ image: front, caption: 'Six cells of wall' }],
+    [{ image: front, caption: `${bayMetres} m of wall (${formatCm(cubeCm)} cm cubes)` }],
     [
       { image: near[0], caption: 'Toward the doorway' },
       { image: near[1], caption: 'Close' },
     ],
   ];
-  const cut = scene.surfaces.filter((name) => reliefOf(set, set.surfaces[name]));
+  const cut = scene.surfaces.filter((name) => reliefOf(shownSet, shownSet.surfaces[name]));
   if (cut.length) {
-    const [plain] = await photographer.take(scene, 1160, 620, 'off', [{ azimuthDeg: 0, pitchDeg: 6 }]);
+    const [plain] = await photographer.take(scene, 1160, 620, 'off', [{ azimuthDeg: 0, pitchDeg: 6 }], shownSet);
     rows.push([{ image: plain, caption: 'The same without its relief' }]);
+  }
+  const notes: string[] = [];
+  if (job.pointLight) {
+    const hasPieceLamps = scene.lamps.length > 0;
+    const outCubes = Math.max(2, Math.round(0.25 / scale.cubeMetres));
+    const nightLamps: SceneLamp[] = hasPieceLamps
+      ? scene.lamps
+      : [
+          {
+            at: [Math.round(scene.grid.size[0] * 0.45), Math.round(scene.focus[1] + 0.3 / scale.cubeMetres), Math.round(scene.focus[2] + outCubes)],
+            color: '#ffbe78',
+            intensity: 2.2,
+            range: 7.5,
+          },
+        ];
+    const nightScene: VoxelScene = { ...scene, lamps: nightLamps };
+    const [nightWide] = await photographer.takeNight(nightScene, 1160, 620, 'on', [{ azimuthDeg: 0, pitchDeg: 6 }], shownSet);
+    const primary = nightLamps[0];
+    const tx = (primary.at[0] - nightScene.focus[0]) * nightScene.cubeMetres;
+    const ty = (primary.at[1] - nightScene.focus[1]) * nightScene.cubeMetres;
+    const nightClose = await photographer.takeNight(
+      nightScene,
+      572,
+      460,
+      'on',
+      [
+        { azimuthDeg: 28, pitchDeg: 6, distance: 2.1, target: [tx, ty, 0] },
+        { azimuthDeg: -36, pitchDeg: 10, distance: 2.6, target: [tx, ty, 0] },
+      ],
+      shownSet,
+    );
+    const lampSource = hasPieceLamps ? `${scene.lamps.length} piece light${scene.lamps.length === 1 ? '' : 's'}` : 'synthetic grazing wall lantern';
+    rows.push([{ image: nightWide, caption: `Night grazing (${lampSource})` }]);
+    rows.push([
+      { image: nightClose[0], caption: 'Night close grazing (right)' },
+      { image: nightClose[1], caption: 'Night oblique grazing (left)' },
+    ]);
+    notes.push(`Night grazing preview rendered with ${lampSource}.`);
   }
   const canvas = layout(
     job.title ?? `${id} of ${kit.id}`,
-    [`Walls of ${surface}. ${cut.length ? `With relief: ${cut.join(', ')}.` : 'None of its surfaces has relief.'}`],
+    [
+      `Walls of ${surface}, floor of ${floorLabel} (${formatCm(cubeCm)} cm cubes, cutoff ${dist.reach.toFixed(1)} m at ${displayHeight}p). ${cut.length ? `With relief: ${cut.join(', ')}.` : 'None of its surfaces has relief.'}`,
+      ...notes,
+    ],
     rows,
   );
-  return { canvas, renderCanvas: front, kind: 'style', subject: id, surface, notes: [] };
+  return {
+    canvas,
+    renderCanvas: front,
+    kind: 'style',
+    subject: id,
+    surface,
+    floor: chosenFloor ?? 'neutral',
+    voxelCm: cubeCm,
+    displayHeight,
+    reliefReachM: Math.round(dist.reach * 100) / 100,
+    notes,
+  };
 }
 
 /** What stands with a model in the game, and what of it is not found. */
@@ -710,17 +892,18 @@ async function glbProofSheet(photographer: Photographer, job: ProofJob): Promise
 
 async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | null, set: SurfaceSetSpec, job: ProofJob, document_: KitDocument): Promise<ProofSheet> {
   const surface = job.surface ?? defaultWallSurface(document_, kit, set);
+  const scale = resolveKitScale(document_, kit, set, { voxelCm: job.voxelCm, cellSize: job.cellSize });
   const tiles: Tile[] = [];
   const edge = 190;
   for (const [id, relief] of Object.entries(set.reliefs ?? {})) {
     if (!readPicture(relief.picture)) continue;
     const on = surfacesWith(set, id)[0] ?? surface;
     const shown = withRelief(set, on, relief);
-    const [image] = await photographer.take(reliefWall(shown, on, 'blast', { worn: job.worn }), edge, edge, 'on', [{ azimuthDeg: 0, pitchDeg: 0 }], shown);
+    const [image] = await photographer.take(reliefWall(shown, on, 'blast', { worn: job.worn, cubeMetres: scale.cubeMetres }), edge, edge, 'on', [{ azimuthDeg: 0, pitchDeg: 0 }], shown);
     tiles.push({ image, caption: `relief ${id}` });
   }
   for (const id of Object.keys(kit?.pieces ?? {})) {
-    const scene = pieceScene(kit!, set, id, { style: firstStyleOf(kit!, id), main: surface, worn: job.worn });
+    const scene = pieceScene(kit!, set, id, { style: firstStyleOf(kit!, id), main: surface, worn: job.worn, cellMetres: scale.cellMetres, cubeMetres: scale.cubeMetres });
     if (!scene) continue;
     const [image] = await photographer.take(scene, edge, edge, 'on', [{ azimuthDeg: 28, pitchDeg: 14 }]);
     tiles.push({ image, caption: id });
@@ -739,7 +922,7 @@ async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | nul
     [`${Object.keys(set.reliefs ?? {}).length} reliefs, ${Object.keys(kit?.pieces ?? {}).length} pieces, ${props.length} models and props.${kit ? ` "main" is ${surface}.` : ''}`],
     rows,
   );
-  return { canvas, renderCanvas: tiles[0]?.image, kind: 'overview', subject: kit?.id ?? set.id, surface, notes: [] };
+  return { canvas, renderCanvas: tiles[0]?.image, kind: 'overview', subject: kit?.id ?? set.id, surface, voxelCm: Math.round(scale.cubeMetres * 100 * 1000) / 1000, notes: [] };
 }
 
 export interface ProofResult {
@@ -752,6 +935,10 @@ export interface ProofResult {
   kind?: string;
   subject?: string;
   surface?: string;
+  floor?: string;
+  voxelCm?: number;
+  displayHeight?: number;
+  reliefReachM?: number;
   notes?: string[];
 }
 

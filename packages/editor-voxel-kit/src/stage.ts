@@ -40,6 +40,8 @@ export interface StageOptions {
   background?: string;
   /** Enable transparent WebGL clear buffer for alpha/silhouette proofing. */
   alpha?: boolean;
+  /** Target display height in pixels for SmallestCube=2px relief LOD and camera FOV scaling (default 1080). */
+  displayHeight?: number;
   /** No controls and no loop of its own: `render` draws it, as the proofs do. */
   still?: boolean;
 }
@@ -116,18 +118,22 @@ export class VoxelStage implements ViewportHandle {
   private light = DEFAULT_LIGHT;
   private reliefMode: ReliefMode = 'auto';
   private lampsOn = true;
+  private pointLightShadows = false;
+  private displayHeight: number;
+  private canvasHeight = 0;
   private wantsFrame = 0;
   private disposed = false;
   private sized = false;
   private fitWhenSized: number | null = null;
   private turn = 0;
   /** Told whenever the relief starts or stops being drawn, and how far off the camera is. */
-  onReliefShown: ((shown: boolean, distance: number) => void) | null = null;
+  onReliefShown: ((shown: boolean, distance: number, reach: number) => void) | null = null;
 
   constructor(
     private readonly host: HTMLElement,
     options: StageOptions = {},
   ) {
+    this.displayHeight = Math.max(240, Math.round(options.displayHeight ?? GAME_SCREEN.height));
     this.textures = options.textures ?? (() => Promise.resolve(null));
     this.overlays = new OverlayGroup(options.files ?? (() => null));
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: options.alpha ?? false, preserveDrawingBuffer: true });
@@ -165,16 +171,44 @@ export class VoxelStage implements ViewportHandle {
   /** Sizes the canvas. The view is a window of the game's screen, so what is 2 pixels wide there is 2 pixels wide here. */
   resize(width: number, height: number, pixelRatio = 1): void {
     if (width < 2 || height < 2 || this.disposed) return;
+    this.canvasHeight = height;
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.fov =
-      (Math.atan((height / GAME_SCREEN.height) * Math.tan((GAME_SCREEN.fovDeg * Math.PI) / 360)) * 360) / Math.PI;
+      (Math.atan((height / this.displayHeight) * Math.tan((GAME_SCREEN.fovDeg * Math.PI) / 360)) * 360) / Math.PI;
     this.camera.updateProjectionMatrix();
     this.sized = true;
     if (this.fitWhenSized !== null) this.fit(this.fitWhenSized);
     // A new size empties the canvas, so it is drawn at once rather than a frame later.
     if (this.controls && this.scene) this.render();
+    this.invalidate();
+  }
+
+  /** Sets the target display height (e.g. 1080, 1440, 1600, 2160) for FOV scaling and SmallestCube=2px relief LOD. */
+  setDisplayHeight(height: number): void {
+    const next = Math.max(240, Math.round(height));
+    if (next === this.displayHeight) return;
+    this.displayHeight = next;
+    if (this.canvasHeight >= 2 && !this.carried) {
+      this.camera.fov =
+        (Math.atan((this.canvasHeight / this.displayHeight) * Math.tan((GAME_SCREEN.fovDeg * Math.PI) / 360)) * 360) / Math.PI;
+      this.camera.updateProjectionMatrix();
+    }
+    this.invalidate();
+  }
+
+  /** Enables or disables shadow maps on scene point lights (used for close night/grazing checks). */
+  setPointLightShadows(on: boolean): void {
+    this.pointLightShadows = on;
+    for (const lamp of this.lamps) {
+      lamp.castShadow = on;
+      if (on) {
+        lamp.shadow.mapSize.set(1024, 1024);
+        lamp.shadow.bias = -0.0004;
+        lamp.shadow.normalBias = 0.004;
+      }
+    }
     this.invalidate();
   }
 
@@ -202,6 +236,12 @@ export class VoxelStage implements ViewportHandle {
     for (let at = 0; at < Math.min(MAX_LAMPS, scene.lamps.length); at += 1) {
       const light = new THREE.PointLight();
       light.visible = this.lampsOn;
+      if (this.pointLightShadows) {
+        light.castShadow = true;
+        light.shadow.mapSize.set(1024, 1024);
+        light.shadow.bias = -0.0004;
+        light.shadow.normalBias = 0.004;
+      }
       this.lamps.push(light);
       this.three.add(light);
     }
@@ -549,10 +589,14 @@ export class VoxelStage implements ViewportHandle {
     if (this.disposed) return;
     const distance = this.camera.position.distanceTo(this.target);
     let shown = false;
+    let firstReach = reliefReach(this.scene?.cubeMetres ?? 0.0625, this.displayHeight, GAME_SCREEN.fovDeg);
     for (const part of this.parts) {
-      const reach = reliefReach(part.scene.cubeMetres, GAME_SCREEN.height, GAME_SCREEN.fovDeg);
+      const reach = reliefReach(part.scene.cubeMetres, this.displayHeight, GAME_SCREEN.fovDeg);
       const carves = !this.model && (this.reliefMode === 'on' || (this.reliefMode === 'auto' && !part.scene.uncut && distance <= reach));
-      if (part === this.parts[0]) shown = carves;
+      if (part === this.parts[0]) {
+        shown = carves;
+        firstReach = reach;
+      }
       const waits = carves && !part.carved && part.scene.large === true && this.controls !== null;
       if (waits) this.carveSoon(part);
       else if (carves) part.carved ??= part.build(true);
@@ -570,7 +614,7 @@ export class VoxelStage implements ViewportHandle {
       if (this.controls && next < Infinity) this.nextOverlay = setTimeout(() => this.invalidate(), next);
     }
     this.renderer.render(this.three, this.camera);
-    this.onReliefShown?.(shown, distance);
+    this.onReliefShown?.(shown, distance, firstReach);
   }
 
   /** Cuts the relief of a large part once what is there without it is on the screen. */
@@ -716,9 +760,11 @@ export class VoxelStage implements ViewportHandle {
     const reach = scene?.free ? Math.max(1, Math.ceil(Math.max(...scene.grid.size.map((edge, axis) => (axis === upright ? 0 : edge * scene.cubeMetres))) - 0.001)) : 0;
     const out = scene?.stands === 'ceiling' ? scene.focus[1] : scene ? scene.grid.size[upright] - scene.focus[upright] : 0;
     const high = scene?.free ? Math.max(1, Math.ceil(out * scene.cubeMetres - 0.001)) : 0;
+    const cubesPerMetre = Math.max(1, Math.round(1 / (scene?.cubeMetres ?? 0.0625)));
+    const quarterStep = Math.max(1, Math.round(cubesPerMetre / 4));
     // A wall to the north, or a ceiling, is the same ground turned.
     this.ground.rotation.x = turn;
-    const key = `${reach}/${high}`;
+    const key = `${reach}/${high}/${cubesPerMetre}`;
     if (key === this.groundOf) return;
     this.groundOf = key;
     freed(this.ground);
@@ -734,14 +780,14 @@ export class VoxelStage implements ViewportHandle {
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
       this.ground.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color, transparent: true, opacity, toneMapped: false })));
     };
-    // The cell of a metre it stands in, and those about it; cubes of 6.25 cm inside of it.
+    // The cell of a metre it stands in, and those about it; voxel ticks matching the active cube size.
     const edge = Math.floor(reach / 2) + 0.5;
     const [fine, quarter, cells]: number[][] = [[], [], []];
     const y = 0.0005;
-    for (let at = 0; at <= edge * 2 * 16; at += 1) {
-      const place = at / 16 - edge;
-      const into = at % 16 === 0 ? cells : at % 4 === 0 ? quarter : fine;
-      const long = at % 16 === 0 ? edge + 1 : edge;
+    for (let at = 0; at <= edge * 2 * cubesPerMetre; at += 1) {
+      const place = at / cubesPerMetre - edge;
+      const into = at % cubesPerMetre === 0 ? cells : at % quarterStep === 0 ? quarter : fine;
+      const long = at % cubesPerMetre === 0 ? edge + 1 : edge;
       into.push(place, y, -long, place, y, long, -long, y, place, long, y, place);
     }
     lines(fine, '#ffffff', 0.07);
@@ -749,9 +795,9 @@ export class VoxelStage implements ViewportHandle {
     lines(cells, '#e3ad55', 0.7);
     // A ruler at the back corner of the cell.
     const ruler = [-edge, 0, -edge, -edge, high, -edge];
-    for (let at = 1; at <= high * 16; at += 1) {
-      const long = at % 16 === 0 ? 0.12 : at % 4 === 0 ? 0.06 : 0.03;
-      ruler.push(-edge, at / 16, -edge, -edge + long, at / 16, -edge);
+    for (let at = 1; at <= high * cubesPerMetre; at += 1) {
+      const long = at % cubesPerMetre === 0 ? 0.12 : at % quarterStep === 0 ? 0.06 : 0.03;
+      ruler.push(-edge, at / cubesPerMetre, -edge, -edge + long, at / cubesPerMetre, -edge);
     }
     lines(ruler, '#e3ad55', 0.9);
   }

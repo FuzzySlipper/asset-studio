@@ -568,3 +568,94 @@ func TestSynthTileAndCalibrationSheetCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestVoxelRenderScaleDisplayFloorAndPointLight(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	if _, err := os.Stat(filepath.Join(repoRoot, "dist", "embed", "voxel-kit-lab.bundle.mjs")); err != nil {
+		t.Skip("embed bundle not built")
+	}
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+
+	const kitJSON = `[
+  {"type": "surface_set", "id": "w7_set",
+    "reliefs": {"ashlar": {"picture": ["########", "#......#", "#..##..#", "#......#", "########"], "border": 1, "wear": 0.1}},
+    "surfaces": {
+      "town_wall": {"color": "#888078", "roughness": 0.92, "relief": "ashlar"},
+      "town_grass": {"color": "#447a38", "roughness": 0.95},
+      "lantern_iron": {"color": "#30343a", "roughness": 0.55},
+      "lantern_glow": {"color": "#ffd28a", "glow": "#ffbe70", "glow_strength": 2.0}
+    }
+  },
+  {"type": "voxel_kit", "id": "w7_town_kit_80", "surfaces": "w7_set", "resolution": 80,
+    "materials": {"main": "town_wall"},
+    "pieces": {
+      "lantern": {
+        "rows": ["   ", " I ", " G ", " I "],
+        "legend": {
+          "I": [{"from": 0, "to": 2, "surface": "lantern_iron"}],
+          "G": [{"from": 1, "to": 3, "surface": "lantern_glow"}]
+        },
+        "light": {"at": [1, 1], "out": 3, "color": "#ffbe78", "intensity": 2.0, "range": 3.0}
+      }
+    },
+    "styles": {
+      "w7_town": {
+        "inserts": [{"piece": "lantern", "every": 3, "stand": "middle"}]
+      }
+    }
+  },
+  {"type": "voxel_tileset", "id": "w7_town_ts_80", "name": "Town 80", "kit": "w7_town_kit_80", "cell_size": 3,
+    "surfaces": {"wall": "town_wall"}}
+]`
+	if err := os.WriteFile(at("town80.json"), []byte(kitJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runRender := func(args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"voxel", "render", at("town80.json")}, append(args, "--json")...)...)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			if strings.Contains(strings.ToLower(string(out)), "chrom") {
+				t.Skip("no browser available for voxel render test")
+			}
+			t.Fatalf("voxel render %v failed: %v\n%s", args, err, out)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatalf("render JSON %v: %v\n%s", args, err, out)
+		}
+		return doc
+	}
+
+	// 1. Relief render inferring 3.75 cm from 80-res kit + 3 m tileset at 1600p -> SmallestCube=2px cutoff ~12.99 m.
+	rel := runRender("--relief", "ashlar", "--kit", "w7_town_kit_80", "--display-height", "1600", "--out", at("ashlar_1600.png"))
+	if rel["voxelCm"] != 3.75 {
+		t.Fatalf("expected inferred voxelCm=3.75 for 80-res kit, got %+v", rel)
+	}
+	if rel["displayHeight"] != 1600.0 {
+		t.Fatalf("expected displayHeight=1600, got %+v", rel)
+	}
+	reach, _ := rel["reliefReachM"].(float64)
+	if reach < 12.8 || reach > 13.2 {
+		t.Fatalf("expected reliefReachM ~12.99m for 3.75cm @ 1600p, got %v (%+v)", reach, rel)
+	}
+
+	// 2. Style render with explicit --floor town_grass and --point-light night grazing preview (honouring piece lamp).
+	stNight := runRender("--style", "w7_town", "--kit", "w7_town_kit_80", "--floor", "town_grass", "--point-light", "--out", at("town_night.png"))
+	if stNight["floor"] != "town_grass" || stNight["voxelCm"] != 3.75 {
+		t.Fatalf("unexpected --style --floor --point-light result: %+v", stNight)
+	}
+	// 3. Style render without --floor when tileset omits surfaces.floor falls back to neutral matte ground (not town_wall).
+	stDefault := runRender("--style", "w7_town", "--kit", "w7_town_kit_80", "--out", at("town_day.png"))
+	if stDefault["floor"] != "neutral" {
+		t.Fatalf("expected neutral floor fallback when tileset has no floor surface, got %+v", stDefault)
+	}
+	// Night grazing preview adds 2 extra rows compared to day-only render.
+	if hNight, hDay := stNight["height"].(float64), stDefault["height"].(float64); hNight <= hDay+800 {
+		t.Fatalf("expected --point-light sheet to include night grazing rows (nightH=%v vs dayH=%v)", hNight, hDay)
+	}
+}

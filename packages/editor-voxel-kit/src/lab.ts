@@ -1,7 +1,7 @@
 /** The Voxel Lab: a kit's reliefs, pieces and styles, and models and props of cubes, judged in raking light. */
 import { button, check, download, fill, h, options, segmented } from './dom.js';
 import { ExportCoordinator, type ExportOutcome } from './export-coordinator.js';
-import { readKitDocument, setOfKit, type KitDocument, type KitFile, type Placed, type SurfaceSetSpec, type TextureAsset, type VoxelKitSpec } from './model.js';
+import { readKitDocument, resolveKitScale, setOfKit, type KitDocument, type KitFile, type Placed, type SurfaceSetSpec, type TextureAsset, type VoxelKitSpec } from './model.js';
 import type { FileSource } from './overlay-stage.js';
 import type { PrefabFile } from './overlays.js';
 import { ModelTab } from './model-tab.js';
@@ -265,6 +265,17 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   const sets = h('select', { class: 'as-vk-select', title: 'Surface set', onchange: () => ((set = sets.value), show(tab, null)) });
   const tabBar = segmented('What to work on', TABS, (id) => show(id, null));
   const panes = { list: h('div', { class: 'as-vk-list' }), editor: h('div', { class: 'as-vk-editor' }), stages: h('div', { class: 'as-vk-stage-area' }) };
+  const bar = viewBar(
+    view,
+    {
+      onView: (now) => {
+        view = now;
+        for (const one of Object.values(tabs)) one.setView(now);
+      },
+      onDistance: (distance) => tabs[tab].setDistance(distance),
+    },
+    resolveKitScale(document_, context.kit?.spec ?? null, context.set?.spec ?? null).cubeMetres,
+  );
   const root = h(
     'div',
     { class: 'as-vk-lab', tabIndex: -1, onkeydown: (event: KeyboardEvent) => key(event) },
@@ -276,18 +287,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
       { class: 'as-vk-body' },
       panes.list,
       panes.editor,
-      h(
-        'div',
-        { class: 'as-vk-preview' },
-        viewBar(view, {
-          onView: (now) => {
-            view = now;
-            for (const one of Object.values(tabs)) one.setView(now);
-          },
-          onDistance: (distance) => tabs[tab].setDistance(distance),
-        }),
-        panes.stages,
-      ),
+      h('div', { class: 'as-vk-preview' }, bar.element, panes.stages),
     ),
   );
   for (const { id } of TABS) {
@@ -359,6 +359,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     redoButton.disabled = !undone.length;
     saveButton.disabled = !dirty().length;
     root.classList.toggle('dirty', dirty().length > 0);
+    bar.setCubeMetres(resolveKitScale(document_, context.kit?.spec ?? null, context.set?.spec ?? null).cubeMetres);
     updateExportControls();
     lab.onRoute?.(shown ? `${to}/${shown.split('/').map(encodeURIComponent).join('/')}` : to);
   }

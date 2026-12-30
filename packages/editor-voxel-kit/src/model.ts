@@ -454,6 +454,21 @@ export function firstSurface(set: SurfaceSetSpec): string {
   return names.find((name) => !worn.has(name)) ?? names[0] ?? 'main';
 }
 
+/** Tilesets matching `kit` and `set` consistently (kit-bound first, then unbound set-matching). */
+export function matchingTilesets(document: KitDocument | null, kit: VoxelKitSpec | null, set: SurfaceSetSpec): TilesetSpec[] {
+  if (!document) return [];
+  const matchesSet = (ts: TilesetSpec): boolean => !ts.surface_set || localId(ts.surface_set) === set.id;
+  const bound = kit
+    ? document.allTilesets
+        .filter((one) => one.spec.kit && localId(one.spec.kit) === kit.id && matchesSet(one.spec))
+        .map((one) => one.spec)
+    : [];
+  const unbound = document.allTilesets
+    .filter((one) => !one.spec.kit && one.spec.surface_set && localId(one.spec.surface_set) === set.id)
+    .map((one) => one.spec);
+  return [...bound, ...unbound];
+}
+
 /**
  * Default wall/`main` surface for a kit/style preview: checks `style.materials.main`, then `kit.materials.main`,
  * then a matching tileset's `surfaces.wall`, before falling back to the surface set's first surface.
@@ -469,28 +484,85 @@ export function defaultWallSurface(
   if (fromStyle) return fromStyle;
   const fromKit = valid(kit?.materials?.main);
   if (fromKit) return fromKit;
-  if (document) {
-    const matchesSet = (ts: TilesetSpec): boolean => !ts.surface_set || localId(ts.surface_set) === set.id;
-    const tileset =
-      (kit &&
-        document.allTilesets.find(
-          (one) =>
-            one.spec.kit &&
-            localId(one.spec.kit) === kit.id &&
-            matchesSet(one.spec) &&
-            valid(one.spec.surfaces?.wall),
-        )) ??
-      document.allTilesets.find(
-        (one) =>
-          !one.spec.kit &&
-          one.spec.surface_set &&
-          localId(one.spec.surface_set) === set.id &&
-          valid(one.spec.surfaces?.wall),
-      );
-    const fromTileset = valid(tileset?.spec.surfaces?.wall);
+  for (const ts of matchingTilesets(document, kit, set)) {
+    const fromTileset = valid(ts.surfaces?.wall);
     if (fromTileset) return fromTileset;
   }
   return firstSurface(set);
+}
+
+/**
+ * Default floor surface for a kit/style preview: checks matching tileset's `surfaces.floor` (or `floors`),
+ * then a theme on `kit` referencing `styleId` with `surfaces.floors`, returning `null` when none is declared
+ * so previews can fall back to a neutral matte ground rather than tiling wall masonry onto the floor.
+ */
+export function defaultFloorSurface(
+  document: KitDocument | null,
+  kit: VoxelKitSpec | null,
+  set: SurfaceSetSpec,
+  styleId?: string | null,
+): string | null {
+  const valid = (name: string | undefined): string | null => (name && Object.hasOwn(set.surfaces, name) ? name : null);
+  for (const ts of matchingTilesets(document, kit, set)) {
+    const surfaces = ts.surfaces as (TilesetSpec['surfaces'] & { floors?: string }) | undefined;
+    const fromTileset = valid(surfaces?.floor ?? surfaces?.floors);
+    if (fromTileset) return fromTileset;
+  }
+  if (kit?.themes) {
+    const themes = Object.values(kit.themes);
+    const matching = styleId
+      ? themes.filter((t) => Object.values(t.roles ?? {}).includes(styleId))
+      : themes;
+    for (const theme of [...matching, ...themes]) {
+      const fromTheme = valid(theme.surfaces?.floors);
+      if (fromTheme) return fromTheme;
+    }
+  }
+  return null;
+}
+
+export interface KitScale {
+  /** World-space cube edge length in metres (e.g. 0.0625 for 6.25 cm, 0.0375 for 3.75 cm). */
+  cubeMetres: number;
+  /** World-space cell edge length in metres (1 for 1 m kits, 3 for grid tilesets unless cell_size overrides). */
+  cellMetres: number;
+  /** Cubes across one cell. */
+  resolution: number;
+}
+
+/**
+ * Resolves the physical voxel size (`cubeMetres`) from explicit `--voxel-cm`, companion `voxel_tileset` `cell_size`
+ * and `resolution`, or `kit.resolution` (grid kits >16 default to 3 m cells; classic <=16 kits default to 1 m cells),
+ * falling back to 6.25 cm (`0.0625 m`).
+ */
+export function resolveKitScale(
+  document: KitDocument | null,
+  kit: VoxelKitSpec | null,
+  set: SurfaceSetSpec | null,
+  options: { voxelCm?: number; cellSize?: number } = {},
+): KitScale {
+  const tileset = set ? matchingTilesets(document, kit, set)[0] ?? null : null;
+  const inferredCell =
+    options.cellSize && options.cellSize > 0
+      ? options.cellSize
+      : tileset
+        ? (tileset.cell_size ?? 3)
+        : kit?.resolution && kit.resolution > DEFAULT_RESOLUTION
+          ? 3
+          : CELL_METRES;
+  if (options.voxelCm && options.voxelCm > 0) {
+    const cubeMetres = options.voxelCm / 100;
+    const resolution = Math.max(1, Math.round(inferredCell / cubeMetres));
+    return { cubeMetres, cellMetres: inferredCell, resolution };
+  }
+  if (tileset) {
+    const resolution = tileset.resolution ?? kit?.resolution ?? DEFAULT_RESOLUTION;
+    return { cubeMetres: inferredCell / resolution, cellMetres: inferredCell, resolution };
+  }
+  if (kit?.resolution && kit.resolution > 0) {
+    return { cubeMetres: inferredCell / kit.resolution, cellMetres: inferredCell, resolution: kit.resolution };
+  }
+  return { cubeMetres: CELL_METRES / DEFAULT_RESOLUTION, cellMetres: CELL_METRES, resolution: DEFAULT_RESOLUTION };
 }
 
 /** What a style is made up of, part by part. */

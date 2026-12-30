@@ -177,9 +177,13 @@ export function reliefWall(
   set: SurfaceSetSpec,
   surface: string,
   wall: ReliefWall,
-  options: { resolution?: number; worn?: boolean } = {},
+  options: { resolution?: number; cubeMetres?: number; worn?: boolean } = {},
 ): VoxelScene {
-  const scale = (options.resolution ?? DEFAULT_RESOLUTION) / CELL_METRES;
+  const cubeMetres =
+    options.cubeMetres && options.cubeMetres > 0
+      ? Math.max(0.005, options.cubeMetres)
+      : CELL_METRES / (options.resolution ?? DEFAULT_RESOLUTION);
+  const scale = 1 / cubeMetres;
   const palette = new Palette();
   const slot = palette.slot(surface);
   const wide = Math.max(3, Math.round((wall === 'strip' ? 0.5 : 2) * scale));
@@ -197,7 +201,7 @@ export function reliefWall(
   return {
     grid,
     surfaces: palette.names,
-    cubeMetres: CELL_METRES / (options.resolution ?? DEFAULT_RESOLUTION),
+    cubeMetres,
     lamps: [],
     focus: [size[0] / 2, size[1] / 2, size[2]],
   };
@@ -251,7 +255,7 @@ export function layPiece(laid: Laid, on: LayOn, ways: Way[] = []): void {
   }
 }
 
-export function lampsOf(laid: Laid, place: LayOn['place']): SceneLamp[] {
+export function lampsOf(laid: Laid, place: LayOn['place'], cellMetres = CELL_METRES): SceneLamp[] {
   const at = laid.piece.lightAt(laid.width, laid.height);
   const light = laid.piece.light;
   if (!at || !light) return [];
@@ -262,7 +266,7 @@ export function lampsOf(laid: Laid, place: LayOn['place']): SceneLamp[] {
       at: cube.map((edge) => edge + 0.5) as Size3,
       color: light.color ?? '#ffbb77',
       intensity: light.intensity ?? 1.5,
-      range: (light.range ?? 3.5) * CELL_METRES,
+      range: (light.range ?? 3.5) * cellMetres,
     },
   ];
 }
@@ -277,6 +281,10 @@ export interface PieceOptions {
   worn?: boolean;
   /** Cubes from the floor to its foot, for textures to lie as in the game. */
   foot?: number;
+  /** Optional physical cube size override in metres (default derived from kit resolution / cellMetres). */
+  cubeMetres?: number;
+  /** Optional world-space cell edge length in metres (default 1 m). */
+  cellMetres?: number;
 }
 
 /** One piece laid on a plain wall a little larger than it. */
@@ -285,6 +293,7 @@ export function pieceScene(kit: VoxelKitSpec, set: SurfaceSetSpec, id: string, o
   if (!spec?.rows.length || !spec.rows[0].length) return null;
   const piece = new VoxelPiece(id, spec);
   const resolution = kit.resolution ?? DEFAULT_RESOLUTION;
+  const cellMetres = options.cellMetres ?? CELL_METRES;
   const styles = Object.values(kit.styles);
   // A band's piece runs along the wall and a rib or a post from floor to ceiling, which says more than the one drawn.
   const runs = styles.some((style) => style.bands?.some((band) => band.piece === id));
@@ -301,12 +310,12 @@ export function pieceScene(kit: VoxelKitSpec, set: SurfaceSetSpec, id: string, o
   const laid: Laid = { piece, left: 0, low: 0, width, height };
   layPiece(laid, { grid, palette, surfaceOf: (role) => surfaceOfRole(kit, options.style ?? null, role, main), place });
   if (options.worn ?? true) wearEdges(grid, palette, set);
-  const cubeMetres = CELL_METRES / resolution;
+  const cubeMetres = options.cubeMetres ?? cellMetres / resolution;
   return {
     grid,
     surfaces: palette.names,
     cubeMetres,
-    lamps: lampsOf(laid, place),
+    lamps: lampsOf(laid, place, cellMetres),
     focus: [grid.size[0] / 2, grid.size[1] / 2, back + piece.proud / 2],
     // As where it is placed by hand: in the middle of a cell, whose edge textures count from.
     tilesFrom: [margin - (Math.floor(resolution / 2) - Math.floor(width / 2)), margin - (options.foot ?? 0), 0],
@@ -324,6 +333,10 @@ export interface BayOptions {
   floor?: string;
   seed?: number;
   worn?: boolean;
+  /** Optional world-space cell edge length in metres (default 1 m). */
+  cellMetres?: number;
+  /** Optional physical cube size override in metres (default cellMetres / resolution). */
+  cubeMetres?: number;
 }
 
 /** A wall dressed by a style, with the floor and the ceiling before it. */
@@ -331,40 +344,47 @@ export function bayScene(kit: VoxelKitSpec, set: SurfaceSetSpec, styleId: string
   const style = kit.styles[styleId];
   if (!style) return null;
   const r = kit.resolution ?? DEFAULT_RESOLUTION;
-  const [cells, tall, away] = [options.length ?? 6, options.height ?? 3, options.depth ?? 2];
+  const cellMetres = options.cellMetres ?? CELL_METRES;
+  const cubeMetres = options.cubeMetres ?? cellMetres / r;
+  const cells = options.length ?? Math.max(2, Math.round(6 / cellMetres));
+  const tall = options.height ?? 3 / cellMetres;
+  const away = options.depth ?? 2 / cellMetres;
   const wallSurface = options.wall ?? defaultWallSurface(null, kit, set, style);
   const floorSurface = options.floor ?? wallSurface;
-  const [length, height] = [cells * r, Math.round(tall * r)];
+  const [length, height] = [cells * r, Math.max(4, Math.round(tall * r))];
+  const depthCubes = Math.max(4, Math.round(away * r));
   // Room behind the face and under the floor for whatever the kit cuts into them.
   const deepest = Math.max(1, ...Object.entries(kit.pieces).map(([id, spec]) => (spec.rows.length ? new VoxelPiece(id, spec).deep : 0)));
   const back = deepest + 2;
   const palette = new Palette();
-  const grid = new VoxelGrid([length, back + height + (options.ceiling ? back : 0), back + away * r]);
+  const grid = new VoxelGrid([length, back + height + (options.ceiling ? back : 0), back + depthCubes]);
   const [wallSlot, floorSlot] = [palette.slot(wallSurface), palette.slot(floorSurface)];
   grid.fill([0, 0, 0], [length, back, grid.size[2]], floorSlot);
   grid.fill([0, back, 0], [length, back + height, back], wallSlot);
   if (options.ceiling) grid.fill([0, back + height, 0], [length, grid.size[1], grid.size[2]], wallSlot);
 
+  const leafId = style.doorway?.leaf;
+  const leaf = leafId && kit.pieces[leafId]?.rows.length ? new VoxelPiece(leafId, kit.pieces[leafId]) : null;
   const ways: Way[] = [];
   if (options.doorway ?? Boolean(style.doorway)) {
-    const wide = Math.round(0.875 * r);
+    const wide = Math.min(length - 2, Math.max(Math.round((0.875 / cellMetres) * r), leaf?.width ?? 0));
     const from = Math.round(length * 0.68 - wide / 2);
-    const head = Math.min(height - 2, Math.round(2.125 * r));
+    const head = Math.min(height - 2, Math.max(Math.round((2.125 / cellMetres) * r), leaf?.height ?? 0));
     ways.push({ from, to: from + wide, head });
     // The leaf stands a little inside, so the way reads as one that is shut.
     grid.fill([from, back, 2], [from + wide, back + head, back], 0);
   }
   const lamps: SceneLamp[] = [];
   const surfaceOf = (main: string) => (role: string) => surfaceOfRole(kit, style, role, main);
-  const cubeMetres = CELL_METRES / r;
 
+  const awayCells = Math.max(1, Math.ceil(away));
   const tileUnder = (tiles: StyleSpec['floor'], main: string, place: (x: number, y: number) => LayOn['place']) => {
-    dressTiles(kit, tiles, cells, away, options.seed ?? 0).forEach((row, y) =>
+    dressTiles(kit, tiles, cells, awayCells, options.seed ?? 0).forEach((row, y) =>
       row.forEach((piece, x) => {
         if (!piece) return;
         const laid: Laid = { piece, left: 0, low: 0, width: r, height: r };
         layPiece(laid, { grid, palette, surfaceOf: surfaceOf(main), place: place(x, y) });
-        lamps.push(...lampsOf(laid, place(x, y)));
+        lamps.push(...lampsOf(laid, place(x, y), cellMetres));
       }),
     );
   };
@@ -377,10 +397,8 @@ export function bayScene(kit: VoxelKitSpec, set: SurfaceSetSpec, styleId: string
   const place: LayOn['place'] = (right, up, out) => [right, back + up, back + out];
   for (const laid of dressWall(kit, style, { length, height, ways, seed: options.seed })) {
     layPiece(laid, { grid, palette, surfaceOf: surfaceOf(wallSurface), place }, ways);
-    lamps.push(...lampsOf(laid, place));
+    lamps.push(...lampsOf(laid, place, cellMetres));
   }
-  const leafId = style.doorway?.leaf;
-  const leaf = leafId && kit.pieces[leafId]?.rows.length ? new VoxelPiece(leafId, kit.pieces[leafId]) : null;
   for (const way of ways) {
     const shut = Math.max(2, back - 6);
     grid.fill([way.from, back, shut - 2], [way.to, back + way.head, shut], wallSlot);

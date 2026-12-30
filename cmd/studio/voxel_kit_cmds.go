@@ -325,7 +325,7 @@ func runVoxelKitImportRelief(args []string) error {
 }
 
 func runVoxelKitRender(args []string) error {
-	takes := takesValues("model", "shape", "relief", "piece", "style", "surface", "surfaces", "kit", "set", "light", "seed", "title", "out", "timeout", "sky", "atlas", "voxel-cm", "tile-world-m", "atlas-px", "cluster", "clip-threshold", "ref", "ref-front", "ref-side", "ref-back", "ref-top")
+	takes := takesValues("model", "shape", "relief", "piece", "style", "surface", "floor", "surfaces", "kit", "set", "light", "seed", "title", "out", "timeout", "sky", "atlas", "voxel-cm", "cell-size", "display-height", "tile-world-m", "atlas-px", "cluster", "clip-threshold", "ref", "ref-front", "ref-side", "ref-back", "ref-top")
 	flags, pos := splitFlagsAndPositionals(args, takes)
 	fs := flag.NewFlagSet("voxel render", flag.ExitOnError)
 	model := fs.String("model", "", "voxel_model or prop to show from all sides")
@@ -335,16 +335,20 @@ func runVoxelKitRender(args []string) error {
 	piece := fs.String("piece", "", "Piece to show from four sides")
 	style := fs.String("style", "", "Style to dress a wall with, or with --piece the one that names its materials")
 	surface := fs.String("surface", "", "Surface the walls are made of (default: kit materials.main / tileset wall / first surface)")
+	floor := fs.String("floor", "", "Floor surface for --style (default: companion tileset/theme floor or neutral matte ground)")
 	kit := fs.String("kit", "", "voxel_kit to use where the file has several")
 	set := fs.String("set", "", "surface_set to use where the file has several")
 	light := fs.String("light", "", "Where the light comes from in degrees: AZIMUTH,ELEVATION (0,0 is straight ahead, 90 along the wall)")
+	pointLight := fs.Bool("point-light", false, "Include night grazing point-light preview row (honouring piece lights or a grazing wall lantern)")
 	noWorn := fs.Bool("no-worn", false, "Leave edges as they are where a surface wears to another")
 	bare := fs.Bool("no-overlays", false, "Leave out the prefabs that models have as overlays")
 	alphaProof := fs.Bool("alpha-proof", false, "Include sky backdrop + zoomed checkerboard & pure-black alpha/silhouette proof panels")
 	sky := fs.String("sky", "#78a8dc", "Sky backdrop color (#RRGGBB) for alpha/silhouette proofing")
 	calibrate := fs.Bool("calibrate", false, "Compose a 4-panel pixel-art calibration sheet (ref, rendered view, 1:1 atlas crop, texel-density ruler + histogram)")
 	atlasPath := fs.String("atlas", "", "Optional atlas/surface texture PNG for --calibrate zoomed 1:1 crop")
-	voxelCm := fs.Float64("voxel-cm", 6.25, "World-space cm per micro-voxel for --calibrate ruler (default 6.25)")
+	voxelCm := fs.Float64("voxel-cm", 6.25, "World-space cm per cube (inferred from --kit/tileset when omitted, default 6.25)")
+	cellSize := fs.Float64("cell-size", 0, "Optional world-space cell size in metres when inferring cube scale from --kit")
+	displayHeight := fs.Int("display-height", 1080, "Target display height in pixels for SmallestCube=2px relief LOD cutoff (e.g. 1080, 1440, 1600, 2160)")
 	tileWorldM := fs.Float64("tile-world-m", 1.0, "World-space metres per surface tile for --calibrate ruler (default 1.0)")
 	atlasPx := fs.Int("atlas-px", 0, "Texels across 1 surface tile for --calibrate ruler (defaults to atlas width or 64)")
 	cluster := fs.Int("cluster", 0, "Multi-pixel cluster size for --calibrate ruler")
@@ -361,11 +365,21 @@ func runVoxelKitRender(args []string) error {
 	timeout := fs.Int("timeout", 120, "Seconds the browser may take")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flags)
+	explicit := flagSetExplicit(fs)
 	if len(pos) != 1 {
 		return fmt.Errorf("render: expected one file")
 	}
 	if *out == "" {
 		return fmt.Errorf("render: --out FILE.png is required")
+	}
+	if *displayHeight < 240 || *displayHeight > 8640 {
+		return fmt.Errorf("render: --display-height must be between 240 and 8640, got %d", *displayHeight)
+	}
+	if explicit["voxel-cm"] && *voxelCm <= 0 {
+		return fmt.Errorf("render: --voxel-cm must be above 0, got %g", *voxelCm)
+	}
+	if explicit["cell-size"] && *cellSize <= 0 {
+		return fmt.Errorf("render: --cell-size must be above 0, got %g", *cellSize)
 	}
 	if *relief != "" && (*piece != "" || *style != "") {
 		return fmt.Errorf("render: --relief stands alone; it takes neither --piece nor --style")
@@ -374,8 +388,15 @@ func runVoxelKitRender(args []string) error {
 		return fmt.Errorf("render: --model stands alone; it takes neither --relief, --piece nor --style")
 	}
 	job := voxelKitProofJob{
-		Kit: *kit, Set: *set, Model: *model, Relief: *relief, Piece: *piece, Style: *style, Surface: *surface,
+		Kit: *kit, Set: *set, Model: *model, Relief: *relief, Piece: *piece, Style: *style, Surface: *surface, Floor: *floor,
+		DisplayHeight: *displayHeight, PointLight: *pointLight,
 		Seed: *seed, Title: *title, Worn: !*noWorn, Bare: *bare, AlphaProof: *alphaProof, Sky: *sky,
+	}
+	if explicit["voxel-cm"] {
+		job.VoxelCm = *voxelCm
+	}
+	if explicit["cell-size"] {
+		job.CellSize = *cellSize
 	}
 	if *light != "" {
 		angles := strings.Split(*light, ",")
@@ -485,12 +506,16 @@ func runVoxelKitRender(args []string) error {
 				}
 			}
 		}
+		effectiveVoxelCm := *voxelCm
+		if !explicit["voxel-cm"] && result.VoxelCm > 0 {
+			effectiveVoxelCm = result.VoxelCm
+		}
 		calImg, cr := imgops.BuildCalibrationSheet(imgops.CalibrationOptions{
 			Title:            *title,
 			Reference:        refImg,
 			Rendered:         renImg,
 			Atlas:            atlasImg,
-			VoxelCm:          *voxelCm,
+			VoxelCm:          effectiveVoxelCm,
 			TileWorldM:       *tileWorldM,
 			AtlasPx:          *atlasPx,
 			ClusterPx:        *cluster,
@@ -516,6 +541,18 @@ func runVoxelKitRender(args []string) error {
 			"ok": true, "out": outAbs, "kind": result.Kind, "subject": result.Subject, "surface": result.Surface,
 			"width": outW, "height": outH, "bytes": len(outPNG), "notes": notes,
 			"problems": len(report.Problems),
+		}
+		if result.Floor != "" {
+			payload["floor"] = result.Floor
+		}
+		if result.VoxelCm > 0 {
+			payload["voxelCm"] = result.VoxelCm
+		}
+		if result.DisplayHeight > 0 {
+			payload["displayHeight"] = result.DisplayHeight
+		}
+		if result.ReliefReachM > 0 {
+			payload["reliefReachM"] = result.ReliefReachM
 		}
 		if calRep != nil {
 			payload["calibration"] = calRep

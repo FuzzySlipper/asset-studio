@@ -26,10 +26,15 @@ type voxelKitProofJob struct {
 	Set      string             `json:"set,omitempty"`
 	Model    string             `json:"model,omitempty"`
 	Relief   string             `json:"relief,omitempty"`
-	Piece    string             `json:"piece,omitempty"`
-	Style    string             `json:"style,omitempty"`
-	Surface  string             `json:"surface,omitempty"`
-	Seed     int                `json:"seed"`
+	Piece         string             `json:"piece,omitempty"`
+	Style         string             `json:"style,omitempty"`
+	Surface       string             `json:"surface,omitempty"`
+	Floor         string             `json:"floor,omitempty"`
+	VoxelCm       float64            `json:"voxelCm,omitempty"`
+	CellSize      float64            `json:"cellSize,omitempty"`
+	DisplayHeight int                `json:"displayHeight,omitempty"`
+	PointLight    bool               `json:"pointLight,omitempty"`
+	Seed          int                `json:"seed"`
 	Title    string             `json:"title,omitempty"`
 	Worn     bool               `json:"worn"`
 	Bare     bool               `json:"bare,omitempty"` // without the overlays of models
@@ -72,10 +77,14 @@ type voxelKitProofResult struct {
 	RenderPNG []byte   `json:"renderPngBase64"`
 	Width     int      `json:"width"`
 	Height  int      `json:"height"`
-	Kind    string   `json:"kind"`
-	Subject string   `json:"subject"`
-	Surface string   `json:"surface"`
-	Notes   []string `json:"notes"`
+	Kind          string   `json:"kind"`
+	Subject       string   `json:"subject"`
+	Surface       string   `json:"surface"`
+	Floor         string   `json:"floor,omitempty"`
+	VoxelCm       float64  `json:"voxelCm,omitempty"`
+	DisplayHeight int      `json:"displayHeight,omitempty"`
+	ReliefReachM  float64  `json:"reliefReachM,omitempty"`
+	Notes         []string `json:"notes"`
 }
 
 const voxelKitProofPage = `<!doctype html>

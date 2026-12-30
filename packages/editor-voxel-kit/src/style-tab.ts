@@ -1,7 +1,7 @@
 /** Styles: a wall dressed with all a style has, floor and ceiling before it, and the list of its pieces. */
 import { button, check, coalesced, fill, h, options } from './dom.js';
 import type { LabContext, LabTab } from './lab.js';
-import { defaultWallSurface, partsOf } from './model.js';
+import { defaultFloorSurface, defaultWallSurface, partsOf, resolveKitScale } from './model.js';
 import { bayScene } from './scenes.js';
 import { StageRow, type ViewState } from './view.js';
 
@@ -67,9 +67,10 @@ export class StyleTab implements LabTab {
     if (!this.id || !set) return this.id;
     const names = Object.keys(set.spec.surfaces);
     const fallback = defaultWallSurface(this.lab.document, this.lab.kit?.spec ?? null, set.spec, styles[this.id]);
-    const kept = (name: string | null) => (name && names.includes(name) ? name : fallback);
-    options(this.walls, names, kept(this.wall));
-    options(this.floors, names, kept(this.floor ?? this.wall));
+    const floorFallback = defaultFloorSurface(this.lab.document, this.lab.kit?.spec ?? null, set.spec, this.id) ?? fallback;
+    const kept = (name: string | null, fb: string) => (name && names.includes(name) ? name : fb);
+    options(this.walls, names, kept(this.wall, fallback));
+    options(this.floors, names, kept(this.floor, floorFallback));
     this.title.textContent = this.id;
     fill(
       this.parts,
@@ -106,15 +107,18 @@ export class StyleTab implements LabTab {
   private async showBay(): Promise<void> {
     const { kit, set, view } = this.lab;
     if (!kit || !set || !this.id || this.stages.hidden) return;
+    const scale = resolveKitScale(this.lab.document, kit.spec, set.spec);
     const scene = bayScene(kit.spec, set.spec, this.id, {
-      length: Number(this.length.value),
-      height: Number(this.height.value),
+      length: Math.max(2, Math.round(Number(this.length.value) / scale.cellMetres)),
+      height: Number(this.height.value) / scale.cellMetres,
       doorway: this.doorway,
       ceiling: this.ceiling,
       wall: this.walls.value,
       floor: this.floors.value,
       seed: this.seed,
       worn: view.worn,
+      cellMetres: scale.cellMetres,
+      cubeMetres: scale.cubeMetres,
     });
     if (!scene) return;
     await this.row.show(0, scene, set.spec, this.refit);

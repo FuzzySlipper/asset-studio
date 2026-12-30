@@ -2,7 +2,7 @@
 import { button, check, coalesced, fill, h, keepText, options, segmented } from './dom.js';
 import { assignRelief, freeName, isId, putRelief, removeRelief, renameRelief } from './edits.js';
 import type { LabContext, LabTab } from './lab.js';
-import { firstSurface, type ReliefSpec } from './model.js';
+import { firstSurface, resolveKitScale, type ReliefSpec } from './model.js';
 import { GridPainter } from './painter.js';
 import {
   MAX_BORDER,
@@ -260,9 +260,10 @@ export class ReliefTab implements LabTab {
       const has = !this.importing && set.surfaces[surface]?.relief === this.id;
       shown = has ? drafted : withRelief(drafted, surface, relief);
     }
+    const scale = resolveKitScale(this.lab.document, this.lab.kit?.spec ?? null, set);
     await Promise.all(
       RELIEF_WALLS.map(async ({ id }, index) => {
-        if (this.wall === 'all' || this.wall === id) await this.row.show(index, reliefWall(shown, surface, id, { worn: this.lab.view.worn, resolution: this.lab.kit?.spec.resolution }), shown);
+        if (this.wall === 'all' || this.wall === id) await this.row.show(index, reliefWall(shown, surface, id, { worn: this.lab.view.worn, cubeMetres: scale.cubeMetres }), shown);
       }),
     );
   }

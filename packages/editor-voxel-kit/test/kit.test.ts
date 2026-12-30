@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   VoxelPiece,
   bayScene,
+  defaultFloorSurface,
   defaultWallSurface,
   firstStyleOf,
   frontOf,
@@ -9,7 +10,10 @@ import {
   partsOf,
   pieceScene,
   readKitDocument,
+  reliefDistances,
+  reliefReach,
   reliefWall,
+  resolveKitScale,
   sceneHalves,
   setOfKit,
   stylesOf,
@@ -228,5 +232,74 @@ describe('scenes', () => {
     ]);
     expect(defaultWallSurface(docWithUnbound, kitA, sharedSet, kitA.styles.a)).toBe('unbound_wall');
     expect(defaultWallSurface(docWithUnbound, kitB, sharedSet, kitB.styles.b)).toBe('b_wall');
+  });
+
+  it('infers physical voxel scale, LOD cutoffs across display heights, and default floor surfaces', () => {
+    const townSet: SurfaceSetSpec = {
+      type: 'surface_set',
+      id: 'w7_set',
+      surfaces: { town_wall: {}, town_grass: {}, theme_floor: {} },
+    };
+    const kit80: VoxelKitSpec = {
+      type: 'voxel_kit',
+      id: 'w7_town_kit_80',
+      surfaces: 'w7_set',
+      resolution: 80,
+      pieces: { wall: { rows: ['#'], legend: { '#': [{ from: 0, to: 1, surface: 'main' }] } } },
+      styles: { w7_town: {} },
+      themes: { old_town: { surfaces: { floors: 'theme_floor' }, roles: { hall: 'w7_town' } } },
+    };
+    const kit24: VoxelKitSpec = { ...kit80, id: 'w7_town_kit_24', resolution: 24, themes: undefined };
+    const kit16: VoxelKitSpec = { ...kit80, id: 'classic_16', resolution: 16, themes: undefined };
+
+    const docWithTileset = readKitDocument([
+      {
+        path: 'town.json',
+        text: JSON.stringify([
+          townSet,
+          kit80,
+          kit24,
+          kit16,
+          { type: 'voxel_tileset', id: 'town_80_ts', name: 'Town 80', kit: 'w7_town_kit_80', cell_size: 3, surfaces: { wall: 'town_wall', floor: 'town_grass' } },
+        ]),
+      },
+    ]);
+
+    // 80-res kit with 3 m tileset -> 3.75 cm cubes (1.875 cm half-cubes).
+    const scale80 = resolveKitScale(docWithTileset, kit80, townSet);
+    expect(scale80.cubeMetres).toBeCloseTo(0.0375, 6);
+    expect(scale80.cellMetres).toBe(3);
+
+    // 24-res grid kit without tileset -> 3 m / 24 = 12.5 cm cubes; classic 16-res -> 1 m / 16 = 6.25 cm.
+    expect(resolveKitScale(docWithTileset, kit24, townSet).cubeMetres).toBeCloseTo(0.125, 6);
+    expect(resolveKitScale(docWithTileset, kit16, townSet).cubeMetres).toBeCloseTo(0.0625, 6);
+
+    // Explicit --voxel-cm overrides inferred kit/tileset scale.
+    expect(resolveKitScale(docWithTileset, kit80, townSet, { voxelCm: 4.6875 }).cubeMetres).toBeCloseTo(0.046875, 6);
+
+    // SmallestCube=2px LOD cutoffs at 3.75 cm cubes: ~8.8 m @ 1080p, ~13.0 m @ 1600p, ~17.5 m @ 2160p.
+    expect(reliefReach(0.0375, 1080)).toBeCloseTo(8.7685, 2);
+    expect(reliefReach(0.0375, 1600)).toBeCloseTo(12.9904, 2);
+    expect(reliefReach(0.0375, 2160)).toBeCloseTo(17.537, 2);
+    const stops1600 = reliefDistances(0.0375, 1600);
+    expect(stops1600.justInside).toBeLessThan(stops1600.reach);
+    expect(stops1600.justPast).toBeGreaterThan(stops1600.reach);
+
+    // reliefWall honours explicit cubeMetres.
+    const wall80 = reliefWall(townSet, 'town_wall', 'wide', { cubeMetres: 0.0375, worn: false });
+    expect(wall80.cubeMetres).toBeCloseTo(0.0375, 6);
+    expect(wall80.grid.size[1]).toBe(80); // 3 m / 0.0375 m = 80 cubes tall
+
+    // defaultFloorSurface prefers tileset floor, then theme floors, else null (for neutral matte ground).
+    expect(defaultFloorSurface(docWithTileset, kit80, townSet, 'w7_town')).toBe('town_grass');
+    expect(defaultFloorSurface(docWithTileset, kit24, townSet, 'w7_town')).toBeNull();
+    const docThemeOnly = readKitDocument([{ path: 'theme.json', text: JSON.stringify([townSet, kit80]) }]);
+    expect(defaultFloorSurface(docThemeOnly, kit80, townSet, 'w7_town')).toBe('theme_floor');
+
+    // bayScene at 3 m cell / 3.75 cm cubes uses physical 6 m × 3 m bay (~2 cells × 1 cell) and separate floor surface.
+    const bay80 = bayScene(kit80, townSet, 'w7_town', { wall: 'town_wall', floor: 'town_grass', cellMetres: 3, cubeMetres: 0.0375, worn: false })!;
+    expect(bay80.cubeMetres).toBeCloseTo(0.0375, 6);
+    expect(bay80.surfaces).toContain('town_grass');
+    expect(bay80.grid.size[0]).toBe(160); // 2 cells * 80 = 6 m wide
   });
 });

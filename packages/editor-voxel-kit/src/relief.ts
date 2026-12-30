@@ -203,9 +203,34 @@ export function doubled(grid: VoxelGrid): VoxelGrid {
 }
 
 /**
- * How far away the Engine draws relief: while a half cube is at least two pixels wide, 14.5 m for cubes of 6.25 cm at
- * 1080p and 60 degrees.
+ * How far away the Engine draws relief: while a half cube is at least `pixels` pixels wide (default 2 px).
+ * Examples at 60° vertical FOV:
+ * - 6.25 cm cubes (3.125 cm half-cubes): ~14.6 m at 1080p, ~21.7 m at 1600p, ~29.2 m at 2160p.
+ * - 3.75 cm cubes (1.875 cm half-cubes): ~8.8 m at 1080p, ~13.0 m at 1600p, ~17.5 m at 2160p.
  */
 export function reliefReach(cubeMetres: number, screenHeight = 1080, fovDegrees = 60, pixels = 2): number {
   return ((cubeMetres / 2) * screenHeight) / (pixels * 2 * Math.tan((fovDegrees * Math.PI) / 360));
+}
+
+export interface ReliefDistanceStops {
+  /** Exact SmallestCube = 2 px cutoff distance in metres. */
+  reach: number;
+  /** Close-up inspection stop in metres. */
+  near: number;
+  /** Mid-distance inspection stop in metres. */
+  mid: number;
+  /** Stop just inside `reach` where relief is still active. */
+  justInside: number;
+  /** Stop just past `reach` where whole-cube LOD takes over. */
+  justPast: number;
+}
+
+/** Computes representative near, mid, just-inside-cutoff, and past-cutoff distances for a voxel scale and display height. */
+export function reliefDistances(cubeMetres: number, screenHeight = 1080, fovDegrees = 60, pixels = 2): ReliefDistanceStops {
+  const reach = reliefReach(cubeMetres, screenHeight, fovDegrees, pixels);
+  const justInside = Math.max(0.5, Math.floor(reach * 0.955 * 10) / 10);
+  const justPast = Math.max(justInside + 0.5, Math.ceil(reach * 1.095 * 10) / 10);
+  const near = reach >= 5 ? 2 : Math.max(0.5, Math.round(reach * 0.25 * 10) / 10);
+  const mid = Math.max(near + 0.5, Math.min(justInside - 0.5, Math.round(reach * 0.42 * 2) / 2));
+  return { reach, near, mid, justInside, justPast };
 }
