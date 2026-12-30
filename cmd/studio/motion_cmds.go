@@ -1259,6 +1259,7 @@ func runMotion(args []string) error {
 			"--additive-spec": true, "-additive-spec": true,
 			"--station": true, "-station": true,
 			"--finger-rig": true, "-finger-rig": true,
+			"--hand-pose": true, "-hand-pose": true,
 			"--dual-mixamo": true, "-dual-mixamo": true,
 			"--fps": true, "-fps": true,
 		}
@@ -1267,6 +1268,7 @@ func runMotion(args []string) error {
 		additiveSpec := fs.String("additive-spec", "", "Optional motion-spec/1 JSON composed strictly as non-destructive additive deltas")
 		stationArg := fs.String("station", "", "Optional station-spec/1 path or built-in ID (anvil_work|chair_table|crate_2h|workbench_standing)")
 		fingerRig := fs.String("finger-rig", "", "Optional weapon-rig/1 JSON whose fingerQuaternions stay locked across SOMA-30/tool retargets")
+		handPose := fs.String("hand-pose", "auto", "Finger policy: auto (animated source or relaxed default) | relaxed | source | neutral")
 		dualMixamo := fs.String("dual-mixamo", "", "Optional secondary Mixamo-22 GLB path baked from the same master with runtime drift attribution")
 		upperBody := fs.Bool("upper-body", false, "Mask output clip to upper-body tracks (spine_01 up) for dialogue/carry overlays")
 		writeMarks := fs.Bool("write-marks", false, "Write extended motion-marks/1 sidecar (.marks.json) beside --out")
@@ -1368,6 +1370,9 @@ func runMotion(args []string) error {
 				}
 				params[name] = point
 			}
+		}
+		if strings.TrimSpace(*handPose) != "" {
+			params["handMode"] = strings.TrimSpace(*handPose)
 		}
 		if *noReplantFeet {
 			params["replantFeet"] = false

@@ -477,11 +477,23 @@ function solveMpfbTwistHelpers(bonesByName: Map<string, Bone>, restLocalQuats: M
   }
 }
 
+export type HandRetargetMode = 'auto' | 'relaxed' | 'source' | 'neutral';
+
 export interface CanonicalRetargetOptions {
   fps?: number;
   clipName?: string;
   /** Strip / freeze finger retargeting and keep target rest fingers neutral. */
   keepDigitsNeutral?: boolean;
+  /**
+   * Hand/finger retarget policy (default `'auto'`):
+   * - `'auto'`: tracks actively animated source fingers via full 3D palm-basis alignment; falls back
+   *   to an anatomical relaxed hand cascade when source fingers are absent (SOMA-30/SOMA-23/Mixamo-22)
+   *   or completely frozen/unanimated (prevents weird frozen/claw hands on walking & idle clips).
+   * - `'relaxed'`: always applies the aesthetic relaxed hand pose (unless `--finger-rig` overrides).
+   * - `'source'`: always retargets source fingers using the full 3D palm-basis alignment.
+   * - `'neutral'`: keeps target bind-pose fingers untouched.
+   */
+  handMode?: HandRetargetMode;
   /** Optional locked finger pose (`boneName -> [x,y,z,w]`, e.g. from `weapon-rig/1` / `studio motion grip`). */
   fingerQuaternions?: Readonly<Record<string, QuatTuple>>;
   /** Apply sole floor clearance when target root carries fitted Parahuman footwear/skin meshes (default true). */
@@ -498,8 +510,156 @@ export interface CanonicalRetargetResult {
   unmappedTargetBones: string[];
   hipsScale: number;
   preservedFingers: boolean;
+  handModeResolved?: { left: 'grip' | 'source' | 'relaxed' | 'neutral'; right: 'grip' | 'source' | 'relaxed' | 'neutral' };
   driftReport?: StageDriftReport;
   stageTracks?: SampledStagePoseTrack[];
+}
+
+/**
+ * Constructs a right-handed 3×3 orthonormal basis `[e0, e1, e2]` (`det = +1`) where `e0` aligns
+ * with `fwd`, `e1` is `sideHint` orthogonalized against `e0`, and `e2 = e0 × e1`.
+ */
+function makeOrthonormalBasis(fwd: Vector3, sideHint: Vector3): Matrix4 | null {
+  if (fwd.lengthSq() < 1e-8) return null;
+  const e0 = fwd.clone().normalize();
+  const e1 = sideHint.clone().addScaledVector(e0, -sideHint.dot(e0));
+  if (e1.lengthSq() < 1e-8) return null;
+  e1.normalize();
+  const e2 = new Vector3().crossVectors(e0, e1);
+  if (e2.lengthSq() < 1e-8) return null;
+  e2.normalize();
+  return new Matrix4().makeBasis(e0, e1, e2);
+}
+
+/**
+ * Computes the unique 3D rotation mapping orthonormal basis `dstBasis` onto `srcBasis` (`src * dst^T`).
+ */
+function basisAlignmentQuat(dstBasis: Matrix4 | null, srcBasis: Matrix4 | null): Quaternion | null {
+  if (!dstBasis || !srcBasis) return null;
+  const rotMat = srcBasis.clone().multiply(dstBasis.clone().transpose());
+  return new Quaternion().setFromRotationMatrix(rotMat).normalize();
+}
+
+/**
+ * Computes an aesthetic, anatomically natural relaxed hand pose (soft index→pinky cascade curl,
+ * fingers lightly adducted together, relaxed thumb resting beside the index knuckle) directly
+ * from any fitted MPFB2 skeleton's rest-pose bone geometry.
+ *
+ * Guarantees characters never walk around with flat mannequin paddles or hyper-extended claw hands
+ * when upstream clips lack animated finger tracks.
+ */
+export function computeRelaxedMpfbHandQuaternions(
+  side: 'l' | 'r',
+  dstByName: Map<string, Bone>,
+  dstRestLocalQ: Map<string, Quaternion>,
+  dstRestWorldQ: Map<string, Quaternion>,
+  dstRestWorldP: Map<string, Vector3>,
+): Record<string, QuatTuple> {
+  const out: Record<string, QuatTuple> = {};
+  const handP = dstRestWorldP.get(`hand_${side}`);
+  const midP = dstRestWorldP.get(`middle_01_${side}`);
+  const idxP = dstRestWorldP.get(`index_01_${side}`);
+  const pnkP = dstRestWorldP.get(`pinky_01_${side}`);
+  if (!handP || !midP || !idxP || !pnkP) return out;
+
+  // Orthonormal hand frame in target rest world space:
+  //   e0 = hand -> middle_01 (finger forward)
+  //   e1 = orthogonalized(index_01 - pinky_01) (pinky -> index across knuckles)
+  //   e2 = e0 × e1 (points INTO palm on Left, OUT of back-of-hand on Right)
+  const e0 = midP.clone().sub(handP).normalize();
+  const spanRaw = idxP.clone().sub(pnkP);
+  const e1 = spanRaw.clone().addScaledVector(e0, -spanRaw.dot(e0)).normalize();
+  const e2 = new Vector3().crossVectors(e0, e1).normalize();
+  // Palm interior normal (pointing out of the palm side into the grip cavity)
+  const palmIn = side === 'l' ? e2.clone() : e2.clone().negate();
+
+  // Vector identity: `(e0 × palmIn) × e0 = +palmIn`, so positive rotation around `flexAxis`
+  // curls every finger directly into the palm interior on BOTH left and right hands!
+  const flexAxis = new Vector3().crossVectors(e0, palmIn).normalize();
+  // Positive rotation around `e2` moves `e0` toward `+e1` (index/thumb side); negative moves toward pinky!
+  const adductAxis = e2.clone();
+
+  const DEG = Math.PI / 180;
+  const applyWorldDelta = (boneName: string, qWorldDelta: Quaternion) => {
+    const lRest = dstRestLocalQ.get(boneName);
+    const wRest = dstRestWorldQ.get(boneName);
+    if (!lRest || !wRest) return;
+    const qLocal = lRest
+      .clone()
+      .multiply(wRest.clone().invert().multiply(qWorldDelta).multiply(wRest))
+      .normalize();
+    out[boneName] = [qLocal.x, qLocal.y, qLocal.z, qLocal.w];
+  };
+
+  // Natural relaxed cascade (calm resting tonus: index loosest -> pinky softest curl)
+  const fingerCurlDeg: Record<'index' | 'middle' | 'ring' | 'pinky', [number, number, number]> = {
+    index: [18, 24, 15],
+    middle: [24, 30, 18],
+    ring: [30, 34, 20],
+    pinky: [36, 38, 22],
+  };
+  // Compensate MPFB2 bind-pose pinky/ring splay gently without crowding adjacent fingers
+  const fingerAdductDeg: Record<'index' | 'middle' | 'ring' | 'pinky', number> = {
+    index: -2.0,
+    middle: 0.0,
+    ring: 2.0,
+    pinky: 4.5,
+  };
+
+  for (const finger of ['index', 'middle', 'ring', 'pinky'] as const) {
+    const curls = fingerCurlDeg[finger];
+    for (let seg = 0; seg < 3; seg++) {
+      const bName = `${finger}_0${seg + 1}_${side}`;
+      if (!dstByName.has(bName)) continue;
+      // Use each finger's own longitudinal axis if available for clean anatomical flexion
+      const p0 = dstRestWorldP.get(bName);
+      const p1 = dstRestWorldP.get(`${finger}_0${seg + 2}_${side}`);
+      const segAxis =
+        p0 && p1 && p1.distanceToSquared(p0) > 1e-8
+          ? new Vector3().crossVectors(p1.clone().sub(p0).normalize(), palmIn).normalize()
+          : flexAxis;
+      const qDelta = new Quaternion().setFromAxisAngle(segAxis, curls[seg] * DEG);
+      if (seg === 0 && fingerAdductDeg[finger] !== 0) {
+        qDelta.premultiply(new Quaternion().setFromAxisAngle(adductAxis, fingerAdductDeg[finger] * DEG));
+      }
+      applyWorldDelta(bName, qDelta);
+    }
+  }
+
+  // Relaxed thumb: bring the wide (~39 deg) bind-pose splay softly alongside the radial edge
+  // of the index knuckle and add a gentle palmar-ulnar curve on thumb_02 / thumb_03 so the
+  // thumb rests calmly beside the fingers without sticking straight out.
+  const t1P = dstRestWorldP.get(`thumb_01_${side}`);
+  const t2P = dstRestWorldP.get(`thumb_02_${side}`);
+  const t3P = dstRestWorldP.get(`thumb_03_${side}`);
+  if (t1P && t2P && t2P.distanceToSquared(t1P) > 1e-8) {
+    const d1 = t2P.clone().sub(t1P).normalize();
+    const goal1 = e0
+      .clone()
+      .multiplyScalar(0.74)
+      .addScaledVector(e1, 0.22)
+      .addScaledVector(palmIn, 0.64)
+      .normalize();
+    const qFull1 = new Quaternion().setFromUnitVectors(d1, goal1);
+    const qT1 = new Quaternion().slerpQuaternions(new Quaternion(), qFull1, 0.75);
+    applyWorldDelta(`thumb_01_${side}`, qT1);
+
+    const d2 = t3P && t3P.distanceToSquared(t2P) > 1e-8 ? t3P.clone().sub(t2P).normalize() : d1;
+    const t2Target = e1.clone().multiplyScalar(-0.45).addScaledVector(palmIn, 0.89).normalize();
+    const t3Target = e1.clone().multiplyScalar(-0.55).addScaledVector(palmIn, 0.83).normalize();
+    const t2Axis = new Vector3().crossVectors(d2, t2Target);
+    const t3Axis = new Vector3().crossVectors(d2, t3Target);
+    if (t2Axis.lengthSq() > 1e-6) {
+      t2Axis.normalize();
+      applyWorldDelta(`thumb_02_${side}`, new Quaternion().setFromAxisAngle(t2Axis, 18 * DEG));
+    }
+    if (t3Axis.lengthSq() > 1e-6) {
+      t3Axis.normalize();
+      applyWorldDelta(`thumb_03_${side}`, new Quaternion().setFromAxisAngle(t3Axis, 16 * DEG));
+    }
+  }
+
+  return out;
 }
 
 /**
@@ -569,6 +729,140 @@ export function retargetCanonicalHumanoid(
     srcRestWorldP.set(b.name, b.getWorldPosition(new Vector3()));
   }
 
+  // Compute full 3D orthonormal hand & forearm rest-alignment rotations (`BSrc * BDst^T`) per side.
+  // Aligns ALL 3 axes (finger-forward, pinky->index knuckle span, and palm normal) so:
+  //   1. Wrists match palm-inward (MPFB2 A-pose) <-> palm-down (SOMA T-pose) roll with 0° twist error.
+  //   2. Forearms match the wrist's pronation/supination plane (eliminates wrist candy-wrapper kinks).
+  //   3. All 15 finger bones per hand inherit their parent palm's exact 3D alignment basis, eliminating
+  //      the 62-74° knuckle dislocation claw bug!
+  const findSrcPos = (cands: readonly string[]): Vector3 | undefined => {
+    for (const c of cands) {
+      const b = srcByExact.get(c) ?? srcByLower.get(c.toLowerCase());
+      if (b) return srcRestWorldP.get(b.name);
+    }
+    return undefined;
+  };
+  const handAlignBySide: Record<'l' | 'r', Quaternion | null> = { l: null, r: null };
+  const forearmAlignBySide: Record<'l' | 'r', Quaternion | null> = { l: null, r: null };
+  for (const side of ['l', 'r'] as const) {
+    const Side = side === 'l' ? 'Left' : 'Right';
+    const sideWord = side === 'l' ? 'left' : 'right';
+
+    const dstForeP = dstRestWorldP.get(`lowerarm_${side}`);
+    const dstHandP = dstRestWorldP.get(`hand_${side}`);
+    const dstMidP = dstRestWorldP.get(`middle_01_${side}`);
+    const dstIdxP = dstRestWorldP.get(`index_01_${side}`);
+    const dstPnkP = dstRestWorldP.get(`pinky_01_${side}`);
+
+    const srcForeP = findSrcPos([`${Side}ForeArm`, `${sideWord}_elbow`, `lowerarm_${side}`, `mixamorig:${Side}ForeArm`, `mixamorig${Side}ForeArm`]);
+    const srcHandP = findSrcPos([`${Side}Hand`, `${sideWord}_wrist`, `hand_${side}`, `mixamorig:${Side}Hand`, `mixamorig${Side}Hand`]);
+    const srcMidP = findSrcPos([`${Side}HandMiddle2`, `${Side}HandMiddle1`, `${sideWord}_middle1`, `middle_01_${side}`, `mixamorig:${Side}HandMiddle1`, `mixamorig${Side}HandMiddle1`]);
+    const srcIdxP = findSrcPos([`${Side}HandIndex2`, `${Side}HandIndex1`, `${sideWord}_index1`, `index_01_${side}`, `mixamorig:${Side}HandIndex1`, `mixamorig${Side}HandIndex1`]);
+    const srcPnkP = findSrcPos([`${Side}HandPinky2`, `${Side}HandPinky1`, `${sideWord}_pinky1`, `pinky_01_${side}`, `mixamorig:${Side}HandPinky1`, `mixamorig${Side}HandPinky1`]);
+
+    const dstSpan = dstIdxP && dstPnkP ? dstIdxP.clone().sub(dstPnkP) : new Vector3(0, 0, 1);
+    const dstHandFwd = dstHandP && dstMidP ? dstMidP.clone().sub(dstHandP) : dstHandP && dstForeP ? dstHandP.clone().sub(dstForeP) : null;
+    const dstHandBasis = dstHandFwd ? makeOrthonormalBasis(dstHandFwd, dstSpan) : null;
+
+    // For fingerless source rigs (SOMA-30, SOMA-23, Mixamo-22), use canonical T-pose +Z thumb/index side
+    const srcSpan = srcIdxP && srcPnkP ? srcIdxP.clone().sub(srcPnkP) : new Vector3(0, 0, 1);
+    const srcHandFwd = srcHandP && srcMidP ? srcMidP.clone().sub(srcHandP) : srcHandP && srcForeP ? srcHandP.clone().sub(srcForeP) : null;
+    const srcHandBasis = srcHandFwd ? makeOrthonormalBasis(srcHandFwd, srcSpan) : null;
+
+    handAlignBySide[side] = basisAlignmentQuat(dstHandBasis, srcHandBasis);
+
+    const dstArmFwd = dstForeP && dstHandP ? dstHandP.clone().sub(dstForeP) : null;
+    const srcArmFwd = srcForeP && srcHandP ? srcHandP.clone().sub(srcForeP) : null;
+    if (dstArmFwd && srcArmFwd) {
+      forearmAlignBySide[side] = basisAlignmentQuat(
+        makeOrthonormalBasis(dstArmFwd, dstSpan),
+        makeOrthonormalBasis(srcArmFwd, srcSpan),
+      );
+    }
+  }
+
+  // Decide per-hand finger mode (`grip` | `source` | `relaxed` | `neutral`):
+  // In `'auto'` mode (default), inspect whether source fingers actually animate across the clip.
+  // Static/frozen SOMA-77 hands or fingerless rigs automatically get our aesthetic relaxed hand pose!
+  const DIGIT_RE = /^(?:thumb|index|middle|ring|pinky)_0[1-3]_([lr])$/i;
+  const requestedHandMode: HandRetargetMode = options.keepDigitsNeutral ? 'neutral' : (options.handMode ?? 'auto');
+  const explicitFingerOverrides = options.fingerQuaternions ?? {};
+
+  const hasExplicitSideGrip = (side: 'l' | 'r'): boolean =>
+    Object.keys(explicitFingerOverrides).some((k) => k.toLowerCase().endsWith(`_${side}`));
+
+  const sourceFingerRulesBySide: Record<'l' | 'r', Bone[]> = { l: [], r: [] };
+  for (const rule of MPFB_CANONICAL_RULES) {
+    const m = DIGIT_RE.exec(rule.target);
+    if (!m) continue;
+    const side = m[1].toLowerCase() as 'l' | 'r';
+    const sb = resolveSourceBoneForRule(rule, srcByExact, srcByLower, isMixamoLegConvention);
+    if (sb) sourceFingerRulesBySide[side].push(sb);
+  }
+
+  // Measure whether source finger tracks actually animate (change > 4° over the clip)
+  const sourceFingersAnimateBySide: Record<'l' | 'r', boolean> = { l: false, r: false };
+  if (requestedHandMode === 'auto' && frameCount >= 2) {
+    const trackByNode = new Map<string, KeyframeTrack>();
+    for (const tr of sourceClip.tracks) {
+      if (!tr.name.endsWith('.quaternion')) continue;
+      const nodeName = tr.name.slice(0, -'.quaternion'.length);
+      trackByNode.set(nodeName, tr);
+      trackByNode.set(nodeName.toLowerCase(), tr);
+    }
+    const q0 = new Quaternion();
+    const qt = new Quaternion();
+    for (const side of ['l', 'r'] as const) {
+      let maxRangeDeg = 0;
+      for (const sb of sourceFingerRulesBySide[side]) {
+        const tr = trackByNode.get(sb.name) ?? trackByNode.get(sb.name.toLowerCase());
+        if (!tr || tr.values.length < 8) continue;
+        q0.set(tr.values[0], tr.values[1], tr.values[2], tr.values[3]).normalize();
+        for (let k = 4; k + 3 < tr.values.length; k += 4) {
+          qt.set(tr.values[k], tr.values[k + 1], tr.values[k + 2], tr.values[k + 3]).normalize();
+          const dot = Math.min(1, Math.abs(q0.dot(qt)));
+          const deg = (2 * Math.acos(dot) * 180) / Math.PI;
+          if (deg > maxRangeDeg) maxRangeDeg = deg;
+        }
+      }
+      sourceFingersAnimateBySide[side] = maxRangeDeg > 4.0;
+    }
+  }
+
+  const handModeResolved: { left: 'grip' | 'source' | 'relaxed' | 'neutral'; right: 'grip' | 'source' | 'relaxed' | 'neutral' } = {
+    left: 'relaxed',
+    right: 'relaxed',
+  };
+  const mergedFingerOverrides: Record<string, QuatTuple> = { ...explicitFingerOverrides };
+  for (const side of ['l', 'r'] as const) {
+    const key = side === 'l' ? 'left' : 'right';
+    if (hasExplicitSideGrip(side)) {
+      handModeResolved[key] = 'grip';
+    } else if (requestedHandMode === 'neutral') {
+      handModeResolved[key] = 'neutral';
+    } else if (requestedHandMode === 'relaxed') {
+      handModeResolved[key] = 'relaxed';
+    } else if (requestedHandMode === 'source') {
+      handModeResolved[key] = sourceFingerRulesBySide[side].length > 0 ? 'source' : 'relaxed';
+    } else {
+      // 'auto': track animated source fingers; default to natural relaxed hand for static/fingerless clips
+      handModeResolved[key] =
+        sourceFingerRulesBySide[side].length > 0 && sourceFingersAnimateBySide[side]
+          ? 'source'
+          : 'relaxed';
+    }
+    if (handModeResolved[key] === 'relaxed') {
+      const relaxed = computeRelaxedMpfbHandQuaternions(
+        side,
+        dstByName,
+        dstRestLocalQ,
+        dstRestWorldQ,
+        dstRestWorldP,
+      );
+      Object.assign(mergedFingerOverrides, relaxed);
+    }
+  }
+
   // Resolve target -> source pairs & per-bone rest-pose alignment rotations (T-pose -> A-pose)
   interface ActiveMapping {
     targetBone: Bone;
@@ -582,14 +876,18 @@ export function retargetCanonicalHumanoid(
   const mappedBones: Record<string, string> = {};
   const unmappedTargetBones: string[] = [];
   const activeMappings: ActiveMapping[] = [];
-  const DIGIT_RE = /^(?:thumb|index|middle|ring|pinky)_0[1-3]_[lr]$/i;
 
   for (const rule of MPFB_CANONICAL_RULES) {
     const dstBone = dstByName.get(rule.target);
     if (!dstBone) continue;
-    const isDigit = DIGIT_RE.test(rule.target);
-    if (isDigit && (options.keepDigitsNeutral || options.fingerQuaternions)) {
-      continue;
+    const digitMatch = DIGIT_RE.exec(rule.target);
+    const isDigit = digitMatch !== null;
+    if (isDigit) {
+      const dSide = digitMatch[1].toLowerCase() as 'l' | 'r';
+      const resolved = dSide === 'l' ? handModeResolved.left : handModeResolved.right;
+      if (resolved !== 'source') {
+        continue;
+      }
     }
     const srcBone = resolveSourceBoneForRule(rule, srcByExact, srcByLower, isMixamoLegConvention);
     if (!srcBone) {
@@ -601,9 +899,23 @@ export function retargetCanonicalHumanoid(
     const sRestQ = srcRestWorldQ.get(srcBone.name)!.clone();
     const dRestQ = dstRestWorldQ.get(dstBone.name)!.clone();
 
-    // Compute rest-limb axis alignment (rotates target rest limb direction onto source rest limb direction)
-    const alignQ = new Quaternion();
-    if (rule.alignAxis && rule.alignChildTarget && rule.alignChildSources) {
+    // Compute rest-limb axis alignment (3D orthonormal basis for hands/forearms/fingers;
+    // shortest-arc limb direction alignment for upperarms/clavicles/legs/feet).
+    let alignQ = new Quaternion();
+    if (rule.target === 'hand_l' && handAlignBySide.l) {
+      alignQ = handAlignBySide.l.clone();
+    } else if (rule.target === 'hand_r' && handAlignBySide.r) {
+      alignQ = handAlignBySide.r.clone();
+    } else if (rule.target === 'lowerarm_l' && forearmAlignBySide.l) {
+      alignQ = forearmAlignBySide.l.clone();
+    } else if (rule.target === 'lowerarm_r' && forearmAlignBySide.r) {
+      alignQ = forearmAlignBySide.r.clone();
+    } else if (isDigit && digitMatch) {
+      const dSide = digitMatch[1].toLowerCase() as 'l' | 'r';
+      if (handAlignBySide[dSide]) {
+        alignQ = handAlignBySide[dSide]!.clone();
+      }
+    } else if (rule.alignAxis && rule.alignChildTarget && rule.alignChildSources) {
       const dstChild = dstByName.get(rule.alignChildTarget);
       let srcChild: Bone | undefined;
       for (const sc of rule.alignChildSources) {
@@ -683,8 +995,9 @@ export function retargetCanonicalHumanoid(
       if (dstByName.has(tw)) trackedBones.add(tw);
     }
   }
-  const fingerOverrides = options.fingerQuaternions ?? {};
-  const preservedFingers = Object.keys(fingerOverrides).length > 0 || options.keepDigitsNeutral === true;
+  const fingerOverrides = mergedFingerOverrides;
+  const preservedFingers =
+    Object.keys(fingerOverrides).length > 0 || options.keepDigitsNeutral === true || requestedHandMode !== 'source';
   for (const fname of Object.keys(fingerOverrides)) {
     if (dstByName.has(fname)) trackedBones.add(fname);
   }
@@ -862,6 +1175,7 @@ export function retargetCanonicalHumanoid(
     unmappedTargetBones,
     hipsScale: r3(hipsScale),
     preservedFingers,
+    handModeResolved,
     driftReport,
     stageTracks: options.trackDrift !== false ? stageTracks : undefined,
   };

@@ -1277,6 +1277,10 @@ export async function handleMotion(
             fps,
             clipName: srcClip.name,
             keepDigitsNeutral: params.keepDigitsNeutral === true,
+            handMode:
+              params.handMode === 'relaxed' || params.handMode === 'source' || params.handMode === 'neutral' || params.handMode === 'auto'
+                ? params.handMode
+                : 'auto',
             fingerQuaternions,
             applySoleClearance: params.applySoleClearance !== false,
             applyGarmentClearance: params.applyGarmentClearance !== false,

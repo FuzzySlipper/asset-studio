@@ -270,7 +270,7 @@ describe('Step 1C canonical SOMA-30 / SOMA-77 -> mpfb-123 bridge & additive laye
       parsed.clip,
       targetRoot,
       targetSkel,
-      { fps: 30, clipName: 'Soma77_Test', applySoleClearance: false, applyGarmentClearance: false },
+      { fps: 30, clipName: 'Soma77_Test', handMode: 'source', applySoleClearance: false, applyGarmentClearance: false },
     );
 
     expect(res.mappedBones.pelvis).toBe('Hips');
@@ -280,6 +280,14 @@ describe('Step 1C canonical SOMA-30 / SOMA-77 -> mpfb-123 bridge & additive laye
     expect(res.mappedBones.spine_03).toBe('Chest');
     expect(res.mappedBones.spine_04).toBe('Chest');
     expect(res.driftReport?.checkpoints.length).toBeGreaterThanOrEqual(1);
+
+    // Verify zero knuckle dislocation claw bug when retargeting T-pose SOMA-77 fingers onto A-pose MPFB2!
+    const idxTrack = res.clip.tracks.find((t) => t.name === 'index_01_l.quaternion')!;
+    expect(idxTrack).toBeDefined();
+    const restIdxQ = targetSkel.getBoneByName('index_01_l')!.quaternion.clone().normalize();
+    const bakedIdxQ = new Quaternion(idxTrack.values[0], idxTrack.values[1], idxTrack.values[2], idxTrack.values[3]).normalize();
+    const knuckleBreakDeg = (2 * Math.acos(Math.min(1, Math.abs(restIdxQ.dot(bakedIdxQ)))) * 180) / Math.PI;
+    expect(knuckleBreakDeg).toBeLessThan(1.0);
 
     // Verify T-pose frame 0 aligns A-pose upperarm_l straight out horizontally (+X, |dy| < 0.04 m)!
     const mixer = new AnimationMixer(targetRoot);
@@ -403,5 +411,41 @@ describe('Step 1C canonical SOMA-30 / SOMA-77 -> mpfb-123 bridge & additive laye
     expect(upper.tracks.some((t) => t.name === 'pelvis.position')).toBe(false);
     expect(upper.tracks.some((t) => t.name === 'thigh_l.quaternion')).toBe(false);
     expect(upper.tracks.some((t) => t.name === 'upperarm_r.quaternion')).toBe(true);
+  });
+
+  it('defaults static/fingerless clips to an anatomical relaxed hand cascade (no claw hands or flat paddles)', () => {
+    const parsed = parseBvhToClip(SAMPLE_SOMA_77_BVH, { clipName: 'Soma77_RelaxedDefault' });
+    const { root: targetRoot, skeleton: targetSkel } = buildTargetMpfbSkeleton();
+
+    // Default handMode='auto' detects static/frozen fingers and applies natural relaxed hand curl
+    const res = retargetCanonicalHumanoid(
+      parsed.root,
+      parsed.skeleton,
+      parsed.clip,
+      targetRoot,
+      targetSkel,
+      { fps: 30, applySoleClearance: false, applyGarmentClearance: false },
+    );
+
+    expect(res.handModeResolved).toEqual({ left: 'relaxed', right: 'relaxed' });
+
+    const deltaDeg = (boneName: string): number => {
+      const tr = res.clip.tracks.find((t) => t.name === `${boneName}.quaternion`)!;
+      expect(tr).toBeDefined();
+      const restQ = targetSkel.getBoneByName(boneName)!.quaternion.clone().normalize();
+      const bakedQ = new Quaternion(tr.values[0], tr.values[1], tr.values[2], tr.values[3]).normalize();
+      return (2 * Math.acos(Math.min(1, Math.abs(restQ.dot(bakedQ)))) * 180) / Math.PI;
+    };
+
+    // Natural relaxed cascade: index < middle < ring < pinky, all gentle (10..40 deg, never 65-75 deg claws!)
+    const idxDeg = deltaDeg('index_01_r');
+    const midDeg = deltaDeg('middle_01_r');
+    const ringDeg = deltaDeg('ring_01_r');
+    const pnkDeg = deltaDeg('pinky_01_r');
+    expect(idxDeg).toBeGreaterThan(10);
+    expect(idxDeg).toBeLessThan(midDeg);
+    expect(midDeg).toBeLessThan(ringDeg);
+    expect(ringDeg).toBeLessThan(pnkDeg);
+    expect(pnkDeg).toBeLessThan(40);
   });
 });

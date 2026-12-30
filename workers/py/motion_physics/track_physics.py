@@ -794,6 +794,42 @@ def run_mujoco_pd_fallback(
     return tracked, metrics
 
 
+def _smooth_wrist_rotations(
+    clip: CanonicalSoma23Clip,
+    cutoff_hz: float = 5.0,
+) -> None:
+    """
+    Applies a gentle zero-phase Butterworth low-pass filter ONLY to the left/right wrist
+    local rotations (`LeftHand`, `RightHand`) in place, removing the ~4-7°/frame buzz from
+    ProtoMotions' weak 6 N·m wrist actuators without touching torso, arm, or leg physics.
+    """
+    T = clip.local_quats_xyzw.shape[0]
+    if cutoff_hz <= 0.0 or T < 12 or clip.fps <= cutoff_hz * 2.2:
+        return
+    try:
+        from scipy.signal import butter, filtfilt
+    except Exception:
+        return
+
+    b, a = butter(2, cutoff_hz / (0.5 * clip.fps), btype="low")
+    for wrist_name, parent_name in (("LeftHand", "LeftForeArm"), ("RightHand", "RightForeArm")):
+        wi = SOMA23_NAMES.index(wrist_name)
+        pi = SOMA23_NAMES.index(parent_name)
+        lq = clip.local_quats_xyzw[:, wi].copy()
+        for t in range(1, T):
+            if np.dot(lq[t], lq[t - 1]) < 0:
+                lq[t] *= -1.0
+        padlen = min(T - 1, 9)
+        sm = np.empty_like(lq)
+        for k in range(4):
+            sm[:, k] = filtfilt(b, a, lq[:, k], padlen=padlen)
+        norms = np.linalg.norm(sm, axis=-1, keepdims=True)
+        sm = sm / np.where(norms < 1e-12, 1.0, norms)
+        clip.local_quats_xyzw[:, wi] = sm
+        rp = Rotation.from_quat(clip.global_quats_xyzw[:, pi])
+        clip.global_quats_xyzw[:, wi] = (rp * Rotation.from_quat(sm)).as_quat()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Step 3 physics-grounded motion tracking kernel")
     parser.add_argument("input", help="Input motion (.npz, .bvh, .soma.json, or .glb)")
@@ -808,6 +844,7 @@ def main() -> int:
     parser.add_argument("--source-npz", default="", help="Optional Kimodo SOMA-77 .npz (auto-detected if input is .npz)")
     parser.add_argument("--protomotions-root", default="", help="Path to NVlabs/ProtoMotions checkout")
     parser.add_argument("--checkpoint", default="", help="Path to ProtoMotions tracker checkpoint (.ckpt)")
+    parser.add_argument("--wrist-smooth-hz", type=float, default=5.0, help="Zero-phase wrist low-pass cutoff Hz (0 disables; default: 5.0)")
     parser.add_argument("--fps", type=float, default=30.0, help="Fallback FPS for NPZ/GLB")
     args = parser.parse_args()
 
@@ -844,6 +881,9 @@ def main() -> int:
         )
     else:
         tracked, track_metrics = run_mujoco_pd_fallback(clip)
+
+    if args.wrist_smooth_hz > 0:
+        _smooth_wrist_rotations(tracked, cutoff_hz=args.wrist_smooth_hz)
 
     soma_out = out_dir / f"{clip.name}_physics.soma.json"
     write_soma23_as_soma_json(tracked, soma_out, source_meta=f"motion-physics:{args.mode}")

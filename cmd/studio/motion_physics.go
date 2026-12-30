@@ -286,6 +286,8 @@ func runMotionPhysics(args []string) error {
 	impactTimes := fs.String("impact-times", "", "Comma-separated impact timestamps in seconds")
 	additiveSpec := fs.String("additive-spec", "", "Optional motion-spec/1 additive layer applied after physics")
 	fingerRig := fs.String("finger-rig", "", "Optional weapon-rig/1 finger grip applied after physics")
+	handPose := fs.String("hand-pose", "auto", "Finger policy: auto (animated source or relaxed default) | relaxed | source | neutral")
+	wristSmoothHz := fs.Float64("wrist-smooth-hz", 5.0, "Zero-phase low-pass cutoff (Hz) for physics-tracked wrists (0 disables)")
 	massKg := fs.Float64("mass-kg", 75, "Body mass (kg) for inverse-dynamics A/B audit")
 	fps := fs.Float64("fps", 30, "Target FPS")
 	abReport := fs.Bool("ab-report", false, "Run full Step 3 Controlled A/B comparison (BEFORE vs AFTER audit-glb + physics-audit)")
@@ -299,7 +301,8 @@ func runMotionPhysics(args []string) error {
 		fmt.Println(`usage: studio motion physics <clip.npz|.bvh|.soma.json|.glb> [--out tracked.glb] [--out-dir DIR]
   [--mode protomotions|mujoco-pd] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig char.glb]
   [--source-bvh orig.bvh] [--source-npz orig.npz] [--station ID] [--impact-times t1,t2]
-  [--additive-spec tweak.motion.json] [--finger-rig weapon-rig.json] [--mass-kg 75] [--fps 30]
+  [--additive-spec tweak.motion.json] [--finger-rig weapon-rig.json]
+  [--hand-pose auto|relaxed|source|neutral] [--wrist-smooth-hz 5.0] [--mass-kg 75] [--fps 30]
   [--ab-report] [--critique-out DIR] [--python /path/to/python] [--json]
 
   Step 3 physics-grounded motion tracking: tracks a kinematic SOMA motion through
@@ -323,6 +326,8 @@ func runMotionPhysics(args []string) error {
 		"--impact-times": true, "-impact-times": true,
 		"--additive-spec": true, "-additive-spec": true,
 		"--finger-rig": true, "-finger-rig": true,
+		"--hand-pose": true, "-hand-pose": true,
+		"--wrist-smooth-hz": true, "-wrist-smooth-hz": true,
 		"--mass-kg": true, "-mass-kg": true,
 		"--fps": true, "-fps": true,
 		"--critique-out": true, "-critique-out": true,
@@ -365,6 +370,7 @@ func runMotionPhysics(args []string) error {
 		"--out-dir", workDir,
 		"--mode", *mode,
 		"--fps", fmt.Sprintf("%.3f", *fps),
+		"--wrist-smooth-hz", fmt.Sprintf("%.3f", *wristSmoothHz),
 	}
 	if *sourceBvh != "" {
 		absB, _ := filepath.Abs(*sourceBvh)
@@ -430,6 +436,9 @@ func runMotionPhysics(args []string) error {
 			if *fingerRig != "" {
 				absFR, _ := filepath.Abs(*fingerRig)
 				params["fingerRigPath"] = absFR
+			}
+			if strings.TrimSpace(*handPose) != "" {
+				params["handMode"] = strings.TrimSpace(*handPose)
 			}
 			var parsed map[string]any
 			if rerr := worker.Call(ctx, "motion.retarget", params, &parsed); rerr != nil {
