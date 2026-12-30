@@ -85,7 +85,8 @@ const blendTime = (cue: HandIntent) =>
 const targeted = (cue: HandIntent) =>
   !!(cue.anchor || cue.position || cue.rotation || cue.mode === 'support' || cue.mode === 'reach');
 
-type PropOwners = Map<Object3D, { side: Side; parked?: Frame }>;
+// Wrist identity distinguishes two actors using the same side.
+type PropOwners = Map<Object3D, { wrist: Bone; parked?: Frame }>;
 function handController(
   rig: HandIntentRig,
   side: Side,
@@ -147,14 +148,14 @@ function handController(
     const prop = cue.mode === 'hold' && cue.prop ? lookup(cue.prop) : undefined;
     if (old?.prop && old.prop !== prop) {
       if (cue.mode === 'free') props.delete(old.prop);
-      else props.set(old.prop, { side, parked: relative(old.prop) });
+      else props.set(old.prop, { wrist, parked: relative(old.prop) });
     }
     if (prop) {
       const owner = props.get(prop);
       // Two independent rigid attachments would make the transform depend on evaluation order.
-      if (owner && owner.side !== side && !owner.parked)
+      if (owner && owner.wrist !== wrist && !owner.parked)
         throw new Error('Release ' + prop.name + ' before changing hands');
-      props.set(prop, { side });
+      props.set(prop, { wrist });
     }
     const entry: HandIntentReport = {
       side,
@@ -227,6 +228,23 @@ function handController(
   return { arm, helpers, fingers, sample, change, active: () => state?.cue };
 }
 
+type Controller = ReturnType<typeof handController>;
+function sampleHands(time: number, controllers: Iterable<Controller>, props: PropOwners) {
+  for (const [node, owner] of props) if (owner.parked) put(node, owner.parked);
+  // Existing drivers move their objects before other hands follow.
+  const list = [...controllers];
+  for (const c of list) if (c.active()?.prop) c.sample(time);
+  for (const c of list) if (!c.active()?.prop) c.sample(time);
+}
+
+function changeHands(changes: readonly { controller: Controller; cue: HandIntent }[]) {
+  // Both poses are now current. Detach before acquiring, irrespective
+  // of callback order, without reparenting the object or losing a frame.
+  for (const { controller, cue } of changes) if (isFree(cue)) controller.change(cue);
+  for (const { controller, cue } of changes) if (!isFree(cue) && cue.prop) controller.change(cue);
+  for (const { controller, cue } of changes) if (!isFree(cue) && !cue.prop) controller.change(cue);
+}
+
 function intentSystem(
   rig: HandIntentRig,
   lookup: (name: string) => Object3D,
@@ -241,18 +259,9 @@ function intentSystem(
   }
   function evaluate(t: number, batch: readonly HandIntent[] = []) {
     rig.root.updateMatrixWorld(true);
-    for (const [node, owner] of props) if (owner.parked) put(node, owner.parked);
-    // Resolve a moving prop before a support that depends on it, even
-    // if the support was the first side to receive a command.
-    const [a, b] = controllers.values();
-    const follows = b?.active()?.prop && a?.active()?.anchor === b.active()?.prop;
-    if (follows) b.sample(t);
-    a?.sample(t);
-    if (!follows) b?.sample(t);
-    // Both hands see the old prop placement before a same-frame transfer.
-    for (const cue of batch) if (isFree(cue)) get(cue.side).change(cue);
-    for (const cue of batch) if (cue.prop) get(cue.side).change(cue);
-    for (const cue of batch) if (!isFree(cue) && !cue.prop) get(cue.side).change(cue);
+    const changes = batch.map((cue) => ({ controller: get(cue.side), cue }));
+    sampleHands(t, controllers.values(), props);
+    changeHands(changes);
   }
   return { get, evaluate, active: (side: Side) => controllers.get(side)?.active() };
 }
@@ -264,48 +273,112 @@ export type HandCommand = Omit<HandIntent, 'timeSec'>;
  * result first, since Three can skip writing constant-valued channels.
  * Use a monotonic simulation clock and reset before discontinuous seeks. */
 export function createHandIntentController(rig: HandIntentRig) {
-  function lookup(name: string) {
-    const node = rig.skeleton.getBoneByName(name) ?? rig.root.getObjectByName(name);
-    if (!node) throw new Error('Hand intent cannot find ' + name + ' on the playback rig');
+  const single = createHandIntentGroup({ self: rig });
+  return {
+    update(timeSec: number, updateBody: () => void, changes: readonly HandCommand[] = []) {
+      single.update(
+        timeSec,
+        updateBody,
+        changes.map((c) => ({ ...c, actor: 'self' })),
+      );
+    },
+    current: (side: Side) => single.current('self', side),
+    reset: single.reset,
+  };
+}
+
+export interface ActorHand {
+  actor: string;
+  side: Side;
+}
+export type ActorHandCommand = HandCommand & ActorHand;
+
+/** One simulation clock and one driver per shared object. Bone names
+ * remain local to each rig, including when both participants use hand_r. */
+export function createHandIntentGroup(
+  actors: Readonly<Record<string, HandIntentRig>>,
+  shared: Readonly<Record<string, Object3D>> = {},
+) {
+  const props: PropOwners = new Map();
+  const hands = new Map<string, Controller>();
+  const wrists = new Map<Object3D, ActorHand>();
+  const saved = new Map<Object3D, Frame>();
+  const key = (actor: string, side: Side) => actor + '/' + side;
+  function watch(node: Object3D) {
+    if (!saved.has(node)) saved.set(node, { p: node.position.clone(), q: node.quaternion.clone() });
+  }
+  function lookup(actor: string, name: string) {
+    const rig = actors[actor];
+    const node = rig?.skeleton.getBoneByName(name) ?? shared[name] ?? rig?.root.getObjectByName(name);
+    // A missing participant must not cause a pickup on the other skeleton.
+    if (!rig || !node) throw new Error('Hand intent cannot find ' + name + ' on ' + actor);
     return node;
   }
-  const saved = new Map<Object3D, Frame>();
-  let system = intentSystem(rig, lookup, Infinity);
-  function watch(node: Object3D) {
-    if (!saved.has(node)) saved.set(node, { p: new Vector3(), q: new Quaternion() });
+  function get(actor: string, side: Side, timeSec: number) {
+    const id = key(actor, side);
+    let c = hands.get(id);
+    if (!c) {
+      const wrist = lookup(actor, 'hand_' + side.toLowerCase());
+      c = handController(actors[actor], side, (name) => lookup(actor, name), undefined, Infinity, props);
+      c.arm.forEach(watch);
+      c.fingers.forEach(watch);
+      hands.set(id, c);
+      wrists.set(wrist, { actor, side });
+      c.sample(timeSec);
+    }
+    return c;
+  }
+  function refresh() {
+    for (const rig of Object.values(actors)) rig.root.updateWorldMatrix(true, true);
   }
   function restore() {
     for (const [node, frame] of saved) {
       node.position.copy(frame.p);
       node.quaternion.copy(frame.q);
     }
-    if (saved.size) rig.root.updateMatrixWorld(true);
+    if (saved.size) {
+      refresh();
+      for (const o of props.keys()) o.updateWorldMatrix(true, true);
+    }
   }
   return {
-    update(timeSec: number, updateBody: () => void, changes: readonly HandCommand[] = []) {
+    update(
+      timeSec: number,
+      updateBodies: () => void,
+      changes: readonly ActorHandCommand[] | (() => readonly ActorHandCommand[]) = [],
+    ) {
       restore();
-      updateBody();
-      const cues = changes.map((command) => {
-        const controller = system.get(command.side);
-        controller.arm.forEach(watch);
-        controller.fingers.forEach(watch);
-        if (command.prop) watch(lookup(command.prop));
-        return { ...command, timeSec };
-      });
+      updateBodies();
+      refresh();
       for (const [node, frame] of saved) {
         frame.p.copy(node.position);
         frame.q.copy(node.quaternion);
       }
-      system.evaluate(timeSec, cues);
+      // Contact queries must see the *current* held prop and the solved
+      // support, even when the body mixer keyed the prop back at rest.
+      sampleHands(timeSec, hands.values(), props);
+      const batch = (typeof changes === 'function' ? changes() : changes).map(({ actor, ...command }) => {
+        const controller = get(actor, command.side, timeSec);
+        if (command.prop) watch(lookup(actor, command.prop));
+        return { controller, cue: { ...command, timeSec } };
+      });
+      changeHands(batch);
     },
-    current(side: Side) {
-      const cue = system.active(side);
+    current(actor: string, side: Side) {
+      const cue = hands.get(key(actor, side))?.active();
       return cue ? { ...cue } : undefined;
+    },
+    owner(node: Object3D) {
+      const owner = props.get(node);
+      const hand = owner && !owner.parked ? wrists.get(owner.wrist) : undefined;
+      return hand ? { ...hand } : undefined;
     },
     reset() {
       restore();
       saved.clear();
-      system = intentSystem(rig, lookup, Infinity);
+      hands.clear();
+      wrists.clear();
+      props.clear();
     },
   };
 }

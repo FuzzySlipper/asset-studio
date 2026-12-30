@@ -117,6 +117,45 @@ function step(simTime: number, dt: number, changes: HandCommand[] = []) {
 
 Use a monotonically increasing simulation clock across clip changes. `hands.current('R')` exposes the active command. `hands.reset()` restores the underlying body and clears ownership. After discontinuous seeks rebuild state from the relevant cue history, or use the baked clip for random access. This API handles a single actor's hands. Game code decides when an interaction starts, whether to interrupt it and where a released object goes next.
 
+## Two actors and one prop
+
+Use `createHandIntentGroup` to run several fitted actors on the same monotonic clock. Each actor keeps its own bone names. Register the actual prop once. Two right hands have different identities, even when both skeletons call the wrist `hand_r`.
+
+```ts
+import { createHandIntentGroup, createPropHandoff } from '@asset-studio/motion';
+
+const from = { actor: 'giver', side: 'R' } as const;
+const to = { actor: 'receiver', side: 'R' } as const;
+const hands = createHandIntentGroup({ giver, receiver }, { Cup: cup });
+const offer = createPropHandoff({
+  prop: 'Cup', from, to, secureSec: 0.22, deadlineSec: offerStartSec + 2,
+});
+
+// At the giver's fitted pickup pose
+hands.update(pickupSec, advanceBodies, [{ ...from, mode: 'hold', prop: 'Cup' }]);
+
+// On each subsequent tick, including during the shared grip
+function step(t: number, updateBodies: () => void, cancel: boolean) {
+  hands.update(t, updateBodies, () => {
+    if (t < offerStartSec) return [];
+    return offer.advance(t, {
+      owner: hands.owner(cup),
+      ready: receiverWilling && handAvailable && bothGripsInContact(),
+      cancel,
+    });
+  });
+}
+```
+
+`giver` and `receiver` are `{ root, skeleton }` pairs. Supply the unmodified body motion in `updateBodies`. The group applies existing holds and supports before calling the function that returns new commands. This lets `bothGripsInContact` inspect the actual prop and both solved poses on this tick. The caller owns the reach paths, grip fit, willingness and availability decisions. Reserve the receiving hand for this action through support.
+
+- On first contact the receiver supports the prop and follows its movement. The giver still drives it.
+- A broken contact resets the confirmation time. Cancellation, a missed absolute deadline or loss of the original owner ends the offer. If the giver still holds the object, the giver can retract it or keep carrying it.
+- At confirmation the group releases the giver and acquires the receiver in one update. The prop keeps its parent and world pose. The default 0.16 s blend eases the supported arm back to its body motion. Use `blendSec: 0` for coordinated paths that already match position, orientation and velocity.
+- Use `offer.phase` and `offer.decidedAt` to schedule the follow-through. For placement, issue `{ ...to, mode: 'release' }` at surface contact after a successful transfer. Start a new offer for the next exchange. After a discontinuous seek reset the group and replay the interaction with a fresh offer.
+
+The [two-person cup study](../../packages/motion/studies/motionbricks/README.md#two-person-cup-handoff) includes a skinned grip check, a delayed catch, cancellation and a verifier for the exported scene. This API lives in the TypeScript playback and authoring layer. The existing sequence JSON still addresses a single actor.
+
 ## Between clips
 
 Inspect the source tracks at the seam first. An absent finger channel and a fully keyed return to a generic pose need different treatment.

@@ -194,5 +194,5 @@ export function service(scene: T.Scene, layout: DrinkStation) {
     pos.needsUpdate = true;
     surface.computeVertexNormals();
   }
-  return { prop, play, liquid };
+  return { prop, play, liquid, bowl };
 }

@@ -52,6 +52,16 @@ export async function exportDrink(
   for (const [i, eye] of eyes.entries())
     clip.tracks.push(new T.QuaternionKeyframeTrack(eye.name + '.quaternion', times, rotations[i]));
   clip.tracks.push(new T.NumberKeyframeTrack(face.name + '.morphTargetInfluences', times, shapes));
+  clip.tracks.push(liquidTrack(liquid, times, levels));
+  scene.updateMatrixWorld(true);
+  return (await new GLTFExporter().parseAsync(scene, {
+    binary: true,
+    animations: [clip],
+    trs: true,
+  })) as ArrayBuffer;
+}
+
+export function liquidTrack(liquid: T.Mesh, times: number[], levels: number[]) {
   // The liquid is a plane in cup space. Store its intercept and two
   // slopes as morph weights so it stays horizontal through the sip.
   const geometry = liquid.geometry;
@@ -66,11 +76,5 @@ export async function exportDrink(
     },
   );
   liquid.updateMorphTargets();
-  clip.tracks.push(new T.NumberKeyframeTrack(liquid.name + '.morphTargetInfluences', times, levels));
-  scene.updateMatrixWorld(true);
-  return (await new GLTFExporter().parseAsync(scene, {
-    binary: true,
-    animations: [clip],
-    trs: true,
-  })) as ArrayBuffer;
+  return new T.NumberKeyframeTrack(liquid.name + '.morphTargetInfluences', times, levels);
 }

@@ -165,6 +165,42 @@ On the original man, the exported 60 Hz clip sampled at 120 Hz showed less than 
 
 Rusty Engine d81e8d7b8 retained 194 of the 196 animation channels in this example. Body and cup transforms sampled within 0.001 mm of the Studio player. The native clip decoder skips the two morph channels for the face and liquid. See rusty-engine task #13223.
 
+## Two-person cup handoff
+
+Start from the seated drink bank above. Both bodies sample the quiet part of their own `Drink_55_slow_L` take. The exchange starts and ends seated. The [group hand controller](../../../../docs/motion/hand-layer.md#two-actors-and-one-prop) advances both characters, applies the current hold and any supporting arm, then evaluates contact before switching control.
+
+```sh
+"$ESBUILD" exchange-bake.ts --bundle --platform=node --format=esm --outfile="$OUT/exchange-bake.mjs"
+node "$OUT/exchange-bake.mjs" "$PEOPLE" "$OUT/drink" "$RULES" "$OUT/exchange"
+node exchange-preview.mjs "$PEOPLE" "$OUT/exchange" "$OUT/handoff.html"
+```
+
+Open `handoff.html` locally in a WebGL2 browser. **Inspect grip** pauses at contact or withdrawal with two simultaneous views. Use the arrow buttons to step at 60 Hz. The status line distinguishes the single driver from a second hand in contact. Select a single camera to orbit and zoom. **Save GLB** exports a self-contained scene with two prefixed skeletons, chairs, table, exactly one cup, expressions and a liquid surface. The surrounding room and lighting belong to the player. This scene is for playback and inspection. Its prefixed joint names differ from a single-body runtime pack.
+
+For verification, save the GLBs into the same directory as their `*.exchange.json` files. Each sidecar includes participant IDs, fitted grip heights, lip vertex IDs, event times and per-frame ownership. The verifier measures the animation reloaded from the GLB. It takes only timing, identities, landmark IDs and ownership labels from the sidecar.
+
+```sh
+"$ESBUILD" verify-exchange.ts --bundle --platform=node --format=esm --outfile="$OUT/verify-exchange.mjs"
+node "$OUT/verify-exchange.mjs" "$OUT/exchange" '' 120 > "$OUT/exchange/audit.json"
+jq '.[] | {name,ok,owners,overlapSec,checks}' "$OUT/exchange/audit.json"
+```
+
+Each command accepts a trial name substring as a filter. Put it last for the bake and player. For verification it replaces the empty string before the sampling rate.
+
+| Trial | First shared grip | Decision | Final location |
+| --- | ---: | ---: | --- |
+| Man offers to woman | 3.350 s | 3.583 s | Receiver's side |
+| Receiver starts 0.82 s late | 4.167 s | 4.400 s | Receiver's side |
+| Woman declines | None | 3.350 s | Original spot |
+| Keeper offers to maid | 3.350 s | 3.583 s | Receiver's side |
+| Woman offers to man | 3.350 s | 3.583 s | Receiver's side |
+
+`exchange.ts` defines the 664 mm round table, placements, clock and 86 × 172 mm beaker. The taller vessel provides room for two full grips. `exchange-actor.ts` fits each right hand to the cylinder and measures the height of the deformed grip to allocate upper and lower bands. The free arm stays on the lap. Both reaches clear the table edge before opening around the cup. `exchange-bake.ts` runs a single path through pickup, offer and either the sip or a return. The receiver can support only when both wrists are within 2 mm of target, each closed grasp has palm, thumb and finger vertices within 4 mm of the wall, and the deepest sampled penetration is under 1 mm. A 0.22 s uninterrupted requirement takes 14 intervals at 60 Hz. The subsequent action starts from the actual decision time.
+
+Across all five exported scenes sampled at 120 Hz, the closest sampled arm or hand vertex cleared the tabletop by 7.87 mm. Without the pullback on the way to and from the lap, the fingers passed up to 24 mm inside the top. The largest wrist-to-cup displacement while loaded or supporting was 0.051 mm. The four accepted takes had at least 14.14 mm between the bounded hand surfaces, 0.17 mm or less cup travel per sample at transfer, and a lip-to-rim gap under 0.69 mm throughout the sip window. The declined take never gave the receiver ownership.
+
+The verifier checks the order and timing against ownership annotations, measures arm and hand vertices against analytic furniture and vessel proxies, and bounds the gap between triangles whose vertices are all assigned to the active hands. A positive bound rules out overlap for those triangles at the sample. For efficiency it reports hand separation only within 50 mm. It does not cover every garment, the pedestal, continuous collision between samples, grip force, friction or fluid simulation. The seat layout and reach curves are authored for this station. New bodies need a fitted bank and another audit.
+
 ## Check turn and landing slip
 
 Measure the whole sequence, including the frames before and after the shoe is fully planted. `verify.ts` skins the actual boot vertices at every sample. Each vertex gets its own horizontal origin when it enters a height band and loses that origin when it leaves. The largest displacement of one continuously low vertex anywhere in the take is the drift for that band. This works independently of the predicted labels and the fitted clip's declared locks. The estimator assumes the stationary floor of this study. It cannot establish contact force.

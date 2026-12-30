@@ -19,8 +19,10 @@ import { auditHandIntents } from '../src/authoring/hand-intent-audit.js';
 import {
   bakeHandIntents,
   createHandIntentController,
+  createHandIntentGroup,
   type HandIntentReport,
 } from '../src/authoring/hand-intent.js';
+import { createPropHandoff } from '../src/authoring/prop-handoff.js';
 import { type MotionSequenceSpec, validateMotionSequenceSpec } from '../src/authoring/foundry-schemas.js';
 
 function fixture() {
@@ -355,5 +357,152 @@ describe('persistent hand intent', () => {
           .ok,
       ).toBe(false);
     }
+  });
+});
+
+describe('two actors sharing one prop', () => {
+  const from = { actor: 'giver', side: 'R' } as const;
+  const to = { actor: 'receiver', side: 'R' } as const;
+  const prop = 'Cup';
+  const plan = { from, to, prop, secureSec: 0.2, deadlineSec: 2 };
+  function pair() {
+    const giver = fixture(),
+      receiver = fixture();
+    const table = new Group();
+    table.rotation.y = -0.4;
+    table.position.set(-0.25, 0, 0.11);
+    const cup = new Group();
+    cup.name = prop;
+    cup.position.set(0, 1.04, 0.34);
+    cup.rotation.y = 0.63;
+    table.add(cup);
+    receiver.root.rotation.y = Math.PI;
+    receiver.root.position.set(-0.48, 0, 0.78);
+    const start = cup.getWorldPosition(new V());
+    const group = createHandIntentGroup({ receiver, giver }, { Cup: cup });
+    const handoff = createPropHandoff(plan);
+    const wrist = receiver.skeleton.getBoneByName('hand_r')!;
+    const where = () => cup.getWorldPosition(new V());
+    const support = () => cup.worldToLocal(wrist.getWorldPosition(new V()));
+    const sample = (ready: boolean, cancel = false) => ({ owner: group.owner(cup), ready, cancel });
+    group.update(0, () => {}, [{ ...from, mode: 'hold', prop }]);
+    return { group, handoff, giver, receiver, cup, sample, start, where, support };
+  }
+  it('moves one cup between two right hands on transformed rigs, even with the receiver listed first', () => {
+    const { group, handoff, giver, receiver, cup, sample, start, where, support } = pair();
+    expect(group.owner(giver.cup)).toBeUndefined();
+    expect(group.owner(receiver.cup)).toBeUndefined();
+    const parent = cup.parent;
+    const update = (t: number) =>
+      group.update(
+        t,
+        () => {
+          giver.body.position.x = 0.05 * t;
+          // An incoming clip with a different pose must not steal the held cup.
+          receiver.body.position.x = -0.02 * t;
+          cup.position.x = 0.25;
+        },
+        () => {
+          expect(where().x).toBeCloseTo(start.x + 0.05 * t, 6);
+          return handoff.advance(t, sample(true)).reverse();
+        },
+      );
+    update(0.3);
+    const anchor = support(),
+      before = cup.getWorldQuaternion(new Q());
+    expect(group.current(to.actor, to.side)?.mode).toBe('support');
+    update(0.42);
+    expect(group.owner(cup)).toEqual(from);
+    expect(support().distanceTo(anchor)).toBeLessThan(0.00001);
+    update(0.5);
+    expect(group.owner(cup)).toEqual(to);
+    expect(handoff.decidedAt).toBe(0.5);
+    expect(cup.parent).toBe(parent);
+    expect(where().distanceTo(start.clone().add(new V(0.025, 0, 0)))).toBeLessThan(0.00001);
+    expect(cup.getWorldQuaternion(new Q()).angleTo(before)).toBeLessThan(0.00001);
+    expect(support().distanceTo(anchor)).toBeLessThan(0.00001);
+    group.update(0.75, () => {});
+    const loaded = where();
+    group.update(0.8, () => {
+      giver.body.position.y = 0.4;
+      receiver.body.position.y = 0.07;
+    });
+    expect(
+      where()
+        .sub(loaded)
+        .distanceTo(new V(0, 0.07, 0)),
+    ).toBeLessThan(0.00001);
+    expect(handoff.advance(0.8, sample(false, true))).toEqual([]);
+    group.update(0.9, () => {}, [{ ...to, mode: 'release', blendSec: 0 }]);
+    const parked = where();
+    group.update(1, () => {
+      receiver.body.position.y = 0.19;
+      cup.position.x = 0.8;
+    });
+    expect(group.owner(cup)).toBeUndefined();
+    expect(where().distanceTo(parked)).toBeLessThan(0.00001);
+    group.reset();
+    expect(group.current('receiver', 'R')).toBeUndefined();
+    expect(cup.position.x).toBe(0.8);
+  });
+  it('requires uninterrupted contact after a missed grip and transfers just once', () => {
+    const { group, handoff, cup, sample } = pair();
+    for (const [time, ready] of [
+      [0.15, true],
+      [0.34, false],
+      [0.4, true],
+      [0.59, true],
+    ] as const) {
+      group.update(
+        time,
+        () => {},
+        () => handoff.advance(time, sample(ready)),
+      );
+      expect(group.owner(cup)).toEqual(from);
+      expect(handoff.phase).toBe(ready ? 'shared' : 'offered');
+    }
+    group.update(
+      0.6,
+      () => {},
+      () => handoff.advance(0.6, sample(true)),
+    );
+    expect(group.owner(cup)).toEqual(to);
+    expect(handoff.phase).toBe('transferred');
+    expect(handoff.advance(0.7, sample(true))).toEqual([]);
+  });
+  it.each([
+    ['withdrawal', 0.36, true],
+    ['timeout', 2, false],
+  ] as const)('leaves the giver in charge on %s', (_, end, cancel) => {
+    const { group, handoff, giver, cup, sample, start, where } = pair();
+    group.update(
+      0.2,
+      () => {},
+      () => handoff.advance(0.2, sample(true)),
+    );
+    group.update(
+      end,
+      () => {},
+      () => handoff.advance(end, sample(true, cancel)),
+    );
+    expect(handoff.phase).toBe('withdrawn');
+    expect(group.owner(cup)).toEqual(from);
+    group.update(
+      end + 0.3,
+      () => {
+        giver.body.position.y = 0.15;
+      },
+      () => handoff.advance(end + 0.3, sample(true)),
+    );
+    expect(where().y - start.y).toBeCloseTo(0.15);
+    expect(group.current(to.actor, to.side)).toBeUndefined();
+  });
+  it('cannot transfer an unowned prop, or independently attach the same prop to two right hands', () => {
+    const { group, cup } = pair();
+    const handoff = createPropHandoff(plan);
+    expect(handoff.advance(0.2, { ready: true })).toEqual([]);
+    expect(handoff.phase).toBe('withdrawn');
+    expect(() => group.update(0.2, () => {}, [{ ...to, mode: 'hold', prop }])).toThrow(/Release Cup/);
+    expect(group.owner(cup)).toEqual(from);
   });
 });
