@@ -263,16 +263,29 @@ type voxelMade struct {
 
 // writeNewVoxelFiles writes files that are not there yet, all or none.
 func writeNewVoxelFiles(command string, files map[string][]byte) error {
-	for path := range files {
-		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("%s: %s is there already; give another --out or --id", command, path)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
+	return writeVoxelFiles(command, files, false)
+}
+
+// writeVoxelFiles writes files, refusing existing files unless force is true.
+func writeVoxelFiles(command string, files map[string][]byte, force bool) error {
+	if !force {
+		for path := range files {
+			if _, err := os.Lstat(path); err == nil {
+				return fmt.Errorf("%s: %s is there already; give another --out or --id, or pass --force", command, path)
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
 		}
 	}
 	for path, data := range files {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
+		}
+		if force {
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				return err
+			}
+			continue
 		}
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err != nil {
@@ -464,6 +477,7 @@ func runVoxelImportPiece(args []string) error {
 	foot := set.Int("foot", 0, "With --texture, how many cubes above the floor its foot is placed")
 	cell := set.Float64("cell", 1, "With --texture, metres across a cell")
 	resolution := set.Int("resolution", voxelkit.DefaultResolution, "Cubes across a cell, for a file of its own")
+	force := set.Bool("force", false, "Overwrite existing output texture/kit files and replace existing piece/surface definitions in place")
 	matching := voxelMatchingFlags(set)
 	asJSON := set.Bool("json", false, "Emit JSON output")
 	_ = set.Parse(flags)
@@ -530,7 +544,7 @@ func runVoxelImportPiece(args []string) error {
 	if err != nil {
 		return err
 	}
-	params := map[string]any{"source": source, "id": name, "surfaces": chosen, "options": options, "pictures": voxelPictures(doc), "into": *into != "", "kit": *kit}
+	params := map[string]any{"source": source, "id": name, "surfaces": chosen, "options": options, "pictures": voxelPictures(doc), "into": *into != "", "kit": *kit, "force": *force}
 	if *mask != "" {
 		deeper, err := readVoxelImage(command, *mask)
 		if err != nil {
@@ -571,7 +585,7 @@ func runVoxelImportPiece(args []string) error {
 	if *into == "" {
 		files[target], files[voxelkit.ReferencesFile(target)] = []byte(result.Text), []byte(result.References)
 	}
-	if err := writeNewVoxelFiles(command, files); err != nil {
+	if err := writeVoxelFiles(command, files, *force); err != nil {
 		return err
 	}
 	changed := sortedPaths(files)

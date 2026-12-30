@@ -79,7 +79,7 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
       --ignore clears a colour from the outside in, such as a shadow. --pictures lays the art itself over the cubes.
   import-piece <IMAGE> (--into kit.json [--kit ID] | --surfaces FILE --out kit.json) [--id ID] [--size W,H] [--depth N]
          [--depth-mask IMAGE] [--texture] [--foot N] [--resolution N] [--set ID] [--only A,B] [--most N]
-         [--ignore #RRGGBB] [--solid SHARE] [--json]
+         [--ignore #RRGGBB] [--solid SHARE] [--force] [--json]
       Make a piece of a voxel_kit of a picture of what is on a wall. --depth is how many cubes it stands out, below 0 how
       far it is cut in, and 0 only colours the wall; white of --depth-mask is that deep, and black level with the wall.
       --texture shows the art itself on its foremost cubes, where it is placed by hand --foot cubes above the floor.

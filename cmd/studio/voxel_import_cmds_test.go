@@ -160,10 +160,51 @@ func TestVoxelImports(t *testing.T) {
 		t.Errorf("kit: %v", report)
 	}
 	run(false, "import-piece", "banner.png", "--into", "kit.json", "--size", "2,3") // there already
+	run(false, "import-piece", "banner.png", "--into", "kit.json", "--size", "2,3", "--ignore", "#000000", "--depth", "2", "--texture", "--foot", "1") // texture + piece there already
+
+	// --force rebuilds idempotently in place (identical kit.json, kit.voxelrefs, and texture PNG).
+	kitBefore := read("kit.json")
+	refsBefore := read("kit.voxelrefs")
+	texBefore, err := os.ReadFile(at("surfaces/banner.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(true, "import-piece", "banner.png", "--into", "kit.json", "--size", "2,3", "--ignore", "#000000", "--depth", "2", "--texture", "--foot", "1", "--force")
+	if read("kit.json") != kitBefore || read("kit.voxelrefs") != refsBefore {
+		t.Errorf("--force idempotent rebuild altered kit/refs:\nkit=%s\nrefs=%s", read("kit.json"), read("kit.voxelrefs"))
+	}
+	if texAfter, err := os.ReadFile(at("surfaces/banner.png")); err != nil || !bytes.Equal(texAfter, texBefore) {
+		t.Errorf("--force idempotent rebuild altered texture PNG: err=%v", err)
+	}
+	// --force also updates piece, surface, and texture cleanly when parameters or source image change.
+	writeTestPNG(t, at("banner_v2.png"), []string{"kkkk", "krrk", "krwk", "kkrk"})
+	run(true, "import-piece", "banner_v2.png", "--into", "kit.json", "--id", "banner", "--size", "2,3", "--ignore", "#000000", "--depth", "1", "--texture", "--foot", "2", "--force")
+	if strings.Count(read("kit.json"), `"banner_picture"`) != 2 { // 1 asset id + 1 surface texture ref (no duplicates)
+		t.Errorf("expected exactly one banner_picture asset and one surface ref after --force update, got:\n%s", read("kit.json"))
+	}
+	if !strings.Contains(read("kit.voxelrefs"), "banner_v2.png") {
+		t.Errorf("expected kit.voxelrefs to update to banner_v2.png, got:\n%s", read("kit.voxelrefs"))
+	}
+	if texV2, err := os.ReadFile(at("surfaces/banner.png")); err != nil || bytes.Equal(texV2, texBefore) {
+		t.Errorf("expected surfaces/banner.png to be overwritten with new image on --force")
+	}
+	if report := run(true, "validate", "kit.json"); report["ok"] != true || len(report["warnings"].([]any)) != 0 {
+		t.Errorf("kit after --force: %v", report)
+	}
+
 	writeTestPNG(t, at("mask.png"), []string{"wwww", "wwww", "kkkk", "kkkk"})
 	run(true, "import-piece", "banner.png", "--surfaces", "kit.json", "--out", "own.json", "--id", "own", "--size", "4,4", "--depth", "-2", "--depth-mask", "mask.png", "--resolution", "8")
+	run(false, "import-piece", "banner.png", "--surfaces", "kit.json", "--out", "own.json", "--id", "own", "--size", "4,4", "--depth", "-2", "--depth-mask", "mask.png", "--resolution", "8") // exists
+	run(true, "import-piece", "banner.png", "--surfaces", "kit.json", "--out", "own.json", "--id", "own", "--size", "4,4", "--depth", "-2", "--depth-mask", "mask.png", "--resolution", "8", "--force")
 	if report := run(true, "validate", "own.json"); report["ok"] != true {
 		t.Errorf("own: %v", report)
+	}
+	// Standalone --out + --texture with --force also overwrites cleanly.
+	run(true, "import-piece", "banner.png", "--surfaces", "kit.json", "--out", "own_tex.json", "--id", "own_tex", "--size", "2,3", "--ignore", "#000000", "--depth", "1", "--texture", "--resolution", "8")
+	run(false, "import-piece", "banner.png", "--surfaces", "kit.json", "--out", "own_tex.json", "--id", "own_tex", "--size", "2,3", "--ignore", "#000000", "--depth", "1", "--texture", "--resolution", "8")
+	run(true, "import-piece", "banner.png", "--surfaces", "kit.json", "--out", "own_tex.json", "--id", "own_tex", "--size", "2,3", "--ignore", "#000000", "--depth", "1", "--texture", "--resolution", "8", "--force")
+	if report := run(true, "validate", "own_tex.json"); report["ok"] != true {
+		t.Errorf("own_tex after --force: %v", report)
 	}
 
 	palette := run(true, "sample-palette", "banner.png", "--colors", "2", "--ignore", "#000000", "--neutral", "pale.png")

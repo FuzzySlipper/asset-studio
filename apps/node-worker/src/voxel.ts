@@ -230,17 +230,29 @@ async function importViewPictures(job: Job & { views: Partial<Record<ViewName, G
 }
 
 /** Into the kit of the job's file where `into` is said, and as a file of its own otherwise. */
-async function importPiecePicture(job: Job & { source: Given; mask?: Sent; id: string; kit?: string; into?: boolean; surfaces: string; options: ImportOptions & { size?: [number, number]; resolution?: number; depth: number }; texture?: { surface: string; asset: string; file: string; height: number; cell: number } }) {
+async function importPiecePicture(job: Job & { source: Given; mask?: Sent; id: string; kit?: string; into?: boolean; force?: boolean; surfaces: string; options: ImportOptions & { size?: [number, number]; resolution?: number; depth: number }; texture?: { surface: string; asset: string; file: string; height: number; cell: number } }) {
   const document = readKitDocument(job.files);
   const kit = job.into ? (job.kit ? document.kits.find((one) => one.spec.id === job.kit) : document.kits[0]) : undefined;
   if (job.into && !kit) throw new Error(job.kit ? `no voxel_kit "${job.kit}" in this file` : 'the file has no voxel_kit to add it to');
   const set = document.sets.find((one) => one.spec.id === job.surfaces);
   if (!set) throw new Error(`no surface set "${job.surfaces}"`);
-  if (kit?.spec.pieces[job.id]) throw new Error(`${kit.spec.id} has a piece "${job.id}" already; give another --id`);
+  if (!job.force && kit?.spec.pieces[job.id]) throw new Error(`${kit.spec.id} has a piece "${job.id}" already; give another --id or pass --force`);
   const { texture } = job;
-  if (texture && (set.spec.surfaces[texture.surface] || document.textures.has(texture.asset))) throw new Error(`there is a surface or a texture "${texture.surface}" already; give another --id`);
+  if (!job.force && texture && (set.spec.surfaces[texture.surface] || document.textures.has(texture.asset))) throw new Error(`there is a surface or a texture "${texture.surface}" already; give another --id or pass --force`);
+  if (job.force && kit && texture && document.textures.has(texture.asset)) {
+    const rawSet = JSON.parse(document.files[set.file].text.replace(/^\uFEFF/, '')) as unknown;
+    const inSetFile = Array.isArray(rawSet) && rawSet.some((one) => typeof one === 'object' && one !== null && (one as Record<string, unknown>).type === 'asset' && (one as Record<string, unknown>).id === texture.asset);
+    if (!inSetFile) throw new Error(`texture asset "${texture.asset}" is defined in another file and cannot be replaced in place`);
+  }
   const resolution = kit?.spec.resolution ?? job.options.resolution ?? 16;
-  const { piece, colors, region, size, notes, texture: laid } = importPiece(received(job.source), set.spec, picturesOf(job), {
+  // When --force rebuilds a textured piece in place, exclude its own previous surface from backing color
+  // matching (when other surfaces exist) so re-runs stay idempotent rather than matching against itself.
+  let matchSet = set.spec;
+  if (job.force && texture && set.spec.surfaces[texture.surface] && Object.keys(set.spec.surfaces).length > 1) {
+    const { [texture.surface]: _prev, ...rest } = set.spec.surfaces;
+    matchSet = { ...set.spec, surfaces: rest };
+  }
+  const { piece, colors, region, size, notes, texture: laid } = importPiece(received(job.source), matchSet, picturesOf(job), {
     ...job.options, resolution, region: job.source.region, mask: job.mask && received(job.mask), texture,
   });
   const references: ReferencesSpec = { views: { front: { image: job.source.image, region } }, ...(texture?.height ? { height: texture.height } : {}) };
