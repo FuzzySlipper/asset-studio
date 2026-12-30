@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"image/color"
 	"image/png"
@@ -229,20 +230,45 @@ func TestExportPropSet(t *testing.T) {
 	if got := definitions("pictured/shown.json"); got[0]["file"] != exitSign || got[1]["pictures"].(map[string]any)["exit"] != "drum_exit" {
 		t.Errorf("a picture's asset: %v", got)
 	}
-	file, err := os.Open(filepath.Join(dir, "pictured", exitSign))
-	if err != nil {
-		t.Fatal(err)
+	assertRGBA8Opaque := func(rel string) (imgColor func(x, y int) color.NRGBA, dx, dy int) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(dir, "pictured", rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) < 26 || string(raw[:8]) != "\x89PNG\r\n\x1a\n" || string(raw[12:16]) != "IHDR" {
+			t.Fatalf("%s: not a valid PNG header", rel)
+		}
+		// #13248: Exported picture PNGs must always be 8-bit RGBA (bit depth 8, color type 6) so `tales module validate` admits them.
+		if raw[24] != 8 || raw[25] != 6 {
+			t.Fatalf("%s: PNG IHDR bitDepth=%d colorType=%d; want 8-bit RGBA (8, 6)", rel, raw[24], raw[25])
+		}
+		img, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// #13232: Every pixel must remain strictly opaque (alpha == 255).
+		b := img.Bounds()
+		for py := b.Min.Y; py < b.Max.Y; py++ {
+			for px := b.Min.X; px < b.Max.X; px++ {
+				if c := color.NRGBAModel.Convert(img.At(px, py)).(color.NRGBA); c.A != 255 {
+					t.Fatalf("%s (%d,%d) has transparent alpha=%d; expected opaque", rel, px, py, c.A)
+				}
+			}
+		}
+		return func(x, y int) color.NRGBA {
+			return color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+		}, b.Dx(), b.Dy()
 	}
-	cut, err := png.Decode(file)
-	_ = file.Close()
-	if err != nil || cut.Bounds().Dx() != 2 || color.NRGBAModel.Convert(cut.At(0, 0)) != (color.NRGBA{30, 160, 40, 255}) {
-		t.Errorf("a picture is the part that it shows: %v %v", cut, err)
+	exitPixel, exitW, _ := assertRGBA8Opaque(exitSign)
+	if exitW != 2 || exitPixel(0, 0) != (color.NRGBA{30, 160, 40, 255}) {
+		t.Errorf("a picture is the part that it shows: w=%d pixel=%+v", exitW, exitPixel(0, 0))
 	}
 	if _, said := show(pictured(`{"side": "south", "marks": ["s"]}`)); !strings.Contains(said, `picture "sign" has no image`) {
 		t.Errorf("a picture without an image: %q", said)
 	}
 	// Transparent RGBA sprites in voxel_model.pictures auto-composite opaque over the underlying surface/texture colour,
-	// or over an explicit --picture-bg hex colour (#13232).
+	// or over an explicit --picture-bg hex colour (#13232), while still writing 8-bit RGBA PNGs (#13248).
 	writeTestPNG(t, put("pictured/source/wall.png", "", 0o644), []string{"bb", "bb"}) // steel texture average = blue (30,50,220)
 	writeTestPNG(t, put("pictured/source/ankh.png", "", 0o644), []string{"..", ".r"}) // transparent corners + red emblem
 	showArgs := func(models string, extra ...string) (map[string]any, string) {
@@ -256,25 +282,8 @@ func TestExportPropSet(t *testing.T) {
 	}
 	checkPixel := func(rel string, x, y int, want color.NRGBA) {
 		t.Helper()
-		f, err := os.Open(filepath.Join(dir, "pictured", rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		img, err := png.Decode(f)
-		_ = f.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Verify every pixel is strictly opaque (alpha == 255).
-		b := img.Bounds()
-		for py := b.Min.Y; py < b.Max.Y; py++ {
-			for px := b.Min.X; px < b.Max.X; px++ {
-				if c := color.NRGBAModel.Convert(img.At(px, py)).(color.NRGBA); c.A != 255 {
-					t.Fatalf("%s (%d,%d) has transparent alpha=%d; expected opaque", rel, px, py, c.A)
-				}
-			}
-		}
-		if got := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA); got != want {
+		pixelAt, _, _ := assertRGBA8Opaque(rel)
+		if got := pixelAt(x, y); got != want {
 			t.Errorf("%s (%d,%d): got %+v, want %+v", rel, x, y, got, want)
 		}
 	}

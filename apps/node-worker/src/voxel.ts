@@ -8,7 +8,6 @@ import {
   compositeOver,
   cropped,
   cutPicture,
-  encodeRgbPng,
   encodeRgbaPng,
   findSubject,
   hasTransparency,
@@ -94,16 +93,6 @@ function shownIn(job: Job, body: ModelBody, pictureBg?: string): Record<string, 
 }
 
 const png = async ({ width, height, data }: PixelPicture): Promise<string> => Buffer.from(await encodeRgbaPng(width, height, data)).toString('base64');
-
-const rgbPng = async ({ width, height, data }: PixelPicture): Promise<string> => {
-  const rgb = new Uint8Array(width * height * 3);
-  for (let i = 0, j = 0; i < data.length; i += 4, j += 3) {
-    rgb[j] = data[i];
-    rgb[j + 1] = data[i + 1];
-    rgb[j + 2] = data[i + 2];
-  }
-  return Buffer.from(await encodeRgbPng(width, height, rgb)).toString('base64');
-};
 
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
@@ -203,7 +192,7 @@ async function exportPropSet(job: Job & { set?: string; module?: string; picture
       (hasTransparency(shown) && modelSpec
         ? pictureBackdrop(modelSpec, picture, setNamed(document, modelSpec.surfaces), pictures)
         : null);
-    cut.push({ asset, file, model, base64: await rgbPng(cutPicture(picture, image, { background: bg, opaque: true })) });
+    cut.push({ asset, file, model, base64: await png(cutPicture(picture, image, { background: bg, opaque: true })) });
   }
   return { ...rest, objects: objects.map(({ asset, file, model }) => ({ asset, file, model: model.id })), source: JSON.stringify(objects.map(({ model }) => model)), meshes: baked, images: cut };
 }
@@ -328,7 +317,7 @@ async function cutPictures(job: Job & { folder: string; pictureBg?: string }) {
     const path = `${job.folder ? `${job.folder}/` : ''}${model.spec.id}_${name}.png`;
     const shown = shownOf(spec, image);
     const bg = job.pictureBg ?? (hasTransparency(shown) ? pictureBackdrop(model.spec, spec, modelSet, texPictures) : null);
-    files.push({ path, base64: await rgbPng(cutPicture(spec, image, { background: bg, opaque: true })) });
+    files.push({ path, base64: await png(cutPicture(spec, image, { background: bg, opaque: true })) });
     pictures[name] = { ...rest, image: path };
     cut.push(name);
   }

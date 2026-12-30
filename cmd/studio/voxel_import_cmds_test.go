@@ -151,6 +151,9 @@ func TestVoxelImports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(signBytesBefore) < 26 || signBytesBefore[24] != 8 || signBytesBefore[25] != 6 {
+		t.Fatalf("round_sign.png: PNG IHDR bitDepth=%d colorType=%d; want 8-bit RGBA (8, 6)", signBytesBefore[24], signBytesBefore[25])
+	}
 	writeTestPNG(t, at("emblem.png"), []string{"..", ".r"})
 	withEmblem := strings.Replace(read("round.json"), `"sign": {`, `"emblem": {"side": "north", "marks": ["b"], "image": "emblem.png"}, "sign": {`, 1)
 	if err := os.WriteFile(at("round.json"), []byte(withEmblem), 0o644); err != nil {
@@ -163,12 +166,14 @@ func TestVoxelImports(t *testing.T) {
 	if signBytesAfter, err := os.ReadFile(at("pictures/round_sign.png")); err != nil || !bytes.Equal(signBytesAfter, signBytesBefore) {
 		t.Fatalf("already-opaque round_sign.png was modified or unreadable: err=%v", err)
 	}
-	ef, err := os.Open(at("pictures/round_emblem.png"))
+	emblemRaw, err := os.ReadFile(at("pictures/round_emblem.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	emblemImg, err := png.Decode(ef)
-	_ = ef.Close()
+	if len(emblemRaw) < 26 || emblemRaw[24] != 8 || emblemRaw[25] != 6 {
+		t.Fatalf("round_emblem.png: PNG IHDR bitDepth=%d colorType=%d; want 8-bit RGBA (8, 6)", emblemRaw[24], emblemRaw[25])
+	}
+	emblemImg, err := png.Decode(bytes.NewReader(emblemRaw))
 	if err != nil {
 		t.Fatal(err)
 	}
