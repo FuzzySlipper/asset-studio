@@ -274,12 +274,17 @@ async function importPiecePicture(job: Job & { source: Given; mask?: Sent; id: s
     if (!inSetFile) throw new Error(`texture asset "${texture.asset}" is defined in another file and cannot be replaced in place`);
   }
   const resolution = kit?.spec.resolution ?? job.options.resolution ?? 16;
-  // When --force rebuilds a textured piece in place, exclude its own previous surface from backing color
-  // matching (when other surfaces exist) so re-runs stay idempotent rather than matching against itself.
+  // Exclude generated piece-picture surfaces (<name> backed by "<name>_picture" or the piece's own target
+  // surface) from automatic colour matching unless the caller explicitly passed --only, so multi-piece
+  // deterministic scripts use a stable palette across both initial and --force passes.
   let matchSet = set.spec;
-  if (job.force && texture && set.spec.surfaces[texture.surface] && Object.keys(set.spec.surfaces).length > 1) {
-    const { [texture.surface]: _prev, ...rest } = set.spec.surfaces;
-    matchSet = { ...set.spec, surfaces: rest };
+  if (!job.options.only?.length) {
+    const filtered = Object.fromEntries(
+      Object.entries(set.spec.surfaces).filter(
+        ([name, spec]) => spec.texture !== `${name}_picture` && name !== texture?.surface,
+      ),
+    );
+    if (Object.keys(filtered).length > 0) matchSet = { ...set.spec, surfaces: filtered };
   }
   const { piece, colors, region, size, notes, texture: laid } = importPiece(received(job.source), matchSet, picturesOf(job), {
     ...job.options, resolution, region: job.source.region, mask: job.mask && received(job.mask), texture,

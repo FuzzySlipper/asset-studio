@@ -207,6 +207,35 @@ func TestVoxelImports(t *testing.T) {
 		t.Errorf("own_tex after --force: %v", report)
 	}
 
+	// R13231-1: Multi-piece textured batch (apple then banner into a stone-only kit) keeps stable stone backing
+	// and produces identical kit.json across both passes (neither piece's backing switches to another piece's art).
+	const stoneKit = `[
+  {"type": "surface_set", "id": "stone_set", "surfaces": {"stone": {"color": "#888888"}}},
+  {"type": "voxel_kit", "id": "stone_kit", "surfaces": "stone_set", "resolution": 16, "pieces": {}, "styles": {}}
+]
+`
+	if err := os.WriteFile(at("batch.json"), []byte(stoneKit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, at("red_sq.png"), []string{"rr", "rr"})
+	runBatch := func() {
+		run(true, "import-piece", "red_sq.png", "--into", "batch.json", "--id", "apple", "--size", "2,2", "--depth", "2", "--texture", "--force")
+		run(true, "import-piece", "red_sq.png", "--into", "batch.json", "--id", "banner", "--size", "2,2", "--depth", "2", "--texture", "--force")
+	}
+	runBatch()
+	batchPass1 := read("batch.json")
+	runBatch()
+	batchPass2 := read("batch.json")
+	if batchPass1 != batchPass2 {
+		t.Fatalf("multi-piece --force batch drifted between pass 1 and pass 2:\n--- pass 1 ---\n%s\n--- pass 2 ---\n%s", batchPass1, batchPass2)
+	}
+	if !strings.Contains(batchPass2, `"surface": "stone"`) || strings.Contains(batchPass2, `"from": 0, "to": 1, "surface": "apple"`) || strings.Contains(batchPass2, `"from": 0, "to": 1, "surface": "banner"`) {
+		t.Fatalf("expected both apple and banner backings to stay on stone, got:\n%s", batchPass2)
+	}
+	if report := run(true, "validate", "batch.json"); report["ok"] != true {
+		t.Errorf("batch.json validation failed: %v", report)
+	}
+
 	palette := run(true, "sample-palette", "banner.png", "--colors", "2", "--ignore", "#000000", "--neutral", "pale.png")
 	colors, _ := palette["surfaces"].(map[string]any)
 	if len(colors) != 2 || colors["blue"] == nil || palette["asset"].(map[string]any)["id"] != "pale" {
