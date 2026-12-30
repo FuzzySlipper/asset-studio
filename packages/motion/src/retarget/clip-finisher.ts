@@ -136,6 +136,8 @@ export interface FinishHumanoidClipOptions {
   twoHandLock?: TwoHandPropLock;
   /** Rigid two-handed box/crate pickup & carry solver (outside-in clearance + rigid box trajectory + inward palms). */
   propCarry?: PropCarrySpec;
+  /** Optional constant world-space root translation offset `[dx, dy, dz]` (metres) applied before foot pinning & hand IK. */
+  rootOffset?: Vec3Tuple;
   /** Optional locked finger quaternions re-applied after finishing. */
   fingerQuaternions?: Readonly<Record<string, QuatTuple>>;
   /** Clip contains upper-body tracks only (skips foot pinning & pelvis loop closure). */
@@ -973,7 +975,13 @@ export function finishHumanoidClip(
     }
     targetRoot.updateMatrixWorld(true);
     if (pelvisBone) {
-      pelvisWorldPos.push(pelvisBone.getWorldPosition(new Vector3()));
+      const wp = pelvisBone.getWorldPosition(new Vector3());
+      if (options.rootOffset) {
+        wp.x += options.rootOffset[0];
+        wp.y += options.rootOffset[1];
+        wp.z += options.rootOffset[2];
+      }
+      pelvisWorldPos.push(wp);
     }
     for (const nm of trackedQuatBones) {
       const b = bonesByName.get(nm)!;

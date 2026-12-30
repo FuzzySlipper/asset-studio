@@ -313,6 +313,16 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
   } else if (params.propCarry && typeof params.propCarry === 'object') {
     propCarry = params.propCarry as PropCarrySpec;
   }
+  let rootOffset: [number, number, number] | undefined;
+  if (typeof params.rootOffset === 'string' && params.rootOffset.trim()) {
+    const nums = params.rootOffset.trim().split(',').map(Number);
+    if (nums.length === 3 && nums.every(Number.isFinite)) {
+      rootOffset = [nums[0], nums[1], nums[2]];
+    }
+  } else if (Array.isArray(params.rootOffset) && params.rootOffset.length === 3) {
+    const nums = params.rootOffset.map(Number);
+    if (nums.every(Number.isFinite)) rootOffset = [nums[0], nums[1], nums[2]];
+  }
 
   const beforeAudit = await auditGlbAnimation(inBuf, {
     targetRig: rigProfile,
@@ -351,6 +361,7 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
       handPins: handPins.length > 0 ? handPins : undefined,
       twoHandLock,
       propCarry,
+      rootOffset,
       fingerQuaternions,
       upperBodyOnly: params.upperBody === true ? true : undefined,
     };

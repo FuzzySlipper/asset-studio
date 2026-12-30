@@ -1324,7 +1324,7 @@ func runMotion(args []string) error {
 		for _, k := range []string{
 			"out", "clip", "rename", "reference-rig", "rig",
 			"loop-blend-sec", "loop-travel", "hub-in", "hub-out", "hub-blend-sec",
-			"hand-pin", "two-hand-lock", "prop-carry", "finger-rig", "station", "marks", "fps",
+			"hand-pin", "two-hand-lock", "prop-carry", "root-offset", "finger-rig", "station", "marks", "fps",
 		} {
 			takes["--"+k], takes["-"+k] = true, true
 		}
@@ -1349,6 +1349,7 @@ func runMotion(args []string) error {
 		fs.Var(&handPins, "hand-pin", "Soft position-only arm IK pin: R@0.58:x,y,z[|tip=tx,ty,tz][|in=0.22][|hold=0.04][|out=0.24] (repeatable)")
 		twoHandLock := fs.String("two-hand-lock", "", "Lock off-hand relative to primary hand: R:0.72..1.80[|ref=0.80][|blend=0.14]")
 		propCarry := fs.String("prop-carry", "", "Rigid two-hand box carry solver: [box:w,h,d@x,y,z|]grab=0.78|lift=0.94..1.66|carry=0,0.92,0.34[|pad=0.035]")
+		rootOffset := fs.String("root-offset", "", "Optional constant world root translation offset x,y,z in metres (e.g. 0,0,0.16)")
 		fingerRig := fs.String("finger-rig", "", "Optional weapon-rig/1 JSON whose fingerQuaternions stay locked")
 		station := fs.String("station", "", "Optional station-spec/1 path or built-in ID")
 		marks := fs.String("marks", "", "Optional input motion-marks/1 JSON path")
@@ -1407,6 +1408,9 @@ func runMotion(args []string) error {
 		}
 		if *propCarry != "" {
 			params["propCarry"] = *propCarry
+		}
+		if *rootOffset != "" {
+			params["rootOffset"] = *rootOffset
 		}
 		if *refRig != "" {
 			abs, err := filepath.Abs(*refRig)

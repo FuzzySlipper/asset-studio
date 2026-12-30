@@ -765,36 +765,59 @@ def run_kimodo_inference(
                             sf_raw = pk.get("frame", "first")
                         src_f = pick_frame_index(src_T, sf_raw, float(model_fps))
 
-                        pj = src["posed_joints"][src_f].clone()
-                        gr = src["global_rot_mats"][src_f].clone()
-                        sr = src["smooth_root_pos"][src_f].clone() if src.get("smooth_root_pos") is not None else None
+                        # Optional multi-frame boundary window (`windowFrames: 2..5`) locks BOTH C0 pose
+                        # and C1 velocity/momentum across In -> Loop -> Out clip joins!
+                        win_n = max(1, min(8, int(pk.get("windowFrames") or 1)))
+                        frame_pairs: list[tuple[int, int]] = []
+                        if pk.get("at") == "end" and win_n > 1:
+                            # Align final `win_n` frames of this clip to `src_f .. src_f + win_n - 1`
+                            for k in range(win_n):
+                                df = max(0, min(total_frames - 1, total_frames - win_n + k))
+                                sf = max(0, min(src_T - 1, src_f + k))
+                                frame_pairs.append((df, sf))
+                        elif pk.get("at") == "start" and win_n > 1:
+                            # Align first `win_n` frames of this clip to `src_f - (win_n - 1) .. src_f`
+                            for k in range(win_n):
+                                df = max(0, min(total_frames - 1, k))
+                                sf = max(0, min(src_T - 1, src_f - (win_n - 1) + k))
+                                frame_pairs.append((df, sf))
+                        else:
+                            for k in range(win_n):
+                                df = max(0, min(total_frames - 1, dst_f + k))
+                                sf = max(0, min(src_T - 1, src_f + k))
+                                frame_pairs.append((df, sf))
 
-                        # Optional XZ root shift (e.g. align start/end boundary to rootPath waypoint)
                         off_xz = pk.get("offsetXZ")
-                        if isinstance(off_xz, (list, tuple)) and len(off_xz) == 2:
-                            dx, dz = float(off_xz[0]), float(off_xz[1])
-                            pj[:, 0] += dx
-                            pj[:, 2] += dz
-                            if sr is not None:
-                                sr[0] += dx
-                                sr[2] += dz
-
                         scope = str(pk.get("scope") or "fullbody").strip().lower()
-                        if scope == "fullbody":
-                            if dst_f not in fb_frames:
-                                fb_frames.append(dst_f)
-                                fb_pos.append(pj)
-                                fb_rot.append(gr)
+                        for df_k, sf_k in frame_pairs:
+                            pj = src["posed_joints"][sf_k].clone()
+                            gr = src["global_rot_mats"][sf_k].clone()
+                            sr = src["smooth_root_pos"][sf_k].clone() if src.get("smooth_root_pos") is not None else None
+
+                            # Optional XZ root shift (e.g. align start/end boundary to rootPath waypoint)
+                            if isinstance(off_xz, (list, tuple)) and len(off_xz) == 2:
+                                dx, dz = float(off_xz[0]), float(off_xz[1])
+                                pj[:, 0] += dx
+                                pj[:, 2] += dz
                                 if sr is not None:
-                                    fb_smooth.append(sr[[0, 2]])
-                                else:
-                                    use_smooth_all = False
-                        elif scope in ("right-hand", "left-hand", "both-hands", "hands"):
-                            bucket = hand_kfs.setdefault(scope, ([], [], []))
-                            if dst_f not in bucket[0]:
-                                bucket[0].append(dst_f)
-                                bucket[1].append(pj)
-                                bucket[2].append(gr)
+                                    sr[0] += dx
+                                    sr[2] += dz
+
+                            if scope == "fullbody":
+                                if df_k not in fb_frames:
+                                    fb_frames.append(df_k)
+                                    fb_pos.append(pj)
+                                    fb_rot.append(gr)
+                                    if sr is not None:
+                                        fb_smooth.append(sr[[0, 2]])
+                                    else:
+                                        use_smooth_all = False
+                            elif scope in ("right-hand", "left-hand", "both-hands", "hands"):
+                                bucket = hand_kfs.setdefault(scope, ([], [], []))
+                                if df_k not in bucket[0]:
+                                    bucket[0].append(df_k)
+                                    bucket[1].append(pj)
+                                    bucket[2].append(gr)
 
                 if fb_frames and skeleton is not None:
                     order_fb = sorted(range(len(fb_frames)), key=lambda i: fb_frames[i])
