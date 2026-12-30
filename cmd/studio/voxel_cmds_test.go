@@ -659,3 +659,91 @@ func TestVoxelRenderScaleDisplayFloorAndPointLight(t *testing.T) {
 		t.Fatalf("expected --point-light sheet to include night grazing rows (nightH=%v vs dayH=%v)", hNight, hDay)
 	}
 }
+
+func TestVoxelSynthReliefAndValidateBudgetStrictCLI(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+
+	runJSON := func(wantOK bool, args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"voxel"}, append(args, "--json")...)...)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != wantOK {
+			t.Fatalf("voxel %v: err=%v wantOK=%v\n%s", args, err, wantOK, out)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatalf("voxel %v JSON: %v\n%s", args, err, out)
+		}
+		return doc
+	}
+
+	// 1. studio voxel synth-relief generates validated voronoi-stone JSON with continuous seams.
+	sr := runJSON(true, "synth-relief", "--pattern", "voronoi-stone", "--size", "32x32", "--seed", "5", "--wear", "0.15", "--out", at("fieldstone.json"))
+	if sr["ok"] != true || sr["name"] != "voronoi_stone" {
+		t.Fatalf("unexpected synth-relief output: %+v", sr)
+	}
+	rep, _ := sr["report"].(map[string]any)
+	if rep["continuousSeams"] != true {
+		t.Fatalf("expected continuousSeams=true on voronoi-stone, got %+v", rep)
+	}
+	if warns, _ := rep["warnings"].([]any); len(warns) != 0 {
+		t.Fatalf("expected 0 warnings on synthesized voronoi-stone, got %+v", warns)
+	}
+	if _, err := os.Stat(at("fieldstone.json")); err != nil {
+		t.Fatalf("fieldstone.json not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repoRoot, "dist", "embed", "voxel-kit-lab.bundle.mjs")); err == nil {
+		cmd := exec.Command(bin, "voxel", "synth-relief", "--pattern", "ashlar", "--size", "32x32",
+			"--seed", "3", "--voxel-cm", "3.75", "--display-height", "1600",
+			"--preview", at("ashlar_preview.png"), "--json")
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			if !strings.Contains(strings.ToLower(string(out)), "chrom") {
+				t.Fatalf("synth-relief --preview failed: %v\n%s", err, out)
+			}
+		} else {
+			var pdoc map[string]any
+			if err := json.Unmarshal(out, &pdoc); err != nil {
+				t.Fatalf("synth-relief --preview JSON: %v\n%s", err, out)
+			}
+			prev, _ := pdoc["preview"].(map[string]any)
+			if prev["voxelCm"] != 3.75 || prev["displayHeight"] != 1600.0 {
+				t.Fatalf("unexpected synth-relief --preview metadata: %+v", pdoc)
+			}
+			if _, err := os.Stat(at("ashlar_preview.png")); err != nil {
+				t.Fatalf("ashlar_preview.png not written: %v", err)
+			}
+		}
+	}
+
+	// 2. studio voxel validate on warning-level area (92.0% of Array.MaxLength): passes normally, fails with --strict.
+	if err := os.WriteFile(at("warn_area.json"), []byte(`{"type":"area","id":"city96","cols":40,"rows":40,"voxels":{"resolution":96,"detail":1,"ceiling":132}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vWarn := runJSON(true, "validate", at("warn_area.json"))
+	if vWarn["ok"] != true {
+		t.Fatalf("expected non-strict validate to pass on 92%% area warning, got %+v", vWarn)
+	}
+	if budgets, _ := vWarn["areaBudgets"].([]any); len(budgets) != 1 {
+		t.Fatalf("expected 1 areaBudget in validate JSON, got %+v", vWarn)
+	}
+	vStrict := runJSON(false, "validate", "--strict", at("warn_area.json"))
+	if vStrict["ok"] != false {
+		t.Fatalf("expected --strict validate to fail on 92%% area warning, got %+v", vStrict)
+	}
+
+	// 3. studio voxel validate on >100% overflow area fails even without --strict.
+	if err := os.WriteFile(at("overflow_area.json"), []byte(`{"type":"area","id":"mega","width":144,"height":144,"voxels":{"resolution":8,"detail":5,"ceiling":16}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vOver := runJSON(false, "validate", at("overflow_area.json"))
+	if probs, _ := vOver["problems"].([]any); len(probs) == 0 {
+		t.Fatalf("expected overflow area to report problems, got %+v", vOver)
+	}
+}

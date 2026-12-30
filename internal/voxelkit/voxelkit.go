@@ -50,6 +50,7 @@ type Document struct {
 	Shapes   []Shapes
 	Tilesets []Definition
 	PropSets []Definition
+	Areas    []Area
 	Textures map[string]Texture
 	Module   string // the id in the module.json beside the file, if there is one
 
@@ -165,7 +166,7 @@ func ReadWith(main File, options Options) (*Document, error) {
 }
 
 func (d *Document) empty() bool {
-	return len(d.Kits)+len(d.Sets)+len(d.Models)+len(d.Shapes)+len(d.Tilesets)+len(d.PropSets) == 0
+	return len(d.Kits)+len(d.Sets)+len(d.Models)+len(d.Shapes)+len(d.Tilesets)+len(d.PropSets)+len(d.Areas) == 0
 }
 
 // lookup finds the files that hold what a document uses.
@@ -401,6 +402,7 @@ func (d *Document) add(file File, definitions []map[string]any) {
 			d.addPropShapes(definition, id, at, where)
 		}
 		d.addShapes(definition, id, at, where)
+		d.addAreas(definition, id, at, where)
 		delete(definition, whereKey)
 	}
 }

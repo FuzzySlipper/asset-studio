@@ -19,20 +19,26 @@ import (
 
 const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
 
-  validate <file.json|model.glb|atlas.png> [--surfaces FILE] [--grid CxR] [--gutter N] [--json]
-      Check voxel_model, voxel_kit, voxel_tileset, prop_set and surface_set definitions, and the prop_shapes of areas.
+  validate <file.json|model.glb|atlas.png> [--surfaces FILE] [--grid CxR] [--gutter N] [--strict] [--json]
+      Check voxel_model, voxel_kit, voxel_tileset, prop_set, surface_set, and area definitions (including relief
+      cut-ratio/border-ring/thin-piece lints and area VoxelField slot budgets vs .NET Array.MaxLength).
       Also lints standalone .glb alpha-masked foliage materials (matte roughness/metalness) and .png alpha-cutout atlases
-      (cell boundary gutters, isolated 1px alpha islands, and RGB edge dilation).
+      (cell boundary gutters, isolated 1px alpha islands, and RGB edge dilation). --strict treats warnings as errors.
   render <file.json|model.glb> --out sheet.png [--model ID | --relief ID | --piece ID | --style ID] [--json]
          [--ref IMAGE] [--ref-side IMAGE] [--ref-back IMAGE] [--ref-top IMAGE] [--refs] [--surfaces FILE]
-         [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--no-overlays] [--seed N]
-         [--alpha-proof] [--sky #RRGGBB] [--calibrate] [--atlas IMAGE] [--voxel-cm N] [--tile-world-m M] [--cluster N]
+         [--surface ID] [--floor ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--point-light]
+         [--no-worn] [--no-overlays] [--seed N] [--alpha-proof] [--sky #RRGGBB] [--calibrate] [--atlas IMAGE]
+         [--voxel-cm N] [--cell-size M] [--display-height 1080] [--tile-world-m M] [--cluster N]
       Draw a proof sheet in raking light. --model takes a voxel_model or a prop, and shows it from all sides, as it is
       exported, and in its clips. Passing a .glb directly (or --alpha-proof) renders sky-backdrop views plus zoomed
       checkerboard, pure-black, and silhouette alpha proof panels to catch edge halos and floating voxels.
       --calibrate builds a side-by-side pixel-art calibration sheet pairing cropped reference art, the rendered view,
       a zoomed 1:1 atlas/surface crop, a world-space texel-density ruler (cm/texel vs cm/voxel), and histogram/clipping
       warnings.
+  synth-relief [--pattern voronoi-stone|ashlar|planks|strata|chisel|plate|bark] [--size 32x32] [--border N]
+               [--wear F] [--seam-width F] [--seed N] [--name ID] [--out relief.json] [--preview sheet.png] [--json]
+      Procedurally synthesize a validated, seamlessly world-tiling half-cube SurfaceRelief with deterministic seeding
+      and guaranteed continuous seams for stone/ashlar modes, plus optional instant reliefSheet preview.
   synth-tile --out tile.png [--ref IMAGE | --palette #HEX,... | --palette-json FILE] [--colors 8] [--size 64]
              [--cluster 2] [--pattern forest|stone|water|moss|bark] [--dither 0.65] [--bayer 4|8] [--seed N] [--json]
       Synthesize a palette-locked seamless 1:1 top-down Bayer-dithered VGA surface tile with configurable multi-pixel
@@ -95,6 +101,8 @@ func runVoxelKit(args []string) error {
 		return runVoxelKitValidate(args[1:])
 	case "import-relief":
 		return runVoxelKitImportRelief(args[1:])
+	case "synth-relief":
+		return runVoxelSynthRelief(args[1:])
 	case "render":
 		return runVoxelKitRender(args[1:])
 	case "new":
@@ -154,6 +162,7 @@ func runVoxelKitValidate(args []string) error {
 	surfaces := fs.String("surfaces", "", "File with the surface set, where it is not found by itself")
 	grid := fs.String("grid", "", "Atlas cell grid CxR when validating a .png atlas (e.g. 2x2; default 1x1)")
 	gutter := fs.Int("gutter", 2, "Minimum transparent cell gutter in pixels when validating a .png atlas")
+	strict := fs.Bool("strict", false, "Treat non-fatal lint warnings as errors (exit non-zero)")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flags)
 	if len(pos) != 1 {
@@ -179,20 +188,30 @@ func runVoxelKitValidate(args []string) error {
 				Message: mw.Message,
 			})
 		}
+		failed := *strict && len(warnings) > 0
 		if *asJSON {
-			return writeJSON(map[string]any{
-				"ok":       true,
+			if err := writeJSON(map[string]any{
+				"ok":       !failed,
 				"file":     target,
 				"glb":      rep,
 				"problems": []voxelkit.Problem{},
 				"warnings": warnings,
-			})
+			}); err != nil {
+				return err
+			}
+			if failed {
+				os.Exit(1)
+			}
+			return nil
 		}
 		for _, w := range warnings {
 			fmt.Printf("warning %s %s\n    %s\n", filepath.Base(w.File), w.Path, w.Message)
 		}
 		fmt.Printf("GLB %s: %d meshes, %d tris, %d materials: 0 problems, %d warnings\n",
 			filepath.Base(target), rep.MeshCount, rep.TriangleCount, rep.MaterialCount, len(warnings))
+		if failed {
+			os.Exit(1)
+		}
 		return nil
 
 	case ".png":
@@ -212,20 +231,30 @@ func runVoxelKitValidate(args []string) error {
 		for _, msg := range rep.Warnings {
 			warnings = append(warnings, voxelkit.Problem{File: target, Path: "$", Message: msg})
 		}
+		failed := *strict && len(warnings) > 0
 		if *asJSON {
-			return writeJSON(map[string]any{
-				"ok":       true,
+			if err := writeJSON(map[string]any{
+				"ok":       !failed,
 				"pass":     rep.Pass,
 				"atlas":    rep,
 				"problems": []voxelkit.Problem{},
 				"warnings": warnings,
-			})
+			}); err != nil {
+				return err
+			}
+			if failed {
+				os.Exit(1)
+			}
+			return nil
 		}
 		for _, w := range warnings {
 			fmt.Printf("warning %s\n    %s\n", filepath.Base(w.File), w.Message)
 		}
 		fmt.Printf("atlas %s (%dx%d, grid %dx%d, gutter %dpx): %d warnings\n",
 			filepath.Base(target), rep.Width, rep.Height, rep.Cols, rep.Rows, rep.MinGutter, len(warnings))
+		if failed {
+			os.Exit(1)
+		}
 		return nil
 	}
 	doc, err := voxelkit.LoadWith(target, voxelkit.Options{Surfaces: *surfaces})
@@ -238,6 +267,8 @@ func runVoxelKitValidate(args []string) error {
 	}
 	report := doc.Validate()
 	counts := doc.Count()
+	budgets := doc.AreaBudgets()
+	failed := len(report.Problems) > 0 || (*strict && len(report.Warnings) > 0)
 	if *asJSON {
 		files := make([]string, 0, len(doc.Files))
 		for _, file := range doc.Files {
@@ -245,16 +276,20 @@ func runVoxelKitValidate(args []string) error {
 				files = append(files, file.Path)
 			}
 		}
-		if err := writeJSON(map[string]any{
-			"ok":       len(report.Problems) == 0,
+		payload := map[string]any{
+			"ok":       !failed,
 			"files":    files,
 			"counts":   counts,
 			"problems": report.Problems,
 			"warnings": report.Warnings,
-		}); err != nil {
+		}
+		if len(budgets) > 0 {
+			payload["areaBudgets"] = budgets
+		}
+		if err := writeJSON(payload); err != nil {
 			return err
 		}
-		if len(report.Problems) > 0 {
+		if failed {
 			os.Exit(1)
 		}
 		return nil
@@ -266,9 +301,13 @@ func runVoxelKitValidate(args []string) error {
 	}
 	show("problem", report.Problems)
 	show("warning", report.Warnings)
+	for _, b := range budgets {
+		fmt.Printf("area %s (%dx%d, res %d, detail %d, ceiling %d): %d slots (%.1f%% of 2.147B cap, ~%.1f MB RAM) [%s]\n",
+			b.ID, b.Cols, b.Rows, b.Resolution, b.Detail, b.Ceiling, b.Slots, b.PercentOfMax, b.EstimatedRAMMB, b.Status)
+	}
 	fmt.Printf("%d models, %d props, %d kits (%d pieces, %d styles, %d themes), %d tilesets, %d prop sets (%d props), %d surface sets (%d surfaces, %d reliefs): %d problems, %d warnings\n",
 		counts.Models, counts.Shapes, counts.Kits, counts.Pieces, counts.Styles, counts.Themes, counts.Tilesets, counts.PropSets, counts.Props, counts.Sets, counts.Surfaces, counts.Reliefs, len(report.Problems), len(report.Warnings))
-	if len(report.Problems) > 0 {
+	if failed {
 		os.Exit(1)
 	}
 	return nil

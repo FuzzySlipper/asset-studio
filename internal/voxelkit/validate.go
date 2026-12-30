@@ -61,6 +61,7 @@ func (d *Document) Validate() Report {
 		c := checker{file: d.Files[shapes.File].Path, where: shapes.Where, report: &report}
 		c.checkShapes(d, shapes)
 	}
+	d.checkAreas(&report)
 	return report
 }
 
@@ -419,9 +420,97 @@ func (c checker) checkRelief(relief map[string]any, path string) {
 	joined := strings.Join(lines, "")
 	if !strings.Contains(joined, ".") {
 		c.warn(path+".picture", "Nothing of it is cut.")
-	} else if strings.Trim(joined, ".") == "" {
-		c.warn(path+".picture", "All of it is cut, which only sinks the surface.")
+		return
 	}
+	if strings.Trim(joined, ".") == "" {
+		c.warn(path+".picture", "All of it is cut, which only sinks the surface.")
+		return
+	}
+	h := len(lines)
+	grid := make([]bool, width*h)
+	cutCells := 0
+	for y, line := range lines {
+		x := 0
+		for _, r := range line {
+			if r == '.' {
+				grid[y*width+x] = true
+				cutCells++
+			}
+			x++
+		}
+	}
+	totalCells := width * h
+	cutRatio := float64(cutCells) / float64(totalCells)
+	if cutRatio > 0.45 {
+		c.warn(path+".picture", "%.1f%% of the picture is cut (>45%%); overly porous reliefs create Swiss-cheese grazing artifacts.", cutRatio*100)
+	} else if cutRatio < 0.01 {
+		c.warn(path+".picture", "Only %.2f%% of the picture is cut (<1%%); cuts may be invisible in-game.", cutRatio*100)
+	}
+	// Accidental border-box tiling: border >= 1 with a closed rectangular cut ring enclosing solid interior cells.
+	if hasBorder && border >= 1 {
+		effBorder := min(border, (min(width, h)-1)/2)
+		for ring := 0; ring <= effBorder; ring++ {
+			if width-2*ring < 3 || h-2*ring < 3 {
+				break
+			}
+			allCut := true
+			for x := ring; x < width-ring && allCut; x++ {
+				if !grid[ring*width+x] || !grid[(h-1-ring)*width+x] {
+					allCut = false
+				}
+			}
+			for y := ring; y < h-ring && allCut; y++ {
+				if !grid[y*width+ring] || !grid[y*width+(width-1-ring)] {
+					allCut = false
+				}
+			}
+			if !allCut {
+				continue
+			}
+			hasSolidInside := false
+			for y := ring + 1; y < h-1-ring && !hasSolidInside; y++ {
+				for x := ring + 1; x < width-1-ring; x++ {
+					if !grid[y*width+x] {
+						hasSolidInside = true
+						break
+					}
+				}
+			}
+			if hasSolidInside {
+				c.warn(path+".border", "border=%d with a full cut ring at inset %d tiles a rectangular frame across wide patches; set border=0 for seamless stone/masonry unless a framed panel plate is intended.", border, ring)
+				break
+			}
+		}
+	}
+	// Diagonal seam continuity check on repeating patterns (border == 0): catch 0-width diagonal
+	// pinches where orthogonal seam runs only touch at a diagonal corner.
+	if (!hasBorder || border == 0) && width >= 8 && h >= 8 && cutRatio >= 0.05 && cutRatio <= 0.45 {
+		pinches := countDiagonalSeamPinches(grid, width, h)
+		if pinches > 0 {
+			c.warn(path+".picture", "Detected %d 0-width diagonal seam pinch(es) where cuts only touch diagonally; adjacent stones may merge across corners.", pinches)
+		}
+	}
+}
+
+func countDiagonalSeamPinches(grid []bool, w, h int) int {
+	at := func(x, y int) bool {
+		return grid[((y%h+h)%h)*w+((x%w+w)%w)]
+	}
+	hasOrthNeighbor := func(x, y int) bool {
+		return at(x-1, y) || at(x+1, y) || at(x, y-1) || at(x, y+1)
+	}
+	pinches := 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			a, b, c, d := at(x, y), at(x+1, y), at(x, y+1), at(x+1, y+1)
+			if a && d && !b && !c && hasOrthNeighbor(x, y) && hasOrthNeighbor(x+1, y+1) {
+				pinches++
+			} else if !a && !d && b && c && hasOrthNeighbor(x+1, y) && hasOrthNeighbor(x, y+1) {
+				pinches++
+			}
+		}
+	}
+	return pinches
 }
 
 // ---- kits ----
@@ -464,7 +553,132 @@ func (c checker) checkKit(d *Document, kit map[string]any) {
 		s.check(style)
 	}
 	set, surfaces := c.checkMaterials(d, kit, styles, specs)
+	c.checkThinPieceReliefs(kit, styles, specs, surfaces)
 	c.checkThemes(kit, styles, set, surfaces)
+}
+
+func surfaceHasRelief(surfaces map[string]any, name string) bool {
+	if surfaces == nil || name == "" {
+		return false
+	}
+	spec, ok := surfaces[name].(map[string]any)
+	return ok && spec["relief"] != nil
+}
+
+func resolvePieceSurfaceName(kit, style map[string]any, surfaces map[string]any, role string) string {
+	if role == "" {
+		return ""
+	}
+	if style != nil {
+		if mats, ok := style["materials"].(map[string]any); ok {
+			if s, ok := mats[role].(string); ok && s != "" {
+				return s
+			}
+		}
+	}
+	if kit != nil {
+		if mats, ok := kit["materials"].(map[string]any); ok {
+			if s, ok := mats[role].(string); ok && s != "" {
+				return s
+			}
+		}
+	}
+	if surfaces != nil {
+		if _, ok := surfaces[role]; ok {
+			return role
+		}
+	}
+	return ""
+}
+
+// checkThinPieceReliefs warns when 1-cube-thick freestanding door leaves or detached thin piece layers
+// use a relief-bearing surface: per engine svc_mesh::relief (shows[side] && !shows[side^1]), faces
+// whose opposite side is also exposed silently receive zero half-cube relief cuts.
+func (c checker) checkThinPieceReliefs(kit, styles, specs, surfaces map[string]any) {
+	if surfaces == nil || len(specs) == 0 {
+		return
+	}
+	leafStyles := map[string][]map[string]any{}
+	for _, sName := range names(styles) {
+		style, _ := styles[sName].(map[string]any)
+		door, _ := style["doorway"].(map[string]any)
+		if leafID, ok := door["leaf"].(string); ok && leafID != "" {
+			leafStyles[leafID] = append(leafStyles[leafID], style)
+		}
+	}
+	for _, id := range names(specs) {
+		spec, ok := specs[id].(map[string]any)
+		if !ok {
+			continue
+		}
+		isLeaf := len(leafStyles[id]) > 0
+		var styleCtx map[string]any
+		if isLeaf {
+			styleCtx = leafStyles[id][0]
+		}
+		c.warnThinPieceOnRelief(id, ".pieces."+id, spec, kit, styleCtx, surfaces, isLeaf)
+	}
+}
+
+func (c checker) warnThinPieceOnRelief(id, path string, spec, kit, style, surfaces map[string]any, isFreestandingLeaf bool) {
+	legend, _ := spec["legend"].(map[string]any)
+	if len(legend) == 0 {
+		return
+	}
+	warned := map[string]bool{}
+	for _, mark := range names(legend) {
+		rawLayers, _ := legend[mark].([]any)
+		type span struct {
+			from, to int
+			surface  string
+		}
+		var solid []span
+		for _, item := range rawLayers {
+			layer, _ := item.(map[string]any)
+			surf, _ := layer["surface"].(string)
+			if surf == "" {
+				continue
+			}
+			from, ok1 := intField(layer, "from")
+			to, ok2 := intField(layer, "to")
+			if !ok1 || !ok2 || from >= to {
+				continue
+			}
+			solid = append(solid, span{from: from, to: to, surface: surf})
+		}
+		if len(solid) == 0 {
+			continue
+		}
+		minFrom, maxTo := solid[0].from, solid[0].to
+		occupied := map[int]bool{}
+		for _, s := range solid {
+			if s.from < minFrom {
+				minFrom = s.from
+			}
+			if s.to > maxTo {
+				maxTo = s.to
+			}
+			for z := s.from; z < s.to; z++ {
+				occupied[z] = true
+			}
+		}
+		for _, s := range solid {
+			resolved := resolvePieceSurfaceName(kit, style, surfaces, s.surface)
+			if !surfaceHasRelief(surfaces, resolved) || warned[resolved] {
+				continue
+			}
+			thinLeaf := isFreestandingLeaf && (maxTo-minFrom) == 1
+			detachedThin := s.from >= 1 && (s.to-s.from) == 1 && !occupied[s.from-1] && !occupied[s.to]
+			if thinLeaf || detachedThin {
+				warned[resolved] = true
+				reason := "detached 1-cube-thick layer"
+				if thinLeaf {
+					reason = "1-cube-thick freestanding door leaf"
+				}
+				c.warn(path, "Piece '%s' has a %s on relief-bearing surface '%s'; svc_mesh::relief skips faces whose opposite side is also exposed (thicken to >=2 cubes or use a non-relief surface).", id, reason, resolved)
+			}
+		}
+	}
 }
 
 func (c checker) checkPiece(spec map[string]any, path string) *piece {

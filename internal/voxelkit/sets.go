@@ -227,6 +227,21 @@ func (c checker) checkTileset(d *Document, whole map[string]any) {
 			if name, there := c.text(door, field, ".door", false); there {
 				if found := named(name, ".door."+field); found != nil && field == "frame" {
 					styleChecker{checker: c}.checkFrame(found, ".door.frame")
+				} else if found != nil && field == "leaf" && surfaces != nil {
+					if leafSpec, ok := specs[name].(map[string]any); ok {
+						// Resolve door leaf surface fallback from tileset door.surface / surfaces.door / surfaces.wall.
+						doorStyle := map[string]any{}
+						if doorSurf := text(door["surface"]); doorSurf != "" {
+							doorStyle["materials"] = map[string]any{"main": doorSurf}
+						} else if tsSurfs, ok := whole["surfaces"].(map[string]any); ok {
+							if s := text(tsSurfs["door"]); s != "" {
+								doorStyle["materials"] = map[string]any{"main": s}
+							} else if s := text(tsSurfs["wall"]); s != "" {
+								doorStyle["materials"] = map[string]any{"main": s}
+							}
+						}
+						c.warnThinPieceOnRelief(name, ".door.leaf", leafSpec, kitJSON, doorStyle, surfaces, true)
+					}
 				}
 			}
 		}
