@@ -357,6 +357,50 @@ func TestThinLeafWarningIndependentOfStyleSortOrder(t *testing.T) {
 			}
 		})
 	}
+
+	// R13189-5: An unrelated style mapping main->oak must NOT trigger a warning on a detached piece
+	// used only in style_a (main->iron), whereas assigning that detached piece to the oak style must warn.
+	t.Run("unrelated_style_does_not_taint_detached_piece", func(t *testing.T) {
+		cleanRep := read(t, `{
+			"type": "surface_set", "id": "s",
+			"reliefs": {"planks": {"picture": ["########", "........", "########", "########", "########", "........", "########", "########"]}},
+			"surfaces": {"oak": {"relief": "planks"}, "iron": {}}
+		}`, `{
+			"type": "voxel_kit", "id": "k", "surfaces": "s", "resolution": 4,
+			"materials": {"main": "iron"},
+			"pieces": {
+				"fin":  {"rows": ["##", "##"], "legend": {"#": [{"from": 1, "to": 2, "surface": "main"}]}},
+				"leaf": {"rows": ["##", "##"], "legend": {"#": [{"from": 0, "to": 2, "surface": "main"}]}}
+			},
+			"styles": {
+				"a": {"materials": {"main": "iron"}, "doorway": {"lip": "fin"}},
+				"b": {"materials": {"main": "oak"},  "doorway": {"leaf": "leaf"}}
+			}
+		}`).Validate()
+		if len(cleanRep.Problems) != 0 || len(cleanRep.Warnings) != 0 {
+			t.Fatalf("expected 0 warnings when fin is only used in iron style a, got problems=%+v warnings=%+v", cleanRep.Problems, cleanRep.Warnings)
+		}
+
+		warnRep := read(t, `{
+			"type": "surface_set", "id": "s",
+			"reliefs": {"planks": {"picture": ["########", "........", "########", "########", "########", "........", "########", "########"]}},
+			"surfaces": {"oak": {"relief": "planks"}, "iron": {}}
+		}`, `{
+			"type": "voxel_kit", "id": "k", "surfaces": "s", "resolution": 4,
+			"materials": {"main": "iron"},
+			"pieces": {
+				"fin":  {"rows": ["##", "##"], "legend": {"#": [{"from": 1, "to": 2, "surface": "main"}]}},
+				"leaf": {"rows": ["##", "##"], "legend": {"#": [{"from": 0, "to": 2, "surface": "main"}]}}
+			},
+			"styles": {
+				"a": {"materials": {"main": "iron"}},
+				"b": {"materials": {"main": "oak"}, "doorway": {"lip": "fin", "leaf": "leaf"}}
+			}
+		}`).Validate()
+		if !hasMessage(warnRep.Warnings, "fin") || !hasMessage(warnRep.Warnings, "'oak'") {
+			t.Fatalf("expected detached-piece warning when fin is assigned to oak style b, got %+v", warnRep.Warnings)
+		}
+	})
 }
 
 func hasMessage(items []Problem, sub string) bool {

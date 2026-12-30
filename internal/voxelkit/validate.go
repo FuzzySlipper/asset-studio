@@ -599,16 +599,53 @@ func (c checker) checkThinPieceReliefs(kit, styles, specs, surfaces map[string]a
 		return
 	}
 	leafStyles := map[string][]map[string]any{}
-	allStyles := make([]map[string]any, 0, len(styles))
+	nonLeafStyles := map[string][]map[string]any{}
+	addNonLeaf := func(pieceID string, style map[string]any, seen map[string]bool) {
+		if pieceID == "" || seen[pieceID] {
+			return
+		}
+		seen[pieceID] = true
+		nonLeafStyles[pieceID] = append(nonLeafStyles[pieceID], style)
+	}
 	for _, sName := range names(styles) {
 		style, _ := styles[sName].(map[string]any)
 		if style == nil {
 			continue
 		}
-		allStyles = append(allStyles, style)
-		door, _ := style["doorway"].(map[string]any)
-		if leafID, ok := door["leaf"].(string); ok && leafID != "" {
-			leafStyles[leafID] = append(leafStyles[leafID], style)
+		seen := map[string]bool{}
+		if door, _ := style["doorway"].(map[string]any); door != nil {
+			if leafID := text(door["leaf"]); leafID != "" {
+				leafStyles[leafID] = append(leafStyles[leafID], style)
+			}
+			addNonLeaf(text(door["frame"]), style, seen)
+			addNonLeaf(text(door["lip"]), style, seen)
+		}
+		for _, field := range []string{"rib", "post", "edge"} {
+			addNonLeaf(text(style[field]), style, seen)
+		}
+		for _, listField := range []string{"bands", "panels", "inserts"} {
+			if list, ok := style[listField].([]any); ok {
+				for _, item := range list {
+					if obj, ok := item.(map[string]any); ok {
+						addNonLeaf(text(obj["piece"]), style, seen)
+					}
+				}
+			}
+		}
+		for _, plane := range []string{"floor", "ceiling"} {
+			if planeObj, ok := style[plane].(map[string]any); ok {
+				if tiles, ok := planeObj["tiles"].(map[string]any); ok {
+					for _, mark := range names(tiles) {
+						if choices, ok := tiles[mark].([]any); ok {
+							for _, item := range choices {
+								if obj, ok := item.(map[string]any); ok {
+									addNonLeaf(text(obj["piece"]), style, seen)
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	for _, id := range names(specs) {
@@ -616,14 +653,18 @@ func (c checker) checkThinPieceReliefs(kit, styles, specs, surfaces map[string]a
 		if !ok {
 			continue
 		}
-		isLeaf := len(leafStyles[id]) > 0
-		var styleContexts []map[string]any
-		if isLeaf {
-			styleContexts = leafStyles[id]
-		} else {
-			styleContexts = append([]map[string]any{nil}, allStyles...)
+		leaves := leafStyles[id]
+		others := nonLeafStyles[id]
+		if len(leaves) > 0 {
+			c.warnThinPieceOnRelief(id, ".pieces."+id, spec, kit, leaves, surfaces, true)
 		}
-		c.warnThinPieceOnRelief(id, ".pieces."+id, spec, kit, styleContexts, surfaces, isLeaf)
+		if len(others) > 0 {
+			c.warnThinPieceOnRelief(id, ".pieces."+id, spec, kit, others, surfaces, false)
+		}
+		if len(leaves) == 0 && len(others) == 0 {
+			// Standalone piece not referenced by any style: evaluate with kit-level materials.
+			c.warnThinPieceOnRelief(id, ".pieces."+id, spec, kit, []map[string]any{nil}, surfaces, false)
+		}
 	}
 }
 
