@@ -8,8 +8,12 @@ import { commonRoom, timber } from './common-room.ts';
 import { exportDrink } from './drink-export.ts';
 import type { DrinkTrack } from './cup-track.ts';
 
+import { drinkStation } from './drink-station.ts';
+import type { StationSpec } from '../../src/authoring/foundry-schemas.ts';
 type Entry = {
+  station?: StationSpec;
   drink?: DrinkTrack[];
+  earlierDrink?: DrinkTrack[];
   body: string;
   pack: string;
   earlier?: string;
@@ -28,6 +32,10 @@ const people = $<HTMLSelectElement>('people'),
 const host = $('stage');
 const version = $<HTMLSelectElement>('version');
 version.hidden = !Object.values(actors).every((actor) => actor.earlier);
+function currentDrink(entry: Entry, name: string) {
+  const variants = version.value === 'earlier' ? entry.earlierDrink : entry.drink;
+  return variants?.find((t) => t.name === name);
+}
 const scene = new T.Scene(),
   camera = new T.PerspectiveCamera(31, 1, 0.05, 70);
 const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -107,20 +115,32 @@ function box(w: number, h: number, d: number, x: number, y: number, z: number, c
   chair.add(m);
   return m;
 }
-for (let i = -1; i <= 1; i++) box(0.151, 0.04, 0.44, i * 0.153, seat - 0.02, 0, i === 0 ? 0xb87642 : 0xad6a39);
-for (const sign of [-1, 1]) {
-  for (const back of [false, true]) {
-    const h = seat + (back ? 0.49 : -0.04);
-    box(0.044, h, 0.044, sign * 0.189, h / 2, back ? -0.234 : 0.174, 0x724128);
+const layout = drinkStation(Object.values(actors)[0].station);
+if (layout.seat && !layout.backrest) {
+  chair.position.set(layout.seat.center[0], 0, layout.seat.center[2]);
+  const [w, h, d] = layout.seat.size,
+    color = new T.Color(layout.seat.color ?? '#945e3e').getHex();
+  for (const sign of [-1, 1]) {
+    box(w, h, d * 0.49, 0, seat - h * 0.5, sign * d * 0.25, color);
+    box(0.055, seat - h, 0.81 * d, sign * w * 0.38, (seat - h) / 2, 0, 0x65402a);
+    box(w * 0.91, 0.062, 0.036, 0, seat - h - 0.035, sign * d * 0.32, 0x784427);
   }
-  box(0.335, 0.036, 0.03, 0, 0.17, sign < 0 ? -0.234 : 0.174, 0x784627);
-  box(0.027, 0.075, 0.41, sign * 0.19, seat - 0.076, -0.03, 0x835033);
+  box(w * 0.86, 0.044, 0.056, 0, 0.145, 0, 0x754427);
+} else {
+  for (let i = -1; i <= 1; i++) box(0.151, 0.04, 0.44, i * 0.153, seat - 0.02, 0, i === 0 ? 0xb87642 : 0xad6a39);
+  for (const sign of [-1, 1]) {
+    for (const back of [false, true]) {
+      const h = seat + (back ? 0.49 : -0.04);
+      box(0.044, h, 0.044, sign * 0.189, h / 2, back ? -0.234 : 0.174, 0x724128);
+    }
+    box(0.335, 0.036, 0.03, 0, 0.17, sign < 0 ? -0.234 : 0.174, 0x784627);
+    box(0.027, 0.075, 0.41, sign * 0.19, seat - 0.076, -0.03, 0x835033);
+  }
+  box(0.35, 0.086, 0.034, 0, seat + 0.429, -0.231, 0xaa693b);
+  box(0.35, 0.055, 0.03, 0, seat + 0.23, -0.231, 0x935332);
+  box(0.356, 0.064, 0.026, 0, seat - 0.07, 0.18, 0x875332);
 }
-box(0.35, 0.086, 0.034, 0, seat + 0.429, -0.231, 0xaa693b);
-box(0.35, 0.055, 0.03, 0, seat + 0.23, -0.231, 0x935332);
-box(0.356, 0.064, 0.026, 0, seat - 0.07, 0.18, 0x875332);
-
-const serving = Object.values(actors)[0].drink ? service(scene) : undefined;
+const serving = Object.values(actors)[0].drink ? service(scene, layout) : undefined;
 const room = serving ? commonRoom() : undefined;
 let roomEnabled = true;
 function setRoom() {
@@ -158,14 +178,14 @@ if (serving && room) {
     const id = people.value,
       animation = clip,
       entry = actors[id];
-    const track = entry.drink?.find((t) => t.name === animation.name);
+    const track = currentDrink(entry, animation.name);
     if (!track) return;
     pause(true);
     save.disabled = true;
     save.textContent = 'Exporting…';
     try {
       const { scene: body } = await decode(entry.body);
-      const data = await exportDrink(body, chair, animation, track);
+      const data = await exportDrink(body, chair, animation, track, layout);
       const link = document.createElement('a');
       link.download = id + '.' + animation.name + '.glb';
       link.href = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }));
@@ -302,7 +322,7 @@ function seek(t: number, mix = 0) {
     idle.weight = mix;
   }
   mixer.update(0);
-  const drink = actors[people.value].drink?.[takes.selectedIndex];
+  const drink = currentDrink(actors[people.value], clip.name);
   if (serving && drink) serving.play(drink, character, t);
   followTarget(t);
   timeline.value = String(t);

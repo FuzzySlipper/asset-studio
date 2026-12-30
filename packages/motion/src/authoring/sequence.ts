@@ -14,7 +14,7 @@ import {
   VectorKeyframeTrack,
 } from 'three';
 import { ensureQuaternionContinuity } from './mixamo-rig.js';
-import type { MotionSequenceSpec } from './foundry-schemas.js';
+import type { MotionSequenceSegment, MotionSequenceSpec } from './foundry-schemas.js';
 
 interface TrackInterpolant {
   boneName: string;
@@ -23,6 +23,62 @@ interface TrackInterpolant {
 }
 
 const ROOT_POS_BONE_RE = /^(?:pelvis|Hips|mixamorig:?Hips|Root)$/i;
+
+function matchesHand(name: string, side: 'L' | 'R', arm: boolean) {
+  const suffix = side.toLowerCase();
+  if (name.endsWith('_' + suffix)) {
+    if (/^(hand|palm|index|middle|ring|pinky|thumb)_/.test(name)) return true;
+    return (
+      arm && /^(upperarm|lowerarm|clavicle|h_(armtop|bicep|forearm|elbow|deltoid|deltfront|deltrear))_/.test(name)
+    );
+  }
+  const local = name.replace(/^mixamorig:?/, '');
+  const prefix = side === 'L' ? 'Left' : 'Right';
+  if (!local.startsWith(prefix)) return false;
+  const joint = local.slice(prefix.length);
+  return joint.startsWith('Hand') || (arm && /^(Arm|ForeArm|Shoulder)$/.test(joint));
+}
+
+// Replace only a marked transition, using the two trusted endpoints
+// and velocities immediately outside them. Bound tangents to prevent
+// a fast outgoing gesture from overshooting the next grip.
+function bridgeTrack(track: KeyframeTrack, a: number, b: number) {
+  if (b - a < 2) return;
+  const n = track.getValueSize(),
+    values = track.values;
+  const sample = (i: number) => Array.from(values.subarray(i * n, (i + 1) * n));
+  const from = sample(a),
+    to = sample(b);
+  const prev = sample(Math.max(0, a - 1)),
+    next = sample(Math.min(track.times.length - 1, b + 1));
+  if (n === 4 && from.reduce((sum, v, k) => sum + v * to[k], 0) < 0) {
+    for (let i = b * n; i < values.length; i++) values[i] *= -1;
+    for (let k = 0; k < n; k++) {
+      to[k] *= -1;
+      next[k] *= -1;
+    }
+  }
+  const chord = Math.hypot(...from.map((v, k) => v - to[k]));
+  function tangent(left: number[], right: number[]) {
+    const delta = left.map((v, k) => right[k] - v);
+    const scale = Math.min(b - a, (1.5 * chord) / Math.max(1e-9, Math.hypot(...delta)));
+    return delta.map((v) => v * scale);
+  }
+  const m0 = tangent(prev, from),
+    m1 = tangent(to, next);
+  const q = new Quaternion();
+  for (let i = a + 1; i < b; i++) {
+    const s = (i - a) / (b - a),
+      u = 1 - s;
+    for (let k = 0; k < n; k++) {
+      values[i * n + k] = u * u * ((1 + 2 * s) * from[k] + s * m0[k]) + s * s * ((1 + 2 * u) * to[k] - u * m1[k]);
+    }
+    if (n === 4)
+      q.fromArray(values, i * n)
+        .normalize()
+        .toArray(values, i * n);
+  }
+}
 
 function buildClipInterpolants(clip: AnimationClip): {
   quats: Map<string, TrackInterpolant>;
@@ -55,15 +111,12 @@ function buildClipInterpolants(clip: AnimationClip): {
 export function repeatClipCycles(clip: AnimationClip, cycles: number, fps = 30): AnimationClip {
   const n = Math.max(1, Math.round(cycles));
   if (n <= 1 || clip.duration <= 1e-4) return clip.clone();
-  return stitchClipsSequence(
-    new Map([[clip.name, clip]]),
-    {
-      schema: 'motion-sequence/1',
-      name: `${clip.name}_x${n}`,
-      fps,
-      segments: [{ clip: clip.name, loops: n, blendSec: 0, rootAlign: 'in_place' }],
-    },
-  );
+  return stitchClipsSequence(new Map([[clip.name, clip]]), {
+    schema: 'motion-sequence/1',
+    name: `${clip.name}_x${n}`,
+    fps,
+    segments: [{ clip: clip.name, loops: n, blendSec: 0, rootAlign: 'in_place' }],
+  });
 }
 
 /**
@@ -83,7 +136,9 @@ export function stitchClipsSequence(
   const findClip = (name: string): AnimationClip => {
     const exact = clipsByName.get(name) ?? lowerMap.get(name.toLowerCase());
     if (!exact) {
-      throw new Error(`stitchClipsSequence: clip "${name}" not found (available: ${[...clipsByName.keys()].join(', ')})`);
+      throw new Error(
+        `stitchClipsSequence: clip "${name}" not found (available: ${[...clipsByName.keys()].join(', ')})`,
+      );
     }
     return exact;
   };
@@ -97,6 +152,7 @@ export function stitchClipsSequence(
     blendSec: number;
     rootAlign: 'chain' | 'in_place';
     yawRad: number;
+    handTransition?: MotionSequenceSegment['handTransition'];
   }
 
   const expanded: ExpandedSegment[] = [];
@@ -119,6 +175,7 @@ export function stitchClipsSequence(
         blendSec: l === 0 && expanded.length > 0 ? Math.max(0, Math.min(dur * 0.45, seg.blendSec ?? 0.18)) : 0,
         rootAlign: seg.rootAlign ?? 'in_place',
         yawRad,
+        handTransition: l === 0 && expanded.length > 0 ? seg.handTransition : undefined,
       });
     }
   }
@@ -171,6 +228,27 @@ export function stitchClipsSequence(
     schedule.push({ ...seg, tStart, tEnd, rootOffsetXZ: [offX, offZ] });
     cursor = tEnd;
   }
+
+  // Each channel has its own author. If a segment omits it, follow the
+  // last clip that actually keyed it and clamp at its end. For a missing
+  // prefix, use the first authored sample. Never borrow another joint's
+  // temporary value or introduce an identity pose during a gap.
+  function channelOwners(bones: Set<string>, kind: 'pos' | 'quats') {
+    const owners = new Map<string, ScheduledSegment[]>();
+    for (const name of bones) {
+      let source = schedule.find((s) => s.interps[kind].has(name))!;
+      owners.set(
+        name,
+        schedule.map((s) => {
+          if (s.interps[kind].has(name)) source = s;
+          return source;
+        }),
+      );
+    }
+    return owners;
+  }
+  const quatOwners = channelOwners(allQuatBones, 'quats');
+  const posOwners = channelOwners(allPosBones, 'pos');
 
   const totalDur = cursor;
   const frameCount = Math.max(2, Math.round(totalDur * fps) + 1);
@@ -225,24 +303,19 @@ export function stitchClipsSequence(
       }
     }
     const curSeg = schedule[curIdx];
-    const prevSeg = curIdx > 0 && t < schedule[curIdx - 1].tEnd && curSeg.blendSec > 1e-5 ? schedule[curIdx - 1] : null;
+    const prevSeg =
+      curIdx > 0 && t < schedule[curIdx - 1].tEnd && curSeg.blendSec > 1e-5 ? schedule[curIdx - 1] : null;
     const alpha = prevSeg ? Math.max(0, Math.min(1, (t - curSeg.tStart) / curSeg.blendSec)) : 1;
     // Smoothstep ease on crossfade alpha
     const smoothAlpha = alpha * alpha * (3 - 2 * alpha);
 
     for (const bone of allQuatBones) {
       const buf = quatBuffers.get(bone)!;
-      const hasCur = evalSegmentQuat(curSeg, bone, t, qB);
-      if (prevSeg && smoothAlpha < 0.9999) {
-        const hasPrev = evalSegmentQuat(prevSeg, bone, t, qA);
-        if (hasPrev && hasCur) {
-          qA.slerp(qB, smoothAlpha).normalize();
-          qB.copy(qA);
-        } else if (hasPrev && !hasCur) {
-          qB.copy(qA);
-        }
-      } else if (!hasCur) {
-        qB.identity();
+      const owners = quatOwners.get(bone)!;
+      evalSegmentQuat(owners[curIdx], bone, t, qB);
+      if (prevSeg && owners[curIdx - 1] !== owners[curIdx]) {
+        evalSegmentQuat(owners[curIdx - 1], bone, t, qA);
+        qB.copy(qA.slerp(qB, smoothAlpha)).normalize();
       }
       buf[f * 4] = qB.x;
       buf[f * 4 + 1] = qB.y;
@@ -252,16 +325,11 @@ export function stitchClipsSequence(
 
     for (const bone of allPosBones) {
       const buf = posBuffers.get(bone)!;
-      const hasCur = evalSegmentPos(curSeg, bone, t, pB);
-      if (prevSeg && smoothAlpha < 0.9999) {
-        const hasPrev = evalSegmentPos(prevSeg, bone, t, pA);
-        if (hasPrev && hasCur) {
-          pB.lerpVectors(pA, pB, smoothAlpha);
-        } else if (hasPrev && !hasCur) {
-          pB.copy(pA);
-        }
-      } else if (!hasCur) {
-        pB.set(0, 0, 0);
+      const owners = posOwners.get(bone)!;
+      evalSegmentPos(owners[curIdx], bone, t, pB);
+      if (prevSeg && owners[curIdx - 1] !== owners[curIdx]) {
+        evalSegmentPos(owners[curIdx - 1], bone, t, pA);
+        pB.lerpVectors(pA, pB, smoothAlpha);
       }
       buf[f * 3] = pB.x;
       buf[f * 3 + 1] = pB.y;
@@ -277,5 +345,22 @@ export function stitchClipsSequence(
     outTracks.push(new QuaternionKeyframeTrack(`${b}.quaternion`, times, vals));
   }
 
-  return ensureQuaternionContinuity(new AnimationClip(spec.name, totalDur, outTracks));
+  const result = ensureQuaternionContinuity(new AnimationClip(spec.name, totalDur, outTracks));
+  for (const [i, current] of schedule.entries()) {
+    if (!i || !current.handTransition) continue;
+    const previous = schedule[i - 1];
+    for (const side of ['L', 'R'] as const) {
+      const span = current.handTransition[side];
+      if (!span) continue;
+      const begin = Math.max(previous.tStart, current.tStart - span.beforeSec);
+      const end = Math.min(current.tEnd, previous.tEnd + span.afterSec);
+      const scale = (frameCount - 1) / totalDur;
+      const first = Math.max(0, Math.floor(begin * scale + 1e-6));
+      const last = Math.min(frameCount - 1, Math.ceil(end * scale - 1e-6));
+      for (const track of result.tracks) {
+        if (matchesHand(track.name.split('.')[0], side, !!span.includeArm)) bridgeTrack(track, first, last);
+      }
+    }
+  }
+  return result;
 }

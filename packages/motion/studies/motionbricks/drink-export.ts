@@ -1,15 +1,22 @@
 import * as T from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { type DrinkTrack } from './cup-track.ts';
+import type { DrinkStation } from './drink-station.ts';
 import { service } from './table.ts';
 
 // Flatten this performance into an ordinary, self-contained GLB. The
 // character comes from a fresh decode so the viewer's current pose,
 // including its paused expression, never becomes part of the bind.
-export async function exportDrink(character: T.Group, chair: T.Group, base: T.AnimationClip, take: DrinkTrack) {
+export async function exportDrink(
+  character: T.Group,
+  chair: T.Group,
+  base: T.AnimationClip,
+  take: DrinkTrack,
+  layout: DrinkStation,
+) {
   const scene = new T.Scene();
   scene.add(character, chair.clone());
-  const { prop, liquid, play } = service(scene);
+  const { prop, liquid, play } = service(scene, layout);
   const clip = base.clone();
   const times = take.frames.map((_, i) => i / take.fps);
   clip.tracks.push(

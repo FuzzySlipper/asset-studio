@@ -1,10 +1,12 @@
+import { arm, placeArm, pos, world, turn } from './arm.ts';
 import { AnimationClip, Bone, Quaternion as Q, Vector3 as V, type SkinnedMesh } from 'three';
 import { blendHandAngles, handAngles } from '../../src/authoring/hand-layer.ts';
 import { type actor } from './fit.ts';
 import { restAngles, settleFingers, smoothLift } from './lap.ts';
 import { lapSurface } from './lap-surface.ts';
 import { smooth } from './contacts.ts';
-import { fitCup, home, cupHeight, lipRadius } from './cup-grip.ts';
+import { fitCup } from './cup-grip.ts';
+import { original, type DrinkStation } from './drink-station.ts';
 import { fps } from './soma.ts';
 import { expressions, setExpression, type CupFrame } from './cup-track.ts';
 
@@ -15,11 +17,6 @@ const X = new V(1, 0, 0),
 const rot = (axis: V, a: number) => new Q().setFromAxisAngle(axis, a);
 const orientation = (yaw: number, pitch: number, roll = 0) =>
   rot(Y, yaw).multiply(rot(X, pitch)).multiply(rot(Z, roll));
-const pos = (b: Bone) => b.getWorldPosition(new V());
-const world = (b: Bone) => b.getWorldQuaternion(new Q());
-function turn(b: Bone, q: Q) {
-  b.quaternion.copy(b.parent!.getWorldQuaternion(new Q()).invert().multiply(q));
-}
 const ease = (start: number, end: number, t: number) => {
   const x = Math.max(0, Math.min(1, (t - start) / (end - start)));
   return x * x * x * (10 + x * (6 * x - 15));
@@ -76,46 +73,6 @@ export function lipLandmark(face: SkinnedMesh, head: Bone) {
   return index;
 }
 
-function arm(upper: Bone, lower: Bone, wrist: Bone) {
-  const a = pos(upper),
-    e = pos(lower),
-    p = pos(wrist);
-  const u = e.distanceTo(a),
-    v = p.distanceTo(e);
-  return { upper, lower, wrist, a, e, p, u, v, upperQ: world(upper), lowerQ: world(lower), q: world(wrist) };
-}
-function aim(direction: V, target: V) {
-  return new Q().setFromUnitVectors(direction.normalize(), target.normalize());
-}
-// Work in world space to keep the stationary off hand where the lap
-// solver put it, even when the spine and shoulders lean toward the cup.
-function placeArm(base: ReturnType<typeof arm>, goal: V, q: Q, weight: number, swivel = 0) {
-  const { upper, lower, wrist, a, e, p, u, v, upperQ, lowerQ } = base;
-  const start = pos(upper),
-    axis = goal.clone().sub(start);
-  const d = Math.min(u + v - 0.001, axis.length());
-  axis.normalize();
-  const hinge = (u * u - v * v + d * d) / (2 * d);
-  const pole = e
-    .clone()
-    .sub(a)
-    .normalize()
-    .lerp(new V(-0.66, -1, -0.12), weight);
-  pole.addScaledVector(axis, -pole.dot(axis)).normalize().applyAxisAngle(axis, swivel);
-  const elbow = start
-    .clone()
-    .addScaledVector(axis, hinge)
-    .addScaledVector(pole, Math.sqrt(Math.max(0, u * u - hinge * hinge)));
-  const fore = goal.clone().sub(elbow).normalize();
-  turn(upper, aim(e.clone().sub(a), elbow.clone().sub(start)).multiply(upperQ));
-  const swing = aim(p.clone().sub(e), fore);
-  const twist = q.clone().multiply(base.q.clone().invert()).multiply(swing.clone().invert());
-  const projected = fore.clone().multiplyScalar(fore.x * twist.x + fore.y * twist.y + fore.z * twist.z);
-  const roll = new Q(projected.x, projected.y, projected.z, twist.w).normalize();
-  turn(lower, roll.multiply(swing).multiply(lowerQ));
-  turn(wrist, q);
-  return pos(wrist).distanceTo(goal);
-}
 function expressionAt(t: number) {
   const blink = (x: number) => smooth(x - 0.085, x, t) * smooth(x + 0.13, x, t);
   const lid = Math.max(blink(-0.21), blink(3.17), blink(4.61), blink(6.68));
@@ -127,7 +84,8 @@ function expressionAt(t: number) {
 // Rotate around the near lip of the tumbler during the sip. Spin the
 // hand around the cylinder independently of this rim contact. The two
 // stationary ends of the arc are the same material point on the table.
-export function vesselPose(lip: V, up: number, swallow: number) {
+export function vesselPose(lip: V, up: number, swallow: number, station: DrinkStation = original) {
+  const { cupHeight, home, lipRadius } = station;
   const gripHeight = cupHeight * 0.5;
   const tableCenter = home.clone().addScaledVector(Y, gripHeight);
   const tilt = up * (0.34 + 0.6 * swallow);
@@ -144,7 +102,8 @@ export function vesselPose(lip: V, up: number, swallow: number) {
   return { cup, cupQ };
 }
 
-export function cupActor(body: Character) {
+export function cupActor(body: Character, station: DrinkStation = original) {
+  const { cupHeight, home, interior } = station;
   const { mesh, skeleton, scene, finishSkin, hands } = body;
   const face = scene.getObjectByName('face') as SkinnedMesh;
   const b = (n: string) => skeleton.getBoneByName(n)!;
@@ -153,7 +112,7 @@ export function cupActor(body: Character) {
   const lipVertex = lipLandmark(face, head);
   const rest = skeleton.bones.map((bone) => ({ p: bone.position.clone(), q: bone.quaternion.clone() }));
   const layer = hands[1];
-  const fit = fitCup(mesh, layer);
+  const fit = fitCup(mesh, layer, station);
   const lap = lapSurface(mesh);
   function clear() {
     skeleton.bones.forEach((bone, i) => {
@@ -218,7 +177,7 @@ export function cupActor(body: Character) {
       }
       const neck = b('neck_01');
       const pitch = 0.51 * look - 0.37 * up - 0.34 * swallow + 0.042 * bump(4.25, 4.87, t);
-      const yaw = -0.44 * look + 0.37 * up;
+      const yaw = Math.atan2(home.x, home.z) * look * (1 - up) - 0.07 * up;
       const desired = orientation(yaw, pitch, -0.04 * look).multiply(restHead);
       const lookQ = sourceHead.clone().slerp(desired, look);
       turn(neck, world(head).invert().premultiply(lookQ).slerp(new Q(), 0.58).multiply(world(neck)));
@@ -228,7 +187,7 @@ export function cupActor(body: Character) {
       placeArm(l, l.p, l.q, 0);
       head.updateWorldMatrix(true, true);
       const lip = face.getVertexPosition(lipVertex, new V());
-      const { cup, cupQ } = vesselPose(lip, up, swallow);
+      const { cup, cupQ } = vesselPose(lip, up, swallow, station);
       const grasp = cup.clone().sub(fit.center.clone().applyQuaternion(cupQ));
       const gripQ = cupQ.clone().multiply(fit.toPalm);
       const move = 4 * reach * (1 - reach);
@@ -269,7 +228,7 @@ export function cupActor(body: Character) {
       // rim as it gets too close to the face.
       const focus = smooth(-0.68, -0.31, t) * smooth(6.14, 5.66, t);
       const gaze = [-0.2 * focus + 0.15 * look + 0.03 * up, 0.35 * focus - 0.23 * up];
-      const fill = Math.min(0.76, 1 - (0.005 + 0.033 * Math.tan(0.34 + 0.6 * ease(2.91, 3.76, t))) / cupHeight);
+      const fill = Math.min(0.76, 1 - (0.005 + interior * Math.tan(0.34 + 0.6 * ease(2.91, 3.76, t))) / cupHeight);
       frames.push({ p: cup.toArray(), q: cupQ.toArray(), face: expression, gaze, fill });
     }
     // Fit the new relaxed posture to the dressed thigh, then carry its

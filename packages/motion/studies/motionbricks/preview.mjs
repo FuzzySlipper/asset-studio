@@ -9,8 +9,12 @@ const data = (file) => gzipSync(readFileSync(file), { level: 2 }).toString('base
 for (const id of ids.split(',')) {
   if (!existsSync(resolve(packs, id + '.motions.glb'))) continue;
   const drink = resolve(packs, id + '.drink.json');
+  const props = existsSync(drink) ? JSON.parse(readFileSync(drink, 'utf8')) : undefined;
+  const previous = earlier && resolve(earlier, id + '.drink.json');
   actors[id] = {
-    drink: existsSync(drink) ? JSON.parse(readFileSync(drink, 'utf8')).clips : undefined,
+    drink: props?.clips,
+    earlierDrink: previous && existsSync(previous) ? JSON.parse(readFileSync(previous, 'utf8')).clips : undefined,
+    station: props?.station,
     body: data(resolve(models, id + '.glb')),
     pack: data(resolve(packs, id + '.motions.glb')),
     earlier: earlier ? data(resolve(earlier, id + '.motions.glb')) : undefined,

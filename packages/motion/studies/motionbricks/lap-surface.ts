@@ -1,13 +1,15 @@
-import { Vector3 as V, type SkinnedMesh } from 'three';
+import { Quaternion, Vector3 as V, type SkinnedMesh } from 'three';
 import { GRIP_FINGER_NAMES, type GripFingerName } from '../../src/authoring/grip-reference.ts';
 
 export const patches = ['palm', ...GRIP_FINGER_NAMES] as const;
 export type Patch = 'palm' | GripFingerName;
 export type Gaps = Record<Patch, number>;
 
-// Project onto the dressed, animated thighs. A vertical ray is meaningful
-// on this horizontal support. Handles and vertical walls need their own field.
+// Use an upward probe over a seated lap, or orient it outwards as a
+// releasing hand moves down the side of the leg.
 export function lapSurface(mesh: SkinnedMesh) {
+  const up = new V(0, 1, 0),
+    rot = new Quaternion();
   const { skinIndex, position } = mesh.geometry.attributes;
   const names = Array.from({ length: position.count }, (_, i) => mesh.skeleton.bones[skinIndex.getX(i)].name);
   const hands: [{ vertex: number; patch: Patch }[], { vertex: number; patch: Patch }[]] = [[], []];
@@ -55,7 +57,7 @@ export function lapSurface(mesh: SkinnedMesh) {
   function minimumGap(side: number) {
     const { points, pairs } = edges[side];
     let gap = Infinity;
-    for (const [i, p] of points) mesh.getVertexPosition(i, p);
+    for (const [i, p] of points) mesh.getVertexPosition(i, p).applyQuaternion(rot);
     for (const [a, b] of pairs) {
       const endX = cell(Math.max(a.x, b.x)),
         endZ = cell(Math.max(a.z, b.z));
@@ -102,14 +104,16 @@ export function lapSurface(mesh: SkinnedMesh) {
     thigh: boolean;
   };
   const grid = new Map<number, Face[]>();
-  function refresh() {
+  function refresh(normal?: V) {
+    if (normal) rot.setFromUnitVectors(normal, up);
+    else rot.identity();
     grid.clear();
-    for (const [i, p] of pts) mesh.getVertexPosition(i, p);
+    for (const [i, p] of pts) mesh.getVertexPosition(i, p).applyQuaternion(rot);
     for (const [i, j, k] of tris) {
       const a = pts.get(i)!,
         b = pts.get(j)!,
         c = pts.get(k)!;
-      if (Math.max(a.y, b.y, c.y) < 0.31 || Math.max(a.z, b.z, c.z) < 0.05) continue;
+      if (!normal && (Math.max(a.y, b.y, c.y) < 0.31 || Math.max(a.z, b.z, c.z) < 0.05)) continue;
       const bx = b.x - a.x,
         bz = b.z - a.z,
         cx = c.x - a.x,
@@ -154,14 +158,17 @@ export function lapSurface(mesh: SkinnedMesh) {
     return y;
   }
   function samples(side: number) {
-    return hands[side].map(({ vertex, patch }) => ({ p: mesh.getVertexPosition(vertex, new V()), patch }));
+    return hands[side].map(({ vertex, patch }) => ({
+      p: mesh.getVertexPosition(vertex, new V()).applyQuaternion(rot),
+      patch,
+    }));
   }
   function gaps(side: number, support = false) {
     const result = Object.fromEntries(patches.map((p) => [p, Infinity])) as Gaps;
     const p = new V();
     for (const { vertex, patch } of hands[side]) {
       if (support && patch !== 'palm' && !names[vertex].includes('_03_')) continue;
-      mesh.getVertexPosition(vertex, p);
+      mesh.getVertexPosition(vertex, p).applyQuaternion(rot);
       result[patch] = Math.min(result[patch], p.y - height(p, support));
     }
     return result;

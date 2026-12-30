@@ -44,6 +44,29 @@ The output is a copy of the input GLB with new rotation samples for the requeste
 - `rig` on a key reads `fingerQuaternions` from a weapon-rig file relative to the layer JSON. Alternatively, `grip` takes an inline map of joint name to local xyzw values and overrides those joints' shape angles. Maintain a grip across an interval with the same lock at both ends and full weight.
 - In TypeScript use `bindHandLayer(root, skeleton, 'R')` once, then `animateHandLayer(clip, layer, {keys, digits})` for a clip or `layer.apply(handAngles(shape), grip)` inside an existing solve. These use the same fitted axes as the grip solver. The independent hand layer works with articulated MPFB full-body and 57-joint FPS characters.
 
+## Between clips
+
+Inspect the source tracks at the seam first. An absent finger channel and a fully keyed return to a generic pose need different treatment.
+
+The `motion-sequence/1` stitcher carries the last authored local position or rotation across missing tracks. If the sequence starts before that channel exists, it uses the first available sample. When a new clip authors the channel again it takes over with the normal entry blend. An intentional release needs keyed motion.
+
+For a **keyed** idle at a join, put a `handTransition` window on the incoming segment. The following excerpt replaces the right hand's motion from 0.20 s before the overlap until 0.12 s after it. It leaves the left hand, the root and the body clock intact.
+
+```json
+{
+  "schema": "motion-sequence/1",
+  "name": "sit_and_reach",
+  "segments": [
+    { "clip": "Sit" },
+    { "clip": "Reach", "blendSec": 0.18,
+      "handTransition": { "R": { "beforeSec": 0.20, "afterSec": 0.12, "includeArm": true } }
+    }
+  ]
+}
+```
+
+Mark a window bounded by two good poses. The stitcher uses those poses and bounded endpoint velocities to connect them. Set `L` and `R` independently. Wrist and finger channels are included by default. `includeArm` extends the change through the forearm, upper arm and clavicle. Internal loop seams remain visible. This is local interpolation for free hands, so avoid bridging over a deliberate prop exchange or loaded support. Position-critical gestures need a moving target and a fitted arm solve. The [seated drink example](../../packages/motion/studies/motionbricks/README.md#hand-transitions-and-station-variants) follows the moving thigh through a single captured motion.
+
 ## Verify
 
 Review the normal game camera and close views such as `--views hand-fingers,hand-palm`. A hammer grip may be outside the FPS frame. Use the game's FPS context and the matching prop, scale and socket. Compare the saved grip through the loaded clip. A quaternion match preserves any existing fit errors. Refit on a different body or different handle.

@@ -115,6 +115,32 @@ The optional trailing bake arguments are a comma-separated body list and a sourc
 
 At 120 Hz on all 16 fitted clips with HandPrior, peak wrist displacement in cup space was 0.292 mm or less. The largest rim-to-lip distance during the sip was 0.682 mm. The worst nearest hand-zone gap was 1.272 mm. The closest body vertex cleared the tabletop by 7.43 mm. The seated right forearm-to-middle-knuckle angle on `man` at 3.80 s went from 39.12° on `Chair_55_slow_L` to 18.17° on `Drink_55_slow_L`. A separate native Rusty Engine sample of 18 body landmarks at 60 Hz matched the browser math within 0.002 mm across all four packs. Cup and facial playback were checked with the scene exports separately.
 
+### Hand transitions and station variants
+
+The two common causes of the empty grasp are different. The chair source already moves the two arms together as the actor leans forward. The seated correction originally faded into that captured pose. `chair-hands.ts` now carries the placed hand on its own moving thigh, staggers the release, moves the wrist next to the hip as the torso leans, and eases into a relaxed shape. It constrains the arm path against the dressed leg as the surface turns from horizontal to vertical. This pass runs on the drink bake outside the seated action. The original source clips are preserved.
+
+Try a bench, rectangular table and narrow beaker by supplying a [station file](trestle.station.json) as the last argument. The same source pack can feed both bakes. The HTML and the exported GLB read the station from the drink sidecar.
+
+```sh
+BODIES=man,keeper,woman,maid
+node "$OUT/cup-bake.mjs" "$PEOPLE" "$BANK" "$OUT/trestle" "$RULES" "$BODIES" Chair_55_ trestle.station.json
+node "$OUT/verify-drink.mjs" "$PEOPLE" "$OUT/trestle" "$BODIES" 60 > "$OUT/trestle/audit.json"
+node "$OUT/verify-hands.mjs" "$PEOPLE" "$OUT/trestle" "$BODIES" 120 transitions > "$OUT/trestle/transitions.json"
+node preview.mjs "$PEOPLE" "$OUT/trestle" "$OUT/trestle.html"
+```
+
+Use the following `station-spec/1` proxies. Dimensions are in metres in the existing chair frame.
+
+- `tabletop` is a horizontal box or a round cylinder. Its top is the centre height plus half the thickness.
+- `cup` is a circular cylinder. X and Z set the placement, Y comes from the tabletop. Size controls the body diameter, height, grip fit and rim. Colour changes the glaze.
+- Omit `seat` for the original chair. A box named `seat` without a backrest draws a bench at the supplied X and Z. Keep its top at the height of the source pack. A different height requires a new chair fit first.
+
+The beaker example is 64 × 138 mm on a 783 mm table, compared to 75 × 116 mm on a 754 mm table. Its wider seat initially clipped a calf on one approach. Moving the bench back 54 mm restored approach clearance. This illustrates why clearance and reach checks still matter after changing props.
+
+At 60 Hz across the 32 fitted performances (two layouts × four bodies × two paces × two lead feet), maximum grip drift was 0.321 mm. On the man's slow left-lead rise the smallest distance between the two middle knuckles increased from about 156 mm to 427 mm. This separation is a diagnostic for this particular free-hand action. It would be inappropriate as a minimum-distance rule on a two-handed carry. The optional `transitions` mode of the hand verifier tests hand edges against thigh triangles from two seconds before seated through contact, and from lean through the next 2.2 seconds. Ignore the seated hold drift field in this mode.
+
+This setup assumes a right-hand cylindrical grasp, a seat-facing +Z frame and a precomputed approach. A handle, a second hand on the object or a different movement around the furniture needs a new grasp or approach. See [hand animation](../../../../docs/motion/hand-layer.md#between-clips) for the shared sequence mixer.
+
 ## Check turn and landing slip
 
 Measure the whole sequence, including the frames before and after the shoe is fully planted. `verify.ts` skins the actual boot vertices at every sample. Each vertex gets its own horizontal origin when it enters a height band and loses that origin when it leaves. The largest displacement of one continuously low vertex anywhere in the take is the drift for that band. This works independently of the predicted labels and the fitted clip's declared locks. The estimator assumes the stationary floor of this study. It cannot establish contact force.

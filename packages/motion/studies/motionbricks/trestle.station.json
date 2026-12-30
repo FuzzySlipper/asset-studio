@@ -1,0 +1,23 @@
+{
+  "schema": "station-spec/1",
+  "id": "inn_bench",
+  "label": "Oak bench and a tall redware beaker",
+  "standOrigin": [0, 0, 0.38],
+  "proxies": [
+    { "id": "seat", "shape": "box", "center": [0, 0.428, -0.054], "size": [0.94, 0.044, 0.36], "color": "#8a5331" },
+    {
+      "id": "tabletop",
+      "shape": "box",
+      "center": [-0.84, 0.755, 0.935],
+      "size": [1.2, 0.056, 0.7],
+      "color": "#935532"
+    },
+    {
+      "id": "cup",
+      "shape": "cylinder",
+      "center": [-0.361, 0.852, 0.666],
+      "size": [0.064, 0.138, 0.064],
+      "color": "#ba4923"
+    }
+  ]
+}

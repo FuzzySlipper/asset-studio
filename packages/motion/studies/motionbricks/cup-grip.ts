@@ -6,15 +6,12 @@ import {
   type GripFingerName,
 } from '../../src/authoring/grip-reference.ts';
 
-export const cupRadius = 0.0375,
-  cupHeight = 0.116;
-export const lipRadius = cupRadius + 0.0015;
-export const table = { x: -0.515, z: 0.91, top: 0.754, radius: 0.416, thickness: 0.048 };
-export const home = new V(-0.308, table.top, 0.634);
+import { original, type DrinkStation } from './drink-station.ts';
 
 // Positive X points into the palm of a right hand. Fit a vertical
 // tumbler in this basis once, then transport the whole grasp as a unit.
-export function fitCup(mesh: SkinnedMesh, layer: FittedHandLayer) {
+export function fitCup(mesh: SkinnedMesh, layer: FittedHandLayer, station: DrinkStation = original) {
+  const { cupRadius, cupHeight } = station;
   const { handBone, palmIn, palmY, palmZ, palmLengthM } = layer.hand;
   const cant = 0.246;
   const toPalm = new Q()

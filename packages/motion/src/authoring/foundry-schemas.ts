@@ -740,6 +740,10 @@ export interface MotionSequenceSegment {
   endSec?: number;
   /** Crossfade blend-in duration from previous segment (seconds, default 0.18). */
   blendSec?: number;
+  /** Replace an authored return to idle on entry. Seconds extend the overlap
+   * into the outgoing tail and incoming head, independently per free hand.
+   * Keep the arm path unless includeArm is set. */
+  handTransition?: Partial<Record<Side, { beforeSec: number; afterSec: number; includeArm?: boolean }>>;
   /** How to align root XZ between segments: `'chain'` continues from previous XZ, `'in_place'` keeps origin. */
   rootAlign?: 'chain' | 'in_place';
   /** Optional yaw offset applied to this segment (degrees). */
@@ -769,6 +773,22 @@ export function validateMotionSequenceSpec(raw: unknown): { ok: boolean; errors:
     for (let i = 0; i < obj.segments.length; i++) {
       const s = obj.segments[i] as Record<string, unknown>;
       if (!s || typeof s.clip !== 'string' || !s.clip.trim()) errors.push(`segments[${i}].clip must be a non-empty string`);
+      // Negative spans or an unknown side would blend unrelated action frames.
+      if (s?.handTransition !== undefined) {
+        const path = `segments[${i}].handTransition`;
+        if (!s.handTransition || typeof s.handTransition !== 'object' || Array.isArray(s.handTransition)) {
+          errors.push(`${path} expects L or R transition windows`);
+        } else {
+          for (const [side, window] of Object.entries(s.handTransition)) {
+            const w = window as Record<string, unknown>;
+            if (side !== 'L' && side !== 'R') errors.push(`${path} has unknown side ${side}`);
+            if (![w?.beforeSec, w?.afterSec].every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0))
+              errors.push(`${path}.${side} needs nonnegative beforeSec and afterSec`);
+            if (w?.includeArm !== undefined && typeof w.includeArm !== 'boolean')
+              errors.push(`${path}.${side}.includeArm must be boolean`);
+          }
+        }
+      }
     }
   }
   return errors.length === 0 ? { ok: true, errors: [], spec: raw as MotionSequenceSpec } : { ok: false, errors };

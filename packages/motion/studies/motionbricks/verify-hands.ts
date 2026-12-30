@@ -174,7 +174,10 @@ function probe(mesh: SkinnedMesh) {
   }
   return { refresh, crossing, distances, otherHand };
 }
-const [people, bank, ids = 'man,keeper,maid,woman', rate = '120'] = process.argv.slice(2);
+const [people, bank, ids = 'man,keeper,maid,woman', rate = '120', mode] = process.argv.slice(2);
+const transitions = mode === 'transitions';
+const entryFrames = transitions ? 60 : 24,
+  exitFrames = transitions ? 66 : 19;
 const report = [];
 for (const id of ids.split(',')) {
   const {
@@ -223,7 +226,7 @@ for (const id of ids.split(',')) {
           rotations[j].copy(q);
         });
         path.push(wrist.getWorldPosition(new V()));
-        if (i >= start - 24 && i <= end + 19 && i >= 2) {
+        if (i >= start - entryFrames && i <= end + exitFrames && i >= 2) {
           const a =
             path[i]
               .clone()
@@ -240,19 +243,23 @@ for (const id of ids.split(',')) {
       }
       return { result, track, drift: (): number => 0 };
     });
-    const sampleFrames = Array.from({ length: 5 }, (_, j) => start + ((end - start) * j) / 4);
+    const sampleFrames = transitions ? [] : Array.from({ length: 5 }, (_, j) => start + ((end - start) * j) / 4);
     const frames = new Set(Array.from({ length: Math.round(clip.duration * fps) + 1 }, (_, i) => i));
     // Keep velocity and acceleration on the original 30 Hz clock. Also
     // probe sub-frame skin between exported keys throughout the rest.
     const substeps = Math.max(1, Math.round(Number(rate) / fps));
-    for (let i = (start - 24) * substeps; i <= (end + 36) * substeps; i++) frames.add(i / substeps);
+    for (let i = (start - entryFrames) * substeps; i <= (end + Math.max(exitFrames, 36)) * substeps; i++)
+      frames.add(i / substeps);
     for (const i of sampleFrames) frames.add(i);
     for (const i of [...frames].sort((a, b) => a - b)) {
       mixer.setTime(i / fps);
       scene.updateMatrixWorld(true);
       if (Number.isInteger(i)) for (const s of sides) s.track(i);
-      if (i < start - 24 || i > end + 36) continue;
-      if (i > end + 19) {
+      if (i < start - entryFrames || i > end + Math.max(exitFrames, 36)) continue;
+      // Held-object actions intentionally leave the lap. In transition
+      // mode only inspect approach-to-seat and release-to-stand contacts.
+      if (transitions && i > start && i < end) continue;
+      if (i > end + exitFrames) {
         if (skin.otherHand(true)) for (const s of sides) s.result.otherHandFrames.push(i);
         continue;
       }
@@ -268,7 +275,7 @@ for (const id of ids.split(',')) {
           r.samples.push({ frame: i, ...hit, palmMm, tipMm });
           if (i === start) s.drift = drift;
         }
-        if (i >= start && i <= end) r.driftMm = Math.max(r.driftMm, s.drift());
+        if (!transitions && i >= start && i <= end) r.driftMm = Math.max(r.driftMm, s.drift());
       }
       if (i >= end && skin.otherHand(false)) for (const s of sides) s.result.otherHandFrames.push(i);
     }
