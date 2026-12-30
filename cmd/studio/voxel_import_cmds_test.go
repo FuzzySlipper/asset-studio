@@ -145,6 +145,39 @@ func TestVoxelImports(t *testing.T) {
 	if text := read("round.json"); !strings.Contains(text, `"pictures/round_sign.png"`) || strings.Contains(text, `"region": [0, 0, 4, 2]`) {
 		t.Errorf("after the cut: %s", text)
 	}
+	// R13232-1: Adding a second transparent sprite and running cut-pictures --picture-bg must skip the already
+	// opaque standalone round_sign.png and cut only the new transparent sprite composited over #204060.
+	signBytesBefore, err := os.ReadFile(at("pictures/round_sign.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, at("emblem.png"), []string{"..", ".r"})
+	withEmblem := strings.Replace(read("round.json"), `"sign": {`, `"emblem": {"side": "north", "marks": ["b"], "image": "emblem.png"}, "sign": {`, 1)
+	if err := os.WriteFile(at("round.json"), []byte(withEmblem), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cut2 := run(true, "cut-pictures", "round.json", "--picture-bg", "#204060")
+	if gotCut, _ := cut2["cut"].([]any); len(gotCut) != 1 || gotCut[0] != "emblem" {
+		t.Fatalf("expected only emblem to be cut on second pass with --picture-bg, got %v", cut2)
+	}
+	if signBytesAfter, err := os.ReadFile(at("pictures/round_sign.png")); err != nil || !bytes.Equal(signBytesAfter, signBytesBefore) {
+		t.Fatalf("already-opaque round_sign.png was modified or unreadable: err=%v", err)
+	}
+	ef, err := os.Open(at("pictures/round_emblem.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	emblemImg, err := png.Decode(ef)
+	_ = ef.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bg := color.NRGBAModel.Convert(emblemImg.At(0, 0)).(color.NRGBA); bg != (color.NRGBA{32, 64, 96, 255}) {
+		t.Fatalf("round_emblem.png (0,0): got %+v, want {32 64 96 255}", bg)
+	}
+	if fg := color.NRGBAModel.Convert(emblemImg.At(1, 1)).(color.NRGBA); fg != (color.NRGBA{200, 30, 30, 255}) {
+		t.Fatalf("round_emblem.png (1,1): got %+v, want {200 30 30 255}", fg)
+	}
 
 	piece := run(true, "import-piece", "banner.png", "--into", "kit.json", "--size", "2,3", "--ignore", "#000000", "--depth", "2", "--texture", "--foot", "1")
 	if files, _ := piece["files"].([]any); len(files) != 3 || piece["kit"] != "kit" {

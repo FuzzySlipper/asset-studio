@@ -322,7 +322,7 @@ async function cutPictures(job: Job & { folder: string; pictureBg?: string }) {
   const cut: string[] = [];
   for (const [name, spec] of Object.entries(pictures)) {
     const image = imageOf(job, spec);
-    if (!spec.region && !spec.flip && !(image && (job.pictureBg || hasTransparency(shownOf(spec, image))))) continue;
+    if (!spec.region && !spec.flip && !(image && hasTransparency(shownOf(spec, image)))) continue;
     if (!image) throw new Error(`the image of its picture ${name} is not there`);
     const { region: _region, flip: _flip, ...rest } = spec;
     const path = `${job.folder ? `${job.folder}/` : ''}${model.spec.id}_${name}.png`;
