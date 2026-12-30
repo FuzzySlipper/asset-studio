@@ -1343,10 +1343,11 @@ export function finishHumanoidClip(
         if (L1 + L2 > 0.2) legLen[s] = L1 + L2;
       }
 
+      // Precompute any leg-reach pelvis drop across all frames first and temporally smooth it
+      // so pelvis Y never takes a 1-frame step (which causes vertical acceleration / ZMP spikes).
+      const rawExtraDrop: number[] = new Array(frameCount).fill(0);
       for (let f = 0; f < frameCount; f++) {
         applyFrameToScene(f);
-
-        // If pinning stretches either leg beyond 98.5% full reach, gently drop pelvis Y (<= 4.5 cm)
         let extraDropY = 0;
         for (const s of ['l', 'r'] as const) {
           const tgt = targetsBySide[s]?.[f];
@@ -1361,8 +1362,24 @@ export function finishHumanoidClip(
             if (curDy > maxDy) extraDropY = Math.max(extraDropY, curDy - maxDy);
           }
         }
-        if (extraDropY > 1e-4 && pelvisBone && pelvisWorldPos[f]) {
-          pelvisWorldPos[f].y -= Math.min(0.045, extraDropY);
+        rawExtraDrop[f] = Math.min(0.045, extraDropY);
+      }
+      // Smooth dilated reach-drop envelope twice so the pelvis eases gently into/out of max stride
+      const dilatedDrop = rawExtraDrop.map((_, i) => {
+        let m = 0;
+        for (let j = Math.max(0, i - 2); j <= Math.min(frameCount - 1, i + 2); j++) {
+          if (rawExtraDrop[j] > m) m = rawExtraDrop[j];
+        }
+        return m;
+      });
+      const smoothDropY = smoothScalarPath(smoothScalarPath(dilatedDrop, 3), 3);
+
+      for (let f = 0; f < frameCount; f++) {
+        applyFrameToScene(f);
+
+        const dropY = smoothDropY[f];
+        if (dropY > 1e-4 && pelvisBone && pelvisWorldPos[f]) {
+          pelvisWorldPos[f].y -= dropY;
           setBoneWorldPosition(pelvisBone, pelvisWorldPos[f]);
           targetRoot.updateMatrixWorld(true);
         }

@@ -9,7 +9,7 @@
   "pinStartPose": true,
   "pinEndPose": true,
   "prompts": [
-    { "start": 0.0, "end": 1.5, "text": "A blacksmith stands firmly planted at an anvil, holding hot iron on the anvil face with left-hand tongs and delivering one rhythmic, weighty right-hand hammer blow with crisp impact rebound and smooth recovery to ready." }
+    { "start": 0.0, "end": 1.5, "text": "A person stands firmly planted in front of a waist-high workbench, keeping their left hand steady at waist height while swinging their right arm up to shoulder height and hammering firmly straight downward onto the workbench once, then rebounding back up to chest height." }
   ],
   "marks": { "start": 0.0, "strike": 0.58, "recover": 1.05, "end": 1.5 },
   "events": [

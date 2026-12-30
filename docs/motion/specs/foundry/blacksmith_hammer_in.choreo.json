@@ -9,7 +9,7 @@
   "stationId": "anvil_work",
   "pinStartPose": true,
   "prompts": [
-    { "start": 0.0, "end": 1.4, "text": "A blacksmith steps cleanly into stance before an anvil, settles feet firmly, holds hot iron steady with left-hand tongs on the anvil, and raises a heavy forging hammer ready to strike." }
+    { "start": 0.0, "end": 1.4, "text": "A person takes one small grounded step forward up to a waist-high workbench, holds their left hand steady at waist height in front of them, and lifts their right hand to chest height gripping a hammer ready to strike downward." }
   ],
   "rootPath": [
     { "t": 0.0, "x": 0.0, "z": -0.25, "yawDeg": 0 },

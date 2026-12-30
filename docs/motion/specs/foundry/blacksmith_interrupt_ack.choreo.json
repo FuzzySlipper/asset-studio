@@ -7,8 +7,8 @@
   "loop": false,
   "stationId": "anvil_work",
   "prompts": [
-    { "start": 0.0, "end": 0.8, "text": "A blacksmith at an anvil finishes a committed hammer blow, keeping hammer in right hand and tongs in left hand." },
-    { "start": 0.8, "end": 2.2, "text": "Without dropping the tools, the blacksmith looks up and turns torso toward a customer standing to the right, giving a brief attentive nod while resting the hammer head briefly." }
+    { "start": 0.0, "end": 0.8, "text": "A person standing at a waist-high workbench finishes one downward right-hand hammer strike onto the table and lowers both hands comfortably to waist height." },
+    { "start": 0.8, "end": 2.2, "text": "Keeping both hands relaxed and low at waist height, the person turns their head and shoulders to the right toward a visitor and gives an attentive friendly nod." }
   ],
   "marks": { "start": 0.0, "strike": 0.45, "recover": 0.9, "end": 2.2 },
   "events": [

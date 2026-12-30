@@ -228,6 +228,9 @@ def run_kimodo_inference(
     ):
         if (cand_repo / "kimodo").is_dir() and str(cand_repo) not in sys.path:
             sys.path.insert(0, str(cand_repo))
+        mc_py = cand_repo / "MotionCorrection" / "python"
+        if (mc_py / "motion_correction").is_dir() and str(mc_py) not in sys.path:
+            sys.path.insert(0, str(mc_py))
     try:
         import numpy as np
         import torch
@@ -343,6 +346,13 @@ def run_kimodo_inference(
                     except Exception as c_exc:
                         errors.append(f"{item_id}: ee pin {jname} skipped ({c_exc})")
 
+        has_motion_correction = False
+        try:
+            import motion_correction  # noqa: F401
+            has_motion_correction = True
+        except Exception:
+            has_motion_correction = False
+
         for seed in seeds:
             t0 = time.perf_counter()
             try:
@@ -355,7 +365,7 @@ def run_kimodo_inference(
                     num_samples=1,
                     multi_prompt=True,
                     num_transition_frames=5,
-                    post_processing=True,
+                    post_processing=has_motion_correction,
                     return_numpy=True,
                 )
 
