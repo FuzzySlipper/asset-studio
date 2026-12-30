@@ -35,9 +35,12 @@ import {
 } from './kernel/expressions';
 import { preferredBodyBasis, resolveBasisId, type BodyKernel } from './kernel/body-kernel';
 import {
+  bakeFantasyMotionClip,
   hasFantasyAppendageBones,
   resetFantasyAppendages,
   updateFantasyAppendages,
+  type BakeFantasyClipOptions,
+  type FantasyMotionInput,
 } from './kernel/fantasy-parts';
 import type { BodyBasisId, EditLine } from './kernel/types';
 
@@ -144,10 +147,12 @@ export interface HumanModel {
   getExpressions(): Record<ExpressionName, number>;
   setEyeLook(yawDeg: number, pitchDeg: number): void;
   getEyeLook(): EyeLookState;
-  /** Drive procedural wing-flap & tail-sway secondary motion directly on unified appendage bones. */
-  updateFantasyMotion(timeSec: number, activity?: number): void;
+  /** Drive procedural wing-flap, tail-sway, serpent slither, or arachnid tetrapod gait on unified appendage bones. */
+  updateFantasyMotion(timeSec: number, motion?: FantasyMotionInput): void;
   /** Snap unified fantasy appendage bones back to exact rest pose (e.g. before GLB export). */
   resetFantasyMotion(): void;
+  /** Bake procedural fantasy appendage motion into a standard looping `THREE.AnimationClip` for glTF/game runtimes. */
+  bakeFantasyClip(name?: string, options?: BakeFantasyClipOptions): AnimationClip;
   getPose(): CapturedPose;
   resetPose(): void;
   exportGLB(options?: GLBExportOptions): Promise<ArrayBuffer>;
@@ -374,7 +379,10 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     const basisChanged = nextBasis !== activeKernel.id;
     const prevApp = hasFantasyAppendageBones(params);
     const nextApp = hasFantasyAppendageBones(nextParams);
-    const appendageBonesChanged = prevApp.wings !== nextApp.wings || prevApp.tail !== nextApp.tail;
+    const appendageBonesChanged =
+      prevApp.wings !== nextApp.wings ||
+      prevApp.tail !== nextApp.tail ||
+      prevApp.lowerBody !== nextApp.lowerBody;
 
     if (basisChanged || appendageBonesChanged) {
       const rebuilt = buildMpfbHuman(nextParams, nextMode, settings, {
@@ -575,6 +583,8 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
           m.wingMembrane.color.copy(palette.wingMembrane);
           m.wingFeather.color.copy(palette.wingFeather);
           m.tail.color.copy(palette.tail);
+          m.lowerBody.color.copy(palette.lowerBody);
+          m.lowerBodyAccent.color.copy(palette.lowerBodyAccent);
         }
       } else {
         rebuild(next, quality, mode);
@@ -646,13 +656,17 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     getEyeLook() {
       return { ...eyeLookState };
     },
-    updateFantasyMotion(timeSec, activity = 0.25) {
-      updateFantasyAppendages(skeleton.mpfbRig, timeSec, activity);
+    updateFantasyMotion(timeSec, motion = 0.25) {
+      updateFantasyAppendages(skeleton.mpfbRig, timeSec, motion);
       root.updateMatrixWorld(true);
     },
     resetFantasyMotion() {
       resetFantasyAppendages(skeleton.mpfbRig);
       root.updateMatrixWorld(true);
+    },
+    bakeFantasyClip(name = 'fantasy_motion', options) {
+      if (!skeleton.mpfbRig) return new AnimationClip(name, options?.durationSec ?? 2.0, []);
+      return bakeFantasyMotionClip(skeleton.mpfbRig, name, options);
     },
     setBoneRotation(bone, rotation) {
       setMpfbPublicBoneEuler(skeleton.mpfbRig!, bone, rotation);

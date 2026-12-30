@@ -38,7 +38,7 @@ export function hashOf(data: ArrayBufferView, seed = 0): number {
 function kindOf(name: string, material: MeshStandardMaterial): PaintKind | null {
   if (name === 'body.skin') return 'skin';
   if (name.endsWith('.lining')) return null;
-  if (name === 'head.tusks' || name === 'fantasy.horns' || name === 'fantasy.wings' || name === 'fantasy.wings.claws' || name.startsWith('fantasy.tail')) {
+  if (name === 'head.tusks' || name === 'fantasy.horns' || name === 'fantasy.wings' || name === 'fantasy.wings.claws' || name.startsWith('fantasy.tail') || name.startsWith('fantasy.lower')) {
     return 'leather';
   }
   if (name === 'fantasy.wings.feathers' || name === 'fantasy.wings.membrane') {

@@ -62,6 +62,7 @@ export type TuskStyle = 'orc-lower' | 'boar-curved' | 'upper-fangs' | 'sabre';
 export type HornStyle = 'none' | 'devil' | 'oni' | 'ram' | 'swept' | 'antlers';
 export type WingStyle = 'none' | 'bat' | 'feathered' | 'fairy' | 'bone';
 export type TailStyle = 'none' | 'demon' | 'reptile' | 'feline' | 'tufted';
+export type LowerBodyStyle = 'biped' | 'serpent' | 'arachnid';
 export type FantasyToneMode = 'skin' | 'custom';
 export type HairPart = 'style' | 'center' | 'left' | 'right' | 'swept';
 export type HairFall = 'style' | 'behind' | 'front';
@@ -267,6 +268,10 @@ export interface HumanParams {
   'fantasy.tailLength': number;
   'fantasy.tailThickness': number;
   'fantasy.tailColor': string;
+  'fantasy.lowerBody': LowerBodyStyle;
+  'fantasy.lowerBodyLength': number;
+  'fantasy.lowerBodyColor': string;
+  'fantasy.lowerBodyAccent': string;
   'fantasy.skinMatch': FantasyToneMode;
 
   'style.skinTone': string;
@@ -808,6 +813,35 @@ export const PARAMS: readonly ParamDef[] = [
     'Cross-sectional girth of the tail shaft and sacral root collar.',
     'Tail shaft radius and taper.',
     { display: 'percent' }),
+  {
+    kind: 'enum', id: 'fantasy.lowerBody', label: 'Lower body', group: 'body', section: 'Fantasy',
+    default: 'biped',
+    description: 'Replaces human legs below the waist with a procedural serpentine coil (naga/lamia) or arachnid cephalothorax, abdomen, and eight IK-rigged legs (drider).',
+    affects: 'Hides lower-limb skin/garments, measures waist collar, and appends unified lower-body locomotion bones.',
+    options: [
+      { value: 'biped', label: 'Human (Biped)' },
+      { value: 'serpent', label: 'Serpent / Naga' },
+      { value: 'arachnid', label: 'Arachnid / Drider' },
+    ],
+  },
+  n('fantasy.lowerBodyLength', 'Lower body scale', 'body', 'Fantasy', 1, 0.6, 1.5, 0.02,
+    'Overall length of the serpent coil or stance span and abdomen scale of the arachnid lower body.',
+    'Serpent tail chain length or spider leg reach and opisthosoma proportions.',
+    { display: 'percent' }),
+  {
+    kind: 'color', id: 'fantasy.lowerBodyColor', label: 'Lower body color', group: 'body', section: 'Fantasy',
+    default: '#3e5c45',
+    description: 'Primary dorsal scale or chitin carapace color for non-bipedal lower bodies.',
+    affects: 'Serpent dorsal body or arachnid prosoma, abdomen, and legs.',
+    swatches: ['#3e5c45', '#2a2630', '#5e2b2b', '#2e4756', '#6b533b', '#4d3a59', '#7d6b4c'],
+  },
+  {
+    kind: 'color', id: 'fantasy.lowerBodyAccent', label: 'Lower body accent', group: 'body', section: 'Fantasy',
+    default: '#a8ba96',
+    description: 'Ventral belly scutes on serpent bodies, or dorsal markings and joint bands on arachnid bodies.',
+    affects: 'Ventral scales, waist collar trim, and carapace chevron markings.',
+    swatches: ['#a8ba96', '#9e2a2b', '#c4a678', '#52495e', '#d6c7a1', '#3b8278', '#8a5a3a'],
+  },
   {
     kind: 'enum', id: 'fantasy.skinMatch', label: 'Appendage tone', group: 'body', section: 'Fantasy',
     default: 'skin',
@@ -1650,6 +1684,8 @@ export const MATERIAL_ONLY_PARAMS: ReadonlySet<ParamId> = new Set<ParamId>([
   'fantasy.hornColor',
   'fantasy.wingColor',
   'fantasy.tailColor',
+  'fantasy.lowerBodyColor',
+  'fantasy.lowerBodyAccent',
   'fantasy.skinMatch',
 ]);
 

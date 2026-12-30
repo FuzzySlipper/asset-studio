@@ -337,7 +337,7 @@ export function mapSourceBoneToVdtmRuntime(boneName: string, parentBone?: Bone |
   }
   if (/^(eye|jaw|brow|ear|tongue)/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.head;
   if (/^wing_/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.spine2;
-  if (/^tail_/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.pelvis;
+  if (/^(tail|coil|spider)_/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.pelvis;
   if (/^toe.*_l$/i.test(boneName) || /^toe.*\.L$/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.foot_l;
   if (/^toe.*_r$/i.test(boneName) || /^toe.*\.R$/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.foot_r;
 
@@ -436,7 +436,7 @@ function fallbackBoneForMesh(mesh: Mesh): number {
   const n = mesh.name;
   if (/^(eye|hair|brow|facial|wig|body\.head|face\.|mouth\.interior|garment\.hat|head\.tusks|fantasy\.horns)/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.head;
   if (/^fantasy\.wings/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.spine2;
-  if (/^fantasy\.tail/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.pelvis;
+  if (/^fantasy\.(tail|lower)/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.pelvis;
   let cur = mesh.parent;
   while (cur) {
     if (cur instanceof Bone) return mapSourceBoneToVdtmRuntime(cur.name, cur.parent instanceof Bone ? cur.parent : null);

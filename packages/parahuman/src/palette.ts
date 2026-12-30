@@ -35,6 +35,8 @@ export interface Palette {
   wingMembrane: Color;
   wingFeather: Color;
   tail: Color;
+  lowerBody: Color;
+  lowerBodyAccent: Color;
   pupil: Color;
   stubbleTint: Color;
   top: Color;
@@ -90,6 +92,17 @@ export function makePalette(params: HumanParams): Palette {
       ? new Color('#ece7dc')
       : customWing.clone();
   const tail = skinMatch ? skin.clone() : new Color(params['fantasy.tailColor'] || '#7d3932');
+  const lowerCustom = new Color(params['fantasy.lowerBodyColor'] || '#3e5c45');
+  const lowerAccentCustom = new Color(params['fantasy.lowerBodyAccent'] || '#a8ba96');
+  const lowerStyle = params['fantasy.lowerBody'] ?? 'biped';
+  const lowerBody =
+    skinMatch && lowerStyle === 'serpent' && (params['fantasy.lowerBodyColor'] || '#3e5c45').toLowerCase() === '#3e5c45'
+      ? mix(skin, new Color('#213626'), 0.42)
+      : lowerCustom;
+  const lowerBodyAccent =
+    skinMatch && lowerStyle === 'serpent' && (params['fantasy.lowerBodyAccent'] || '#a8ba96').toLowerCase() === '#a8ba96'
+      ? mix(skin, WHITE, 0.16)
+      : lowerAccentCustom;
   return {
     skin,
     skinBase: skin.clone(),
@@ -111,6 +124,8 @@ export function makePalette(params: HumanParams): Palette {
     wingMembrane,
     wingFeather,
     tail,
+    lowerBody,
+    lowerBodyAccent,
     pupil: new Color('#12100e'),
     stubbleTint: stubble,
     top: new Color(params['outfit.topColor']),
@@ -312,6 +327,8 @@ export interface HumanMaterials {
   wingMembrane: MeshStandardMaterial;
   wingFeather: MeshStandardMaterial;
   tail: MeshStandardMaterial;
+  lowerBody: MeshStandardMaterial;
+  lowerBodyAccent: MeshStandardMaterial;
   brow: MeshStandardMaterial;
   top: MeshStandardMaterial;
   cloak: MeshStandardMaterial;
@@ -421,6 +438,16 @@ export function makeMaterials(
   if (textures) tail.map = textures.skin;
   tail.envMapIntensity = 0.35;
 
+  const lowerBody = standard(palette.lowerBody, 0.44, 0.08);
+  lowerBody.vertexColors = false;
+  if (textures) lowerBody.map = textures.skin;
+  lowerBody.envMapIntensity = 0.48;
+
+  const lowerBodyAccent = standard(palette.lowerBodyAccent, 0.52, 0.06);
+  lowerBodyAccent.vertexColors = false;
+  if (textures) lowerBodyAccent.map = textures.skin;
+  lowerBodyAccent.envMapIntensity = 0.42;
+
   const brow = standard(palette.brows, 0.6);
   const top = standard(palette.top, 0.88);
   if (textures) top.map = textures.cloth;
@@ -451,9 +478,9 @@ export function makeMaterials(
   const facialHair = standard(palette.brows, 0.62);
   if (textures) facialHair.map = textures.hair;
 
-  const all = [skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, horn, wing, wingMembrane, wingFeather, tail, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
+  const all = [skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, horn, wing, wingMembrane, wingFeather, tail, lowerBody, lowerBodyAccent, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
   return {
-    skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, horn, wing, wingMembrane, wingFeather, tail, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
+    skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, horn, wing, wingMembrane, wingFeather, tail, lowerBody, lowerBodyAccent, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
     dispose: () => {
       all.forEach((material) => material.dispose());
       textures?.skin.dispose();

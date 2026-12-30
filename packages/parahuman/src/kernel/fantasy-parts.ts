@@ -12,14 +12,16 @@
  *  - Clean `[0, 1]^2` UV layouts allow the brushwork painter (`paint/figure.ts`) to paint every part natively.
  */
 import {
+  AnimationClip,
   BufferAttribute,
   BufferGeometry,
   Euler,
   Matrix4,
   Quaternion,
+  QuaternionKeyframeTrack,
   Vector3,
 } from 'three';
-import type { HumanParams, HornStyle, TailStyle, TuskStyle, WingStyle } from '../params';
+import type { HumanParams, HornStyle, LowerBodyStyle, TailStyle, TuskStyle, WingStyle } from '../params';
 import type { HumanQuality } from '../surfaces';
 import { isGnmFace } from './gnm-face';
 import {
@@ -37,11 +39,13 @@ export type FantasyMaterialKind =
   | 'wingMembrane'
   | 'wingFeather'
   | 'tail'
-  | 'hair';
+  | 'hair'
+  | 'lowerBody'
+  | 'lowerBodyAccent';
 
 export interface FantasyPartMesh {
   name: string;
-  slot: 'tusks' | 'horns' | 'wings' | 'tail';
+  slot: 'tusks' | 'horns' | 'wings' | 'tail' | 'lowerBody';
   materialKind: FantasyMaterialKind;
   geometry: BufferGeometry;
   /** Optional facial expression dictionary (`mouth_open`, `mouth_oh`, etc.). */
@@ -67,18 +71,70 @@ export interface TailJointPlan {
   tip: V3;
 }
 
+export interface SerpentJointPlan {
+  parentBone: string;
+  /** 10 bone pivots (`coil_01..coil_10`) from waist down to the sinuous ground-resting S-coil. */
+  joints: V3[];
+  /** Final tail whip tip resting on the ground. */
+  tip: V3;
+}
+
+export interface ArachnidLegPlan {
+  index: 1 | 2 | 3 | 4;
+  side: 'l' | 'r';
+  socket: V3;
+  knee: V3;
+  mid: V3;
+  foot: V3;
+}
+
+export interface ArachnidJointPlan {
+  parentBone: string;
+  prosomaCenter: V3;
+  abdomen1: V3;
+  abdomen2: V3;
+  abdomenTip: V3;
+  legs: ArachnidLegPlan[];
+}
+
 export interface FantasyAppendageState {
   wings: boolean;
   tail: boolean;
+  lowerBody: LowerBodyStyle;
+}
+
+export interface FantasyMotionState {
+  /** Idle / general energy intensity in `[0, 1]` (default `0.25`). */
+  activity?: number;
+  /** Forward ground locomotion speed in m/s (`0` = idle stance/coil, `> 0` = slither or tetrapod scuttle). */
+  speed?: number;
+  /** Turning yaw rate in rad/s (curves serpent body / biases spider stride). */
+  turnRate?: number;
+}
+
+export type FantasyMotionInput = number | FantasyMotionState;
+
+export interface BakeFantasyClipOptions {
+  /** Seamless loop duration in seconds (default `2.0`). */
+  durationSec?: number;
+  /** Keyframe sample rate in Hz (default `30`). */
+  fps?: number;
+  /** Motion parameters baked across the loop. */
+  motion?: FantasyMotionInput;
 }
 
 const TAU = Math.PI * 2;
 const smoothstep = (e0: number, e1: number, x: number): number => ease(e0, e1, x);
 
-export function hasFantasyAppendageBones(params: Pick<HumanParams, 'fantasy.wings' | 'fantasy.tail'>): FantasyAppendageState {
+export function hasFantasyAppendageBones(
+  params: Pick<HumanParams, 'fantasy.wings' | 'fantasy.tail' | 'fantasy.lowerBody'>,
+): FantasyAppendageState {
+  const lowerBody = (params['fantasy.lowerBody'] ?? 'biped') as LowerBodyStyle;
   return {
     wings: (params['fantasy.wings'] ?? 'none') !== 'none',
-    tail: (params['fantasy.tail'] ?? 'none') !== 'none',
+    // Suppress separate mammal/demon tail when replaced by a serpent coil or spider abdomen
+    tail: lowerBody === 'biped' && (params['fantasy.tail'] ?? 'none') !== 'none',
+    lowerBody,
   };
 }
 
@@ -416,19 +472,110 @@ export function planTailSkeleton(
   };
 }
 
+/** Plan a 10-bone ground-resting serpentine lower body (`coil_01..coil_10`) collared onto the measured waist. */
+export function planSerpentSkeleton(
+  anchors: FantasyAnchors,
+  params: Pick<HumanParams, 'fantasy.lowerBodyLength'>,
+): SerpentJointPlan {
+  const hs = anchors.heightScale;
+  const w = anchors.waist;
+  const lenScale = clamp(params['fantasy.lowerBodyLength'] ?? 1, 0.6, 1.5);
+  const gSpan = 1.85 * hs * lenScale;
+  const lat = hs * Math.sqrt(lenScale);
+  const mz = w.center[2];
+  const cutY = w.cutY;
+
+  // Vertical muscular column curving smoothly onto Y = 0 and sweeping into a natural resting S-coil
+  const joints: V3[] = [
+    [0, cutY, mz],                                              // coil_01 (waist root)
+    [0, cutY * 0.66, mz - 0.03 * hs],                           // coil_02 (lower abdomen drop)
+    [0.03 * lat, cutY * 0.30, mz - 0.14 * hs],                  // coil_03 (cobra rearing bend)
+    [0.12 * lat, 0.132 * hs, mz - 0.38 * hs],                   // coil_04 (ground contact)
+    [0.30 * lat, 0.118 * hs, mz - 0.38 * hs - 0.20 * gSpan],    // coil_05 (outer right sweep)
+    [0.34 * lat, 0.102 * hs, mz - 0.38 * hs - 0.42 * gSpan],    // coil_06 (peak right lobe)
+    [0.12 * lat, 0.086 * hs, mz - 0.38 * hs - 0.62 * gSpan],    // coil_07 (inflection)
+    [-0.18 * lat, 0.068 * hs, mz - 0.38 * hs - 0.78 * gSpan],   // coil_08 (left counter-loop)
+    [-0.26 * lat, 0.050 * hs, mz - 0.38 * hs - 0.90 * gSpan],   // coil_09 (outer left curve)
+    [-0.12 * lat, 0.030 * hs, mz - 0.38 * hs - 0.98 * gSpan],   // coil_10 (tapering whip)
+  ];
+  const tip: V3 = [0.06 * lat, 0.012 * hs, mz - 0.38 * hs - 1.03 * gSpan];
+  return { parentBone: w.boneName, joints, tip };
+}
+
+/** Plan a 27-bone arachnid / drider lower body (`spider_body`, `spider_abdomen_01..02`, 8× `coxa/femur/tibia`). */
+export function planArachnidSkeleton(
+  anchors: FantasyAnchors,
+  params: Pick<HumanParams, 'fantasy.lowerBodyLength'>,
+): ArachnidJointPlan {
+  const hs = anchors.heightScale;
+  const w = anchors.waist;
+  const lenScale = clamp(params['fantasy.lowerBodyLength'] ?? 1, 0.6, 1.5);
+  const s = hs * Math.sqrt(lenScale);
+  const cutY = w.cutY;
+  const mz = w.center[2];
+
+  const prosomaCenter: V3 = [0, cutY - 0.14 * hs, mz - 0.07 * hs];
+  const abdomen1: V3 = [0, cutY - 0.12 * hs, prosomaCenter[2] - 0.24 * hs];
+  const abdomen2: V3 = [0, cutY - 0.02 * hs, abdomen1[2] - 0.36 * s];
+  const abdomenTip: V3 = [0, cutY - 0.08 * hs, abdomen1[2] - 0.74 * s];
+
+  // Four bilateral leg pairs (front-to-rear), arched high above the prosoma and grounded cleanly at Y = 0
+  const templates: ReadonlyArray<{
+    index: 1 | 2 | 3 | 4;
+    sx: number; sy: number; sz: number;
+    kx: number; ky: number; kz: number;
+    mx: number; my: number; mz: number;
+    fx: number; fz: number;
+  }> = [
+    { index: 1, sx: 0.15, sy: -0.02, sz: 0.11, kx: 0.44, ky: 0.22, kz: 0.42, mx: 0.64, my: 0.54, mz: 0.60, fx: 0.62, fz: 0.65 },
+    { index: 2, sx: 0.17, sy: -0.02, sz: 0.02, kx: 0.54, ky: 0.25, kz: 0.14, mx: 0.76, my: 0.54, mz: 0.22, fx: 0.78, fz: 0.22 },
+    { index: 3, sx: 0.17, sy: -0.03, sz: -0.06, kx: 0.56, ky: 0.24, kz: -0.22, mx: 0.78, my: 0.53, mz: -0.34, fx: 0.80, fz: -0.38 },
+    { index: 4, sx: 0.15, sy: -0.03, sz: -0.14, kx: 0.48, ky: 0.27, kz: -0.56, mx: 0.68, my: 0.53, mz: -0.78, fx: 0.66, fz: -0.86 },
+  ];
+
+  const legs: ArachnidLegPlan[] = [];
+  for (const t of templates) {
+    for (const [sideName, sign] of [['l', 1], ['r', -1]] as const) {
+      legs.push({
+        index: t.index,
+        side: sideName,
+        socket: [sign * Math.max(w.rx * 0.85, t.sx * hs), prosomaCenter[1] + t.sy * hs, prosomaCenter[2] + t.sz * hs],
+        knee: [sign * t.kx * s, cutY + t.ky * hs, prosomaCenter[2] + t.kz * s],
+        mid: [sign * t.mx * s, cutY * t.my, prosomaCenter[2] + t.mz * s],
+        foot: [sign * t.fx * s, 0, prosomaCenter[2] + t.fz * s],
+      });
+    }
+  }
+
+  return {
+    parentBone: w.boneName,
+    prosomaCenter,
+    abdomen1,
+    abdomen2,
+    abdomenTip,
+    legs,
+  };
+}
+
 /**
- * Append optional `kind: 'appendage'` bone chains (`wing_*` and/or `tail_*`) onto
+ * Append optional `kind: 'appendage'` bone chains (`wing_*`, `tail_*`, `coil_*`, `spider_*`) onto
  * `fitted.bones` ONLY when active, keeping default human skeletons bit-for-bit identical.
  */
 export function appendFantasyBones(
   fitted: FittedMpfbSkeleton,
   morph: MorphEvaluation,
   params: HumanParams,
-): { anchors: FantasyAnchors; wingPlan?: WingJointPlan; tailPlan?: TailJointPlan } {
+): {
+  anchors: FantasyAnchors;
+  wingPlan?: WingJointPlan;
+  tailPlan?: TailJointPlan;
+  serpentPlan?: SerpentJointPlan;
+  arachnidPlan?: ArachnidJointPlan;
+} {
   const active = hasFantasyAppendageBones(params);
   const boneNames = fitted.bones.map((b) => b.name);
   const anchors = measureFantasyAnchors(morph, boneNames);
-  if (!active.wings && !active.tail) return { anchors };
+  if (!active.wings && !active.tail && active.lowerBody === 'biped') return { anchors };
 
   const indexByName = new Map<string, number>();
   fitted.bones.forEach((b, i) => indexByName.set(b.name, i));
@@ -441,6 +588,8 @@ export function appendFantasyBones(
 
   let wingPlan: WingJointPlan | undefined;
   let tailPlan: TailJointPlan | undefined;
+  let serpentPlan: SerpentJointPlan | undefined;
+  let arachnidPlan: ArachnidJointPlan | undefined;
 
   if (active.wings) {
     wingPlan = planWingSkeleton(anchors, params);
@@ -461,7 +610,119 @@ export function appendFantasyBones(
     }
   }
 
-  return { anchors, wingPlan, tailPlan };
+  if (active.lowerBody === 'serpent') {
+    serpentPlan = planSerpentSkeleton(anchors, params);
+    let prevIdx = indexByName.get(serpentPlan.parentBone) ?? indexByName.get('pelvis') ?? 0;
+    for (let i = 0; i < serpentPlan.joints.length; i++) {
+      const tag = i + 1 < 10 ? `0${i + 1}` : `${i + 1}`;
+      prevIdx = pushBone(`coil_${tag}`, prevIdx, serpentPlan.joints[i]!);
+    }
+  } else if (active.lowerBody === 'arachnid') {
+    arachnidPlan = planArachnidSkeleton(anchors, params);
+    const pelvisIdx = indexByName.get(arachnidPlan.parentBone) ?? indexByName.get('pelvis') ?? 0;
+    const bodyIdx = pushBone('spider_body', pelvisIdx, arachnidPlan.prosomaCenter);
+    const abd1 = pushBone('spider_abdomen_01', bodyIdx, arachnidPlan.abdomen1);
+    pushBone('spider_abdomen_02', abd1, arachnidPlan.abdomen2);
+    for (const leg of arachnidPlan.legs) {
+      const pfx = `spider_leg_0${leg.index}`;
+      const cIdx = pushBone(`${pfx}_coxa_${leg.side}`, bodyIdx, leg.socket);
+      const fIdx = pushBone(`${pfx}_femur_${leg.side}`, cIdx, leg.knee);
+      pushBone(`${pfx}_tibia_${leg.side}`, fIdx, leg.mid);
+    }
+  }
+
+  return { anchors, wingPlan, tailPlan, serpentPlan, arachnidPlan };
+}
+
+/**
+ * Cleanly strip human legs & feet (regions `7..10` and triangles below the iliac cut plane)
+ * from `body.skin` and redirect residual lower-limb bone weights near the cut onto `pelvis`
+ * so non-bipedal lower bodies (`serpent`, `arachnid`) seat cleanly with zero thigh tearing.
+ */
+export function applyLowerBodyCutToSkin(
+  skinGeom: BufferGeometry,
+  anchors: FantasyAnchors,
+  liveRig: LiveMpfbRig,
+): void {
+  const idx = skinGeom.getIndex();
+  const pos = skinGeom.getAttribute('position') as BufferAttribute | undefined;
+  const regions = (skinGeom.userData as { mpfbRegions?: Uint8Array }).mpfbRegions;
+  if (!idx || !pos) return;
+
+  const hs = anchors.heightScale;
+  const cutY = anchors.waist.cutY - 0.008 * hs;
+  const hipKeepY = anchors.waist.cutY + 0.036 * hs;
+  const kept: number[] = [];
+  for (let t = 0; t + 2 < idx.count; t += 3) {
+    const a = idx.getX(t);
+    const b = idx.getX(t + 1);
+    const c = idx.getX(t + 2);
+    const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
+    if (cy < cutY) continue;
+    if (regions && cy < hipKeepY) {
+      const ra = regions[a]!, rb = regions[b]!, rc = regions[c]!;
+      if (ra >= 7 || rb >= 7 || rc >= 7) continue;
+    }
+    kept.push(a, b, c);
+  }
+  const nextArr = idx.array instanceof Uint32Array ? new Uint32Array(kept) : new Uint16Array(kept);
+  skinGeom.setIndex(new BufferAttribute(nextArr, 1));
+
+  // Scrub residual thigh/glute/hipside weights on remaining lower-torso ring -> pelvis
+  const pelvisIdx = liveRig.indexByName.get('pelvis') ?? 0;
+  const legBoneIndices = new Set<number>();
+  liveRig.bonesByName.forEach((_b, name) => {
+    if (/^(thigh|calf|foot|ball|toe|h_glute|h_groin|h_hipside|h_thigh|h_hamstring|h_knee)/i.test(name)) {
+      const bi = liveRig.indexByName.get(name);
+      if (bi !== undefined) legBoneIndices.add(bi);
+    }
+  });
+  if (legBoneIndices.size === 0) return;
+
+  const si0 = skinGeom.getAttribute('skinIndex') as BufferAttribute | undefined;
+  const sw0 = skinGeom.getAttribute('skinWeight') as BufferAttribute | undefined;
+  const si1 = skinGeom.getAttribute('JOINTS_1') as BufferAttribute | undefined;
+  const sw1 = skinGeom.getAttribute('WEIGHTS_1') as BufferAttribute | undefined;
+  if (!si0 || !sw0) return;
+
+  const scrubTopY = anchors.waist.cutY + 0.14 * hs;
+  for (let v = 0; v < pos.count; v++) {
+    if (pos.getY(v) > scrubTopY) continue;
+    const pairs: [number, number][] = [];
+    let touched = false;
+    const read4 = (si: BufferAttribute | undefined, sw: BufferAttribute | undefined) => {
+      if (!si || !sw) return;
+      for (let k = 0; k < 4; k++) {
+        const w = sw.getComponent(v, k);
+        if (w <= 1e-6) continue;
+        let b = si.getComponent(v, k);
+        if (legBoneIndices.has(b)) {
+          b = pelvisIdx;
+          touched = true;
+        }
+        pairs.push([b, w]);
+      }
+    };
+    read4(si0, sw0);
+    read4(si1, sw1);
+    if (!touched) continue;
+    const merged = new Map<number, number>();
+    for (const [b, w] of pairs) merged.set(b, (merged.get(b) ?? 0) + w);
+    const sorted = [...merged.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const sum = sorted.reduce((acc, [, w]) => acc + w, 0) || 1;
+    for (let k = 0; k < 4; k++) {
+      si0.setComponent(v, k, sorted[k]?.[0] ?? 0);
+      sw0.setComponent(v, k, (sorted[k]?.[1] ?? 0) / sum);
+      if (si1 && sw1) {
+        si1.setComponent(v, k, sorted[k + 4]?.[0] ?? 0);
+        sw1.setComponent(v, k, (sorted[k + 4]?.[1] ?? 0) / sum);
+      }
+    }
+  }
+  si0.needsUpdate = true;
+  sw0.needsUpdate = true;
+  if (si1) si1.needsUpdate = true;
+  if (sw1) sw1.needsUpdate = true;
 }
 
 // ── 2. Tusks & Fangs (Jaw-Tracked, Surface-Anchored) ─────────────────────────
@@ -1660,15 +1921,539 @@ function buildFantasyTail(
   return out;
 }
 
+// ── 6. Non-Bipedal Lower Bodies (Serpent / Naga & Arachnid / Drider) ─────────
+
+function sampleWaistContour(contour: readonly number[], theta: number): number {
+  const n = contour.length;
+  let a = theta % TAU;
+  if (a < 0) a += TAU;
+  const f = (a / TAU) * n;
+  const i0 = Math.floor(f) % n;
+  const i1 = (i0 + 1) % n;
+  return lerp(contour[i0]!, contour[i1]!, f - Math.floor(f));
+}
+
+function evalCatmullRom(pts: readonly V3[], t: number): V3 {
+  const segs = pts.length - 1;
+  const f = clamp(t, 0, 1) * segs;
+  const i1 = Math.min(segs - 1, Math.floor(f));
+  const u = f - i1;
+  const p0 = pts[Math.max(0, i1 - 1)]!;
+  const p1 = pts[i1]!;
+  const p2 = pts[Math.min(segs, i1 + 1)]!;
+  const p3 = pts[Math.min(segs, i1 + 2)]!;
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const out: V3 = [0, 0, 0];
+  for (let k = 0; k < 3; k++) {
+    out[k] =
+      0.5 *
+      (2 * p1[k]! +
+        (-p0[k]! + p2[k]!) * u +
+        (2 * p0[k]! - 5 * p1[k]! + 4 * p2[k]! - p3[k]!) * u2 +
+        (-p0[k]! + 3 * p1[k]! - 3 * p2[k]! + p3[k]!) * u3);
+  }
+  return out;
+}
+
+function buildFantasySerpent(
+  anchors: FantasyAnchors,
+  plan: SerpentJointPlan,
+  liveRig: LiveMpfbRig,
+  quality: HumanQuality,
+): FantasyPartMesh[] {
+  const hs = anchors.heightScale;
+  const w = anchors.waist;
+  const pelvisIdx = liveRig.indexByName.get(plan.parentBone) ?? liveRig.indexByName.get('pelvis') ?? 0;
+  const coilBones = plan.joints.map((_, i) => {
+    const tag = i + 1 < 10 ? `0${i + 1}` : `${i + 1}`;
+    return liveRig.indexByName.get(`coil_${tag}`) ?? pelvisIdx;
+  });
+
+  // Prepend a collar cap 5.2 cm above cutY so the scaled serpent body seats cleanly over GNM & MetaHuman hips
+  const ctrl: V3[] = [[0, w.cutY + 0.052 * hs, w.center[2]], ...plan.joints, plan.tip];
+  const steps = quality === 'low' ? 32 : quality === 'high' ? 68 : 48;
+  const radialSegs = quality === 'low' ? 14 : quality === 'high' ? 24 : 18;
+
+  const skinAtT = (t: number): SkinWeightEntry => {
+    if (t < 0.06) {
+      const a = smoothstep(0, 0.06, t);
+      return normalizeWeights([[pelvisIdx, 1 - a], [coilBones[0]!, a]]);
+    }
+    const f = clamp((t - 0.04) / 0.96, 0, 1) * (coilBones.length - 1);
+    const b0 = Math.floor(f);
+    const b1 = Math.min(coilBones.length - 1, b0 + 1);
+    const frac = smoothstep(0, 1, f - b0);
+    return normalizeWeights([[coilBones[b0]!, 1 - frac], [coilBones[b1]!, frac]]);
+  };
+
+  // Sample smooth centerline & Bishop frames anchored so local "front/ventral" aligns cleanly along +Z (vertical) -> -Y (floor)!
+  const centers: V3[] = [];
+  const tangents: V3[] = [];
+  const rights: V3[] = [];
+  const ventrals: V3[] = [];
+  for (let i = 0; i <= steps; i++) centers.push(evalCatmullRom(ctrl, i / steps));
+  for (let i = 0; i <= steps; i++) {
+    const prev = centers[Math.max(0, i - 1)]!;
+    const next = centers[Math.min(steps, i + 1)]!;
+    const tan = unit(sub(next, prev));
+    tangents.push(tan);
+    // Keep right vector horizontal (+X) and ventral vector facing forward (+Z) when upright, downward (-Y) on ground
+    const worldUp: V3 = [0, 1, 0];
+    const worldFwd: V3 = [0, 0, 1];
+    const blend = smoothstep(0.05, 0.34, i / steps);
+    // Desired ventral direction: +Z at waist, transitioning smoothly to -Y against ground
+    const wantVent = unit([0, -blend, 1 - blend]);
+    let right = cross(wantVent, tan);
+    if (Math.hypot(right[0], right[1], right[2]) < 1e-4) right = cross(worldUp, tan);
+    if (Math.hypot(right[0], right[1], right[2]) < 1e-4) right = cross(worldFwd, tan);
+    right = unit(right);
+    if (right[0] < 0) right = [-right[0], -right[1], -right[2]];
+    const vent = unit(cross(tan, right));
+    rights.push(right);
+    ventrals.push(vent);
+  }
+
+  const bodyBuilder = new SkinnedPartBuilder();
+  const scuteBuilder = new SkinnedPartBuilder();
+
+  const evalRingPoint = (i: number, ang: number, radialPush = 0): V3 => {
+    const t = i / steps;
+    const c = centers[i]!;
+    const rVec = rights[i]!;
+    const vVec = ventrals[i]!;
+    const ca = Math.cos(ang); // +1 = right (+X)
+    const sa = Math.sin(ang); // +1 = ventral (+Z at waist, -Y on floor)
+
+    // Blend smoothly from exact measured 24-bin human hip contour at t=0 into muscular serpent cross-section
+    const waistBlend = 1 - smoothstep(0.0, 0.16, t);
+    const contourR = sampleWaistContour(w.contour, ang) * 1.02;
+
+    const taper = Math.pow(Math.max(0.06, 1 - t * 0.90), 0.70);
+    const baseRx = w.rx * 0.96 * taper;
+    const baseRv = w.rz * 1.06 * taper;
+    // Slightly flattened ventral belly against the floor & subtle dorsal keel ridge
+    const flatBelly = sa > 0 ? 1 - 0.14 * sa * sa * smoothstep(0.12, 0.35, t) : 1;
+    const dorsalKeel = sa < 0 ? 1 + 0.06 * Math.pow(-sa, 3) * (1 - 0.5 * t) : 1;
+    // Subtle repeating scale-band rib texture
+    const rib = 1 + 0.018 * Math.sin(t * 72 * Math.PI) * smoothstep(0.04, 0.12, t) * (1 - 0.6 * t);
+    const snakeRx = baseRx * rib;
+    const snakeRv = baseRv * flatBelly * dorsalKeel * rib;
+
+    const lx = lerp(snakeRx * ca, contourR * ca, waistBlend);
+    const lv = lerp(snakeRv * sa, contourR * sa, waistBlend);
+    const rad = Math.hypot(lx, lv) || 1;
+    const px = lx + (lx / rad) * radialPush;
+    const pv = lv + (lv / rad) * radialPush;
+    // Dip the top waist collar into an organic anatomical V in front (lower over belly, wrapping higher on hips)
+    const collarDip = i === 0 ? (-0.022 * hs * Math.max(0, sa) + 0.010 * hs * Math.max(0, -sa)) : 0;
+    const pt: V3 = [
+      c[0] + rVec[0] * px + vVec[0] * pv,
+      Math.max(0, c[1] + rVec[1] * px + vVec[1] * pv + collarDip),
+      c[2] + rVec[2] * px + vVec[2] * pv,
+    ];
+    return pt;
+  };
+
+  // Main dorsal + lateral scaled serpent body (closed tube with bottom tip cap)
+  const ringStarts: number[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const skin = skinAtT(t);
+    const start = bodyBuilder.pos.length / 3;
+    ringStarts.push(start);
+    for (let s = 0; s <= radialSegs; s++) {
+      const u = s / radialSegs;
+      const ang = u * TAU;
+      bodyBuilder.pushVert(evalRingPoint(i, ang, 0), u, clamp(t, 0.01, 0.99), skin);
+    }
+  }
+  const stride = radialSegs + 1;
+  for (let i = 0; i < steps; i++) {
+    const r0 = ringStarts[i]!;
+    const r1 = ringStarts[i + 1]!;
+    for (let s = 0; s < radialSegs; s++) {
+      // (+dTheta) x (+tan) points strictly outward around the serpent tube
+      const a = r0 + s;
+      const b = r0 + s + 1;
+      const c = r1 + s + 1;
+      const d = r1 + s;
+      bodyBuilder.pushTri(a, b, c);
+      bodyBuilder.pushTri(a, c, d);
+    }
+  }
+  // Close top inside pelvis & tip at tail end (outward winding)
+  const topCenter = bodyBuilder.pushVert(centers[0]!, 0.5, 0, skinAtT(0));
+  for (let s = 0; s < radialSegs; s++) bodyBuilder.pushTri(topCenter, ringStarts[0]! + s + 1, ringStarts[0]! + s);
+  const tipCenter = bodyBuilder.pushVert(centers[steps]!, 0.5, 1, skinAtT(1));
+  const lastR = ringStarts[steps]!;
+  for (let s = 0; s < radialSegs; s++) bodyBuilder.pushTri(tipCenter, lastR + s, lastR + s + 1);
+
+  // Ventral belly scutes strip (`fantasy.lower.accent`) spanning the anterior/underside 112° arc (flip=false -> outward normals!)
+  const scuteCols = quality === 'low' ? 6 : 10;
+  scuteBuilder.addGridPatch(
+    steps,
+    scuteCols,
+    (u, v) => {
+      const i = Math.min(steps, Math.round(v * steps));
+      const ang = lerp(Math.PI * 0.5 - 0.95, Math.PI * 0.5 + 0.95, u);
+      const fadeIn = smoothstep(0.02, 0.09, v);
+      const plateStep = 0.005 * hs * (0.5 + 0.5 * Math.sin(v * 58 * Math.PI)) * (1 - 0.72 * v) * Math.sin(u * Math.PI);
+      const p = evalRingPoint(i, ang, (0.004 * hs + plateStep) * fadeIn);
+      return { p, uv: [lerp(0.05, 0.65, u), clamp(v, 0.02, 0.98)], skin: skinAtT(v) };
+    },
+    false,
+  );
+
+  // Sculpted waist transition scale collar belt hugging flush to bare skin so tight tops drape cleanly over it
+  const collarCols = radialSegs;
+  scuteBuilder.addGridPatch(
+    4,
+    collarCols,
+    (u, v) => {
+      const ang = u * TAU;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const profile = lerp(0.992, 1.014, v) + 0.010 * Math.sin(v * Math.PI);
+      const rad = sampleWaistContour(w.contour, ang) * profile;
+      const dip = -0.022 * hs * Math.max(0, sa) + 0.008 * hs * Math.max(0, -sa);
+      const y = w.cutY + lerp(0.044, -0.024, v) * hs + dip;
+      const p: V3 = [rad * ca, y, w.center[2] + rad * sa];
+      return { p, uv: [lerp(0.70, 0.98, u), lerp(0.05, 0.95, v)], skin: normalizeWeights([[pelvisIdx, 0.8], [coilBones[0]!, 0.2]]) };
+    },
+    false,
+  );
+
+  return [
+    { name: 'fantasy.lower', slot: 'lowerBody', materialKind: 'lowerBody', geometry: bodyBuilder.toGeometry() },
+    { name: 'fantasy.lower.accent', slot: 'lowerBody', materialKind: 'lowerBodyAccent', geometry: scuteBuilder.toGeometry() },
+  ];
+}
+
+function buildFantasyArachnid(
+  anchors: FantasyAnchors,
+  plan: ArachnidJointPlan,
+  liveRig: LiveMpfbRig,
+  params: HumanParams,
+  quality: HumanQuality,
+): FantasyPartMesh[] {
+  const hs = anchors.heightScale;
+  const w = anchors.waist;
+  const lenScale = clamp(params['fantasy.lowerBodyLength'] ?? 1, 0.6, 1.5);
+  const s = hs * Math.sqrt(lenScale);
+
+  const pelvisIdx = liveRig.indexByName.get(plan.parentBone) ?? liveRig.indexByName.get('pelvis') ?? 0;
+  const bodyIdx = liveRig.indexByName.get('spider_body') ?? pelvisIdx;
+  const abd1Idx = liveRig.indexByName.get('spider_abdomen_01') ?? bodyIdx;
+  const abd2Idx = liveRig.indexByName.get('spider_abdomen_02') ?? abd1Idx;
+
+  const skinBody = normalizeWeights([[bodyIdx, 0.85], [pelvisIdx, 0.15]]);
+  const skinPelvis = normalizeWeights([[pelvisIdx, 0.7], [bodyIdx, 0.3]]);
+
+  const mainBuilder = new SkinnedPartBuilder();
+  const accentBuilder = new SkinnedPartBuilder();
+
+  const segBody = quality === 'low' ? 12 : quality === 'high' ? 22 : 16;
+  const segLeg = quality === 'low' ? 6 : quality === 'high' ? 10 : 8;
+
+  // 1. Form-fitting waist-to-prosoma chitin transition collar (wraps exact measured human waist contour)
+  const collarRings = 6;
+  const pc = plan.prosomaCenter;
+  const collarVerts: number[] = [];
+  for (let r = 0; r <= collarRings; r++) {
+    const v = r / collarRings;
+    const start = mainBuilder.pos.length / 3;
+    collarVerts.push(start);
+    const sk = normalizeWeights([[pelvisIdx, 1 - v * 0.85], [bodyIdx, v * 0.85]]);
+    for (let k = 0; k <= segBody; k++) {
+      const u = k / segBody;
+      const ang = u * TAU;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const waistR = sampleWaistContour(w.contour, ang) * 1.03;
+      const prosomaR = 1 / Math.hypot(ca / (w.rx * 1.28), sa / (w.rz * 1.48));
+      const rad = lerp(waistR, prosomaR, smoothstep(0.0, 1.0, v));
+      const dip = -0.022 * hs * Math.max(0, sa) * (1 - v);
+      const y = lerp(w.cutY + 0.054 * hs, pc[1] + 0.06 * hs, v) + dip;
+      const cz = lerp(w.center[2], pc[2], v);
+      mainBuilder.pushVert([rad * ca, y, cz + rad * sa], u * 0.25, clamp(v, 0.02, 0.98), sk);
+    }
+  }
+  for (let r = 0; r < collarRings; r++) {
+    const r0 = collarVerts[r]!;
+    const r1 = collarVerts[r + 1]!;
+    for (let k = 0; k < segBody; k++) {
+      // Outward winding around waist-to-prosoma collar
+      mainBuilder.pushTri(r0 + k, r0 + k + 1, r1 + k + 1);
+      mainBuilder.pushTri(r0 + k, r1 + k + 1, r1 + k);
+    }
+  }
+  // Raised accent chitin waist rim flush to bare skin so jerkins/shirts drape cleanly over it
+  accentBuilder.addGridPatch(
+    4,
+    segBody,
+    (u, v) => {
+      const ang = u * TAU;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const profile = lerp(0.992, 1.022, v) + 0.010 * Math.sin(v * Math.PI);
+      const rad = sampleWaistContour(w.contour, ang) * profile;
+      const dip = -0.022 * hs * Math.max(0, sa) + 0.008 * hs * Math.max(0, -sa);
+      const y = w.cutY + lerp(0.044, -0.018, v) * hs + dip;
+      return { p: [rad * ca, y, w.center[2] + rad * sa], uv: [lerp(0.02, 0.35, u), lerp(0.02, 0.98, v)], skin: skinPelvis };
+    },
+    false,
+  );
+
+  // 2. Armored Prosoma (Cephalothorax) running front-to-back underneath the waist to the pedicel
+  const prosSteps = quality === 'low' ? 10 : 14;
+  const prosSpine: V3[] = [];
+  const prosRadii: [number, number][] = [];
+  const prosSkins: SkinWeightEntry[] = [];
+  for (let i = 0; i <= prosSteps; i++) {
+    const t = i / prosSteps; // 0 = front prow, 1 = rear pedicel
+    const z = lerp(pc[2] + 0.24 * hs, plan.abdomen1[2], t);
+    const y = pc[1] + Math.sin(t * Math.PI) * 0.03 * hs - (t < 0.2 ? (0.2 - t) * 0.14 * hs : 0);
+    const prof = Math.sin(Math.pow(t, 0.72) * Math.PI);
+    const rx = Math.max(0.048 * hs, (w.rx * 1.32) * (0.36 + 0.68 * prof));
+    const ry = Math.max(0.042 * hs, 0.135 * hs * (0.38 + 0.66 * prof));
+    prosSpine.push([0, y, z]);
+    prosRadii.push([rx, ry]);
+    prosSkins.push(t > 0.82 ? normalizeWeights([[bodyIdx, 0.65], [abd1Idx, 0.35]]) : skinBody);
+  }
+  mainBuilder.addSweptTube({
+    spine: prosSpine,
+    radii: prosRadii,
+    skins: prosSkins,
+    radialSegs: segBody,
+    uRange: [0.26, 0.50],
+    vRange: [0.02, 0.98],
+    capStart: true,
+    capEnd: true,
+    upHint: [0, 1, 0],
+    mod: (_t, ang, rx, ry) => {
+      // Slightly flatter underside & armored dorsal dome
+      const sa = Math.sin(ang);
+      return [rx, sa < 0 ? ry * 0.82 : ry * 1.06];
+    },
+  });
+
+  // Anterior paired curved chelicerae / pedipalp fangs tucked cleanly beneath the front prosoma prow
+  for (const side of [-1, 1] as const) {
+    const pSpine: V3[] = [0, 0.35, 0.72, 1].map((t) => [
+      side * (0.068 * hs + 0.025 * hs * Math.sin(t * Math.PI) - 0.028 * hs * t * t),
+      pc[1] - 0.03 * hs - 0.11 * hs * t - 0.03 * hs * t * t,
+      pc[2] + 0.21 * hs + 0.095 * hs * Math.sin(t * Math.PI * 0.72) - 0.02 * hs * t,
+    ]);
+    accentBuilder.addSweptTube({
+      spine: pSpine,
+      radii: [0, 0.35, 0.72, 1].map((t) => {
+        const r = 0.022 * hs * Math.pow(Math.max(0.08, 1 - t), 0.78);
+        return [r, r];
+      }),
+      skins: [skinBody, skinBody, skinBody, skinBody],
+      radialSegs: 6,
+      uRange: [0.36, 0.46],
+      vRange: [0.02, 0.98],
+      capStart: true,
+      capEnd: true,
+    });
+  }
+
+  // 3. Bulbous Spider Abdomen (Opisthosoma) sweeping rearward & slightly upward behind the pedicel
+  const abdSteps = quality === 'low' ? 14 : quality === 'high' ? 26 : 18;
+  const abdCtrl: V3[] = [plan.abdomen1, [0, plan.abdomen2[1] + 0.04 * s, lerp(plan.abdomen1[2], plan.abdomen2[2], 0.55)], plan.abdomen2, plan.abdomenTip];
+  const abdSpine: V3[] = [];
+  const abdRadii: [number, number][] = [];
+  const abdSkins: SkinWeightEntry[] = [];
+  for (let i = 0; i <= abdSteps; i++) {
+    const t = i / abdSteps;
+    abdSpine.push(evalCatmullRom(abdCtrl, t));
+    // Plump orb-weaver / black-widow opisthosoma: narrow pedicel -> rounded bulbous body -> organic rear dome
+    const bulb = Math.sin(Math.pow(t, 0.78) * Math.PI);
+    const rx = Math.max(0.024 * s, 0.30 * s * Math.pow(bulb, 0.64));
+    const ry = Math.max(0.022 * s, 0.27 * s * Math.pow(bulb, 0.64));
+    abdRadii.push([rx, ry]);
+    const w2 = smoothstep(0.32, 0.78, t);
+    const wBody = 1 - smoothstep(0.0, 0.14, t);
+    abdSkins.push(normalizeWeights([[bodyIdx, wBody * 0.4], [abd1Idx, (1 - wBody * 0.4) * (1 - w2)], [abd2Idx, (1 - wBody * 0.4) * w2]]));
+  }
+  mainBuilder.addSweptTube({
+    spine: abdSpine,
+    radii: abdRadii,
+    skins: abdSkins,
+    radialSegs: segBody,
+    uRange: [0.52, 0.78],
+    vRange: [0.02, 0.98],
+    capStart: true,
+    capEnd: true,
+    upHint: [0, 1, 0],
+    mod: (t, ang, rx, ry) => {
+      // Subtle chitin segmentation ribs on dorsal crest + gently flattened underside
+      const sa = Math.sin(ang);
+      const seg = 1 + 0.024 * Math.sin(t * 14 * Math.PI) * Math.max(0, sa);
+      return [rx * seg, (sa < 0 ? ry * 0.88 : ry * 1.04) * seg];
+    },
+  });
+
+  // Sculpted dorsal hourglass / chevron carapace plates on the abdomen (`fantasy.lower.accent`)
+  for (let c = 0; c < 3; c++) {
+    const t0 = 0.22 + c * 0.19;
+    const t1 = t0 + 0.14;
+    const chevW = (0.14 - c * 0.025) * s;
+    const pMid = evalCatmullRom(abdCtrl, (t0 + t1) * 0.5);
+    const bulb = Math.sin(Math.pow((t0 + t1) * 0.5, 0.62) * Math.PI);
+    const ry = 0.25 * s * Math.pow(bulb, 0.85) * 1.05;
+    const w2 = smoothstep(0.32, 0.78, (t0 + t1) * 0.5);
+    const sk = normalizeWeights([[abd1Idx, 1 - w2], [abd2Idx, w2]]);
+    accentBuilder.addGridPatch(
+      4,
+      6,
+      (u, v) => {
+        const across = (u - 0.5) * 2; // -1..+1
+        const tCur = lerp(t0, t1, v) - Math.abs(across) * 0.06;
+        const ctr = evalCatmullRom(abdCtrl, clamp(tCur, 0.05, 0.95));
+        const bCur = Math.sin(Math.pow(clamp(tCur, 0.05, 0.95), 0.78) * Math.PI);
+        const rxCur = 0.30 * s * Math.pow(bCur, 0.64);
+        const ryCur = 0.27 * s * Math.pow(bCur, 0.64) * 1.04;
+        const x = across * chevW * Math.sin(v * Math.PI * 0.85 + 0.15);
+        const xn = clamp(x / Math.max(0.02, rxCur), -0.85, 0.85);
+        const ySurf = ctr[1] + ryCur * Math.sqrt(Math.max(0.1, 1 - xn * xn)) + 0.008 * hs * Math.sin(v * Math.PI);
+        return { p: [x, ySurf, ctr[2]], uv: [lerp(0.48, 0.74, u), lerp(0.1, 0.9, v)], skin: sk };
+      },
+      false,
+    );
+    void pMid;
+    void ry;
+  }
+
+  // Paired rear spinneret nozzles
+  const tipSkin = normalizeWeights([[abd2Idx, 1]]);
+  for (const side of [-1, 1] as const) {
+    const spBase: V3 = [side * 0.024 * s, plan.abdomenTip[1] - 0.01 * s, plan.abdomenTip[2] + 0.02 * s];
+    const spEnd: V3 = [side * 0.036 * s, plan.abdomenTip[1] - 0.035 * s, plan.abdomenTip[2] - 0.065 * s];
+    mainBuilder.addSweptTube({
+      spine: [spBase, spEnd],
+      radii: [[0.016 * s, 0.016 * s], [0.006 * s, 0.006 * s]],
+      skins: [tipSkin, tipSkin],
+      radialSegs: 6,
+      uRange: [0.78, 0.84],
+      capStart: true,
+      capEnd: true,
+    });
+  }
+
+  // 4. Eight Articulated Armored Arachnid Legs (coxa -> muscular femur -> knee cap -> slender tibia -> sharp tarsus at Y=0)
+  for (const leg of plan.legs) {
+    const pfx = `spider_leg_0${leg.index}`;
+    const cIdx = liveRig.indexByName.get(`${pfx}_coxa_${leg.side}`) ?? bodyIdx;
+    const fIdx = liveRig.indexByName.get(`${pfx}_femur_${leg.side}`) ?? cIdx;
+    const tIdx = liveRig.indexByName.get(`${pfx}_tibia_${leg.side}`) ?? fIdx;
+
+    const skRoot = normalizeWeights([[bodyIdx, 0.35], [cIdx, 0.65]]);
+    const skCoxa = normalizeWeights([[cIdx, 1]]);
+    const skKnee = normalizeWeights([[cIdx, 0.35], [fIdx, 0.65]]);
+    const skFemur = normalizeWeights([[fIdx, 1]]);
+    const skMid = normalizeWeights([[fIdx, 0.35], [tIdx, 0.65]]);
+    const skTibia = normalizeWeights([[tIdx, 1]]);
+
+    const lScale = leg.index === 1 || leg.index === 4 ? 1.06 : 0.98;
+    const rBase = 0.044 * hs * lScale;
+    const u0 = 0.80 + ((leg.index - 1) / 4) * 0.18;
+    const u1 = u0 + 0.04;
+
+    // Socket-to-knee curved femur segment
+    const femMid: V3 = [
+      lerp(leg.socket[0], leg.knee[0], 0.52),
+      lerp(leg.socket[1], leg.knee[1], 0.52) + 0.035 * s,
+      lerp(leg.socket[2], leg.knee[2], 0.52),
+    ];
+    mainBuilder.addSweptTube({
+      spine: [
+        [leg.socket[0] * 0.78, leg.socket[1], leg.socket[2]],
+        leg.socket,
+        femMid,
+        leg.knee,
+      ],
+      radii: [
+        [rBase * 1.15, rBase * 1.15],
+        [rBase * 1.05, rBase * 1.05],
+        [rBase * 0.92, rBase * 1.02],
+        [rBase * 0.78, rBase * 0.84],
+      ],
+      skins: [skRoot, skCoxa, skCoxa, skKnee],
+      radialSegs: segLeg,
+      uRange: [u0, u1],
+      vRange: [0.02, 0.50],
+      capStart: true,
+      capEnd: true,
+    });
+
+    // Knee-to-mid-to-foot slender arched tibia & sharp tarsus claw grounded cleanly at Y = 0
+    const tibMid: V3 = [
+      lerp(leg.knee[0], leg.mid[0], 0.5),
+      lerp(leg.knee[1], leg.mid[1], 0.5) + 0.015 * s,
+      lerp(leg.knee[2], leg.mid[2], 0.5),
+    ];
+    const tarsusMid: V3 = [
+      lerp(leg.mid[0], leg.foot[0], 0.55),
+      lerp(leg.mid[1], leg.foot[1], 0.55),
+      lerp(leg.mid[2], leg.foot[2], 0.55),
+    ];
+    mainBuilder.addSweptTube({
+      spine: [leg.knee, tibMid, leg.mid, tarsusMid, leg.foot],
+      radii: [
+        [rBase * 0.76, rBase * 0.80],
+        [rBase * 0.58, rBase * 0.60],
+        [rBase * 0.46, rBase * 0.48],
+        [rBase * 0.28, rBase * 0.28],
+        [0.004 * hs, 0.004 * hs],
+      ],
+      skins: [skKnee, skFemur, skMid, skTibia, skTibia],
+      radialSegs: segLeg,
+      uRange: [u0, u1],
+      vRange: [0.50, 0.99],
+      capStart: true,
+      capEnd: true,
+    });
+
+    // Sculpted contrasting patella knee-cap plate + mid-joint collar (`fantasy.lower.accent`)
+    const capDir = unit(sub(leg.knee, femMid));
+    accentBuilder.addSweptTube({
+      spine: [add(leg.knee, capDir, -0.028 * s), leg.knee, add(leg.knee, unit(sub(leg.mid, leg.knee)), 0.032 * s)],
+      radii: [
+        [rBase * 0.86, rBase * 0.90],
+        [rBase * 1.02, rBase * 1.06],
+        [rBase * 0.68, rBase * 0.72],
+      ],
+      skins: [skKnee, skKnee, skFemur],
+      radialSegs: segLeg,
+      uRange: [0.76, 0.98],
+      vRange: [0.05, 0.95],
+      capStart: true,
+      capEnd: true,
+    });
+  }
+
+  return [
+    { name: 'fantasy.lower', slot: 'lowerBody', materialKind: 'lowerBody', geometry: mainBuilder.toGeometry() },
+    { name: 'fantasy.lower.accent', slot: 'lowerBody', materialKind: 'lowerBodyAccent', geometry: accentBuilder.toGeometry() },
+  ];
+}
+
 /** Build all active procedural fantasy parts for a figure (empty array when all fantasy part params are off). */
 export function buildFantasyParts(
   morph: MorphEvaluation,
   liveRig: LiveMpfbRig,
   params: HumanParams,
   quality: HumanQuality,
-  plans?: { anchors?: FantasyAnchors; wingPlan?: WingJointPlan; tailPlan?: TailJointPlan },
+  plans?: {
+    anchors?: FantasyAnchors;
+    wingPlan?: WingJointPlan;
+    tailPlan?: TailJointPlan;
+    serpentPlan?: SerpentJointPlan;
+    arachnidPlan?: ArachnidJointPlan;
+  },
 ): FantasyPartMesh[] {
   const anchors = plans?.anchors ?? measureFantasyAnchors(morph, liveRig.bonesByName.keys());
+  const lowerStyle = (params['fantasy.lowerBody'] ?? 'biped') as LowerBodyStyle;
   const out: FantasyPartMesh[] = [];
 
   const tusks = buildFantasyTusks(anchors, morph, liveRig, params, quality);
@@ -1686,19 +2471,27 @@ export function buildFantasyParts(
   );
   out.push(...wings);
 
-  const tail = buildFantasyTail(
-    anchors,
-    plans?.tailPlan ?? (params['fantasy.tail'] !== 'none' ? planTailSkeleton(anchors, params) : undefined),
-    liveRig,
-    params,
-    quality,
-  );
-  out.push(...tail);
+  if (lowerStyle === 'biped') {
+    const tail = buildFantasyTail(
+      anchors,
+      plans?.tailPlan ?? (params['fantasy.tail'] !== 'none' ? planTailSkeleton(anchors, params) : undefined),
+      liveRig,
+      params,
+      quality,
+    );
+    out.push(...tail);
+  } else if (lowerStyle === 'serpent') {
+    const sPlan = plans?.serpentPlan ?? planSerpentSkeleton(anchors, params);
+    out.push(...buildFantasySerpent(anchors, sPlan, liveRig, quality));
+  } else if (lowerStyle === 'arachnid') {
+    const aPlan = plans?.arachnidPlan ?? planArachnidSkeleton(anchors, params);
+    out.push(...buildFantasyArachnid(anchors, aPlan, liveRig, params, quality));
+  }
 
   return out;
 }
 
-// ── 6. Runtime Secondary Motion on Unified Appendage Bones ───────────────────
+// ── 7. Runtime Secondary & Locomotion Motion + AnimationClip Baker ───────────
 
 const _mEuler = new Euler();
 const _mQuat = new Quaternion();
@@ -1717,27 +2510,32 @@ function applyAppendageDelta(liveRig: LiveMpfbRig, boneName: string, rx: number,
 }
 
 /**
- * Drive phased multi-joint procedural secondary motion directly on the unified skeleton's
- * `wing_01..03_l/r` and `tail_01..05` bones. `activity` (`0..1`) scales tempo and amplitude
- * from gentle idle breathing (`0.25`) to energetic walk/flight beats (`0.8..1.0`).
+ * Drive phased procedural motion directly on the unified skeleton's appendage bones:
+ * - `wing_01..03_l/r`: phased wingbeats
+ * - `tail_01..05`: traveling caudal S-wave
+ * - `coil_01..10`: idle breathing coil sway (`speed === 0`) or traveling lateral slither wave (`speed > 0`)
+ * - `spider_*`: idle breathing crouch (`speed === 0`) or alternating-tetrapod 8-leg scuttle (`speed > 0`)
  */
 export function updateFantasyAppendages(
   liveRig: LiveMpfbRig | undefined | null,
   timeSec: number,
-  activity = 0.25,
+  motion: FantasyMotionInput = 0.25,
 ): void {
   if (!liveRig) return;
-  const act = clamp(activity, 0, 1);
+  const state: FantasyMotionState = typeof motion === 'number' ? { activity: motion } : motion;
+  const speed = Math.max(0, state.speed ?? 0);
+  const turnRate = clamp(state.turnRate ?? 0, -3, 3);
+  const act = clamp(state.activity ?? (speed > 0.05 ? clamp(0.35 + speed * 0.35, 0, 1) : 0.25), 0, 1);
   const amp = 0.65 + 0.95 * act;
   const freqScale = 0.85 + 0.65 * act;
+  const DEG = Math.PI / 180;
 
   if (liveRig.bonesByName.has('wing_01_l')) {
     const w = timeSec * TAU * 0.48 * freqScale;
-    const flap1 = (11 * Math.PI) / 180 * amp * Math.sin(w);
-    const sweep1 = (4 * Math.PI) / 180 * amp * Math.cos(w);
-    // Phased elbow & wrist follow-through lag creates realistic organic avian/bat wingbeats
-    const flap2 = (9 * Math.PI) / 180 * amp * Math.sin(w - 0.65);
-    const flap3 = (7 * Math.PI) / 180 * amp * Math.sin(w - 1.25);
+    const flap1 = 11 * DEG * amp * Math.sin(w);
+    const sweep1 = 4 * DEG * amp * Math.cos(w);
+    const flap2 = 9 * DEG * amp * Math.sin(w - 0.65);
+    const flap3 = 7 * DEG * amp * Math.sin(w - 1.25);
 
     applyAppendageDelta(liveRig, 'wing_01_l', sweep1 * 0.35, -flap1, flap1 * 0.42);
     applyAppendageDelta(liveRig, 'wing_02_l', 0, -flap2 * 0.65, flap2 * 0.50);
@@ -1750,13 +2548,71 @@ export function updateFantasyAppendages(
 
   if (liveRig.bonesByName.has('tail_01')) {
     const w = timeSec * TAU * 0.68 * freqScale;
-    const swayMax = (10 * Math.PI) / 180 * amp;
-    const pitchMax = (3.5 * Math.PI) / 180 * amp;
+    const swayMax = 10 * DEG * amp;
+    const pitchMax = 3.5 * DEG * amp;
     for (let i = 0; i < 5; i++) {
       const gain = 0.55 + 0.65 * (i / 4);
       const yaw = swayMax * gain * Math.sin(w - i * 0.68);
       const pitch = pitchMax * gain * Math.sin(w * 2 - i * 0.55);
       applyAppendageDelta(liveRig, `tail_0${i + 1}`, pitch, yaw, yaw * 0.18);
+    }
+  }
+
+  if (liveRig.bonesByName.has('coil_01')) {
+    const moving = clamp(speed / 1.2, 0, 1.5);
+    const freq = moving > 0.05 ? 0.65 + 0.55 * moving : 0.42 * freqScale;
+    const w = timeSec * TAU * freq;
+    const baseYaw = (moving > 0.05 ? 16 * Math.min(1.3, 0.75 + 0.4 * moving) : 5.5 * amp) * DEG;
+    const turnBias = turnRate * 6 * DEG;
+    for (let i = 0; i < 10; i++) {
+      const tag = i + 1 < 10 ? `0${i + 1}` : `${i + 1}`;
+      // Grounded rear segments carry wider lateral wave; upper waist column counter-balances smoothly
+      const gain = i === 0 ? 0.22 : i === 1 ? 0.45 : i === 2 ? 0.72 : 0.85 + 0.35 * ((i - 3) / 6);
+      const yaw = baseYaw * gain * Math.sin(w - i * 0.72) + (i >= 2 ? turnBias * (0.25 + 0.12 * i) : 0);
+      const pitch = (i <= 2 ? 2.2 * DEG * amp * Math.sin(w * 2 - i * 0.4) : 1.0 * DEG * moving * Math.cos(w * 2 - i * 0.7));
+      applyAppendageDelta(liveRig, `coil_${tag}`, pitch, yaw, 0);
+    }
+  }
+
+  if (liveRig.bonesByName.has('spider_body')) {
+    const moving = clamp(speed / 1.2, 0, 1.5);
+    const freq = moving > 0.05 ? 1.15 + 0.75 * moving : 0.48 * freqScale;
+    const w = timeSec * TAU * freq;
+
+    // Subtle prosoma counter-bob & abdomen breathing/gait sway
+    const bodyPitch = (moving > 0.05 ? 2.2 * moving : 1.2 * amp) * DEG * Math.sin(w * 2);
+    const bodyRoll = (moving > 0.05 ? 2.0 * moving : 0.6 * amp) * DEG * Math.sin(w);
+    applyAppendageDelta(liveRig, 'spider_body', bodyPitch, 0, bodyRoll);
+    applyAppendageDelta(liveRig, 'spider_abdomen_01', (3.5 * amp + 2.5 * moving) * DEG * Math.sin(w * 2 - 0.5), -bodyRoll * 1.4, 0);
+    applyAppendageDelta(liveRig, 'spider_abdomen_02', 2.5 * DEG * amp * Math.sin(w * 2 - 1.1), -bodyRoll * 1.2, 0);
+
+    // Alternating tetrapod gait: Group A = (1L, 2R, 3L, 4R), Group B = (1R, 2L, 3R, 4L)
+    for (let idx = 1; idx <= 4; idx++) {
+      for (const side of ['l', 'r'] as const) {
+        const sign = side === 'l' ? 1 : -1;
+        const isGroupA = (idx % 2 === 1) === (side === 'l');
+        const phase = w + (isGroupA ? 0 : Math.PI) + (idx - 1) * 0.14;
+        const pfx = `spider_leg_0${idx}`;
+        if (moving <= 0.05) {
+          // Subtle idle stance breathing flex across knees
+          const breath = 2.2 * DEG * amp * Math.sin(w + idx * 0.35);
+          applyAppendageDelta(liveRig, `${pfx}_coxa_${side}`, 0, 0, sign * breath * 0.5);
+          applyAppendageDelta(liveRig, `${pfx}_femur_${side}`, 0, 0, -sign * breath);
+          applyAppendageDelta(liveRig, `${pfx}_tibia_${side}`, 0, 0, sign * breath * 0.5);
+        } else {
+          // Turn steering scales left vs right stride symmetrically
+          const sideDrive = clamp(moving * (1 + sign * turnRate * 0.25), 0.15, 1.6);
+          const strideYaw = 14 * DEG * sideDrive * Math.cos(phase);
+          // Swing phase (sin > 0) lifts femur/knee cleanly off ground; stance phase (sin <= 0) plants flat
+          const swingLift = Math.max(0, Math.sin(phase));
+          const liftRad = 16 * DEG * Math.min(1.2, sideDrive) * swingLift * swingLift;
+          const kneeComp = -liftRad * 1.15;
+          const tibiaComp = liftRad * 0.45;
+          applyAppendageDelta(liveRig, `${pfx}_coxa_${side}`, 0, strideYaw, sign * liftRad * 0.72);
+          applyAppendageDelta(liveRig, `${pfx}_femur_${side}`, 0, 0, sign * kneeComp * 0.72);
+          applyAppendageDelta(liveRig, `${pfx}_tibia_${side}`, 0, 0, sign * tibiaComp * 0.72);
+        }
+      }
     }
   }
 }
@@ -1774,4 +2630,56 @@ export function resetFantasyAppendages(liveRig: LiveMpfbRig | undefined | null):
       bone.quaternion.copy(lq);
     }
   }
+}
+
+/**
+ * Sample procedural fantasy appendage motion (`wings`, `tail`, `serpent` slither, `arachnid`
+ * tetrapod scuttle) into a seamless standard `THREE.AnimationClip` targeting the unified
+ * skeleton's `appendage` bones — ready for glTF export or `AnimationMixer` playback.
+ */
+export function bakeFantasyMotionClip(
+  liveRig: LiveMpfbRig,
+  name = 'fantasy_motion',
+  options: BakeFantasyClipOptions = {},
+): AnimationClip {
+  const appendageBones = liveRig.fitted.bones
+    .filter((b) => b.kind === 'appendage')
+    .map((b) => b.name);
+  const fps = Math.max(10, Math.min(60, Math.round(options.fps ?? 30)));
+  const durationSec = Math.max(0.25, options.durationSec ?? 2.0);
+  const steps = Math.max(4, Math.round(durationSec * fps));
+  const times = new Float32Array(steps + 1);
+  const buffers = new Map<string, Float32Array>();
+  for (const bName of appendageBones) buffers.set(bName, new Float32Array((steps + 1) * 4));
+
+  const motion = options.motion ?? { activity: 0.65, speed: 1.0 };
+
+  try {
+    for (let s = 0; s <= steps; s++) {
+      const t = (s / steps) * durationSec;
+      times[s] = t;
+      // Seamless loop: last keyframe copies exact t=0 sample
+      updateFantasyAppendages(liveRig, s === steps ? 0 : t, motion);
+      for (const bName of appendageBones) {
+        const bone = liveRig.bonesByName.get(bName);
+        const buf = buffers.get(bName)!;
+        if (bone) {
+          buf[s * 4] = bone.quaternion.x;
+          buf[s * 4 + 1] = bone.quaternion.y;
+          buf[s * 4 + 2] = bone.quaternion.z;
+          buf[s * 4 + 3] = bone.quaternion.w;
+        } else {
+          buf[s * 4 + 3] = 1;
+        }
+      }
+    }
+  } finally {
+    resetFantasyAppendages(liveRig);
+  }
+
+  const tracks: QuaternionKeyframeTrack[] = [];
+  for (const bName of appendageBones) {
+    tracks.push(new QuaternionKeyframeTrack(`${bName}.quaternion`, times, buffers.get(bName)!));
+  }
+  return new AnimationClip(name, durationSec, tracks);
 }

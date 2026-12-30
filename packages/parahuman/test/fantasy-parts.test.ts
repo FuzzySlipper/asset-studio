@@ -436,4 +436,113 @@ describe('Cross-basis procedural fantasy parts (GNM, MetaHuman, MPFB)', () => {
       human.dispose();
     }
   }, 45_000);
+
+  it('supports serpent (naga) and arachnid (drider) lower bodies with leg-cut, unified bones, procedural locomotion, and clip baking across GNM, MetaHuman, and MPFB', async () => {
+    const bases: Array<{ id: string; defaultBones: number }> = [{ id: 'mpfb', defaultBones: 125 }];
+    if (hasGnm) bases.push({ id: 'gnm', defaultBones: 125 });
+    if (hasMetaHuman) bases.push({ id: 'metahuman', defaultBones: 342 });
+
+    for (const { id, defaultBones } of bases) {
+      const human = createHuman({
+        params: {
+          ...createDefaultParams(),
+          'frame.basis': id,
+          'fantasy.lowerBody': 'serpent',
+          'fantasy.lowerBodyLength': 1.0,
+          'outfit.top': 'tunic',
+          'outfit.bottom': 'trousers',
+          'outfit.shoes': 'boots',
+        },
+        quality: 'low',
+        textures: false,
+      });
+
+      try {
+        // 1. Serpent: +10 coil bones, human legs culled, trousers & boots suppressed
+        expect(human.skeleton.skeleton.bones.length, `${id} serpent bone count`).toBe(defaultBones + 10);
+        expect(human.meshes['fantasy.lower'], `${id} serpent body`).toBeTruthy();
+        expect(human.meshes['fantasy.lower.accent'], `${id} serpent scutes`).toBeTruthy();
+        expect(human.meshes['garment.trousers'], `${id} trousers suppressed`).toBeUndefined();
+        expect(human.meshes['garment.boots'], `${id} boots suppressed`).toBeUndefined();
+        expect(human.meshes['garment.tunic'], `${id} upper tunic preserved`).toBeTruthy();
+
+        // Check leg triangles below the iliac waist cut (and all feet/calves) were stripped from body.skin
+        const morph = human.kernel.evaluateMorph(human.params);
+        const anchors = measureFantasyAnchors(morph);
+        const skinGeom = human.meshes['body.skin']!.geometry;
+        const skinPos = skinGeom.getAttribute('position') as THREE.BufferAttribute;
+        const idx = skinGeom.getIndex()!;
+        const reg = (skinGeom.userData as { mpfbRegions?: Uint8Array }).mpfbRegions;
+        let belowCutTris = 0;
+        let footVerts = 0;
+        for (let t = 0; t + 2 < idx.count; t += 3) {
+          const a = idx.getX(t), b = idx.getX(t + 1), c = idx.getX(t + 2);
+          const cy = (skinPos.getY(a) + skinPos.getY(b) + skinPos.getY(c)) / 3;
+          if (cy < anchors.waist.cutY - 0.015) belowCutTris++;
+          if (reg && (reg[a]! >= 9 || reg[b]! >= 9 || reg[c]! >= 9)) footVerts++;
+        }
+        expect(belowCutTris, `${id} zero skin triangles below iliac cut`).toBe(0);
+        expect(footVerts, `${id} zero foot vertices remaining`).toBe(0);
+
+        // Serpent grounds cleanly at Y = 0 and overlaps measured waist cutY
+        const sb = boxOf(human.meshes['fantasy.lower']!);
+        expect(sb.min.y).toBeGreaterThanOrEqual(-0.01);
+        expect(sb.min.y).toBeLessThan(0.03);
+        expect(sb.max.y).toBeGreaterThan(anchors.waist.cutY);
+
+        // Live slither motion + clip baking + exact rest restoration
+        const coil4 = human.skeleton.skeleton.bones.find((b) => b.name === 'coil_04')!;
+        const restC4 = coil4.quaternion.clone();
+        human.updateFantasyMotion(0.45, { speed: 1.4, turnRate: 0.3 });
+        expect(coil4.quaternion.angleTo(restC4)).toBeGreaterThan(0.04);
+        human.resetFantasyMotion();
+        expect(coil4.quaternion.angleTo(restC4)).toBeLessThan(1e-5);
+
+        const slitherClip = human.bakeFantasyClip('naga_slither', { durationSec: 1.5, fps: 20, motion: { speed: 1.4 } });
+        expect(slitherClip.tracks.length).toBe(10);
+        expect(slitherClip.duration).toBeCloseTo(1.5, 4);
+
+        // Painter & VDTM bone map checks
+        expect(paintableMeshes(human).map((p) => p.mesh.name)).toContain('fantasy.lower');
+        expect(mapSourceBoneToVdtmRuntime('coil_05')).toBe(VDTM_RUNTIME_BONE_INDEX.pelvis);
+
+        // 2. Live switch serpent -> arachnid (+27 bones: spider_body, abdomen_01..02, 8x coxa/femur/tibia)
+        human.update({ 'fantasy.lowerBody': 'arachnid', 'fantasy.wings': 'bat' });
+        expect(human.skeleton.skeleton.bones.length, `${id} winged arachnid bone count`).toBe(defaultBones + 27 + 7);
+        expect(human.meshes['fantasy.lower']).toBeTruthy();
+        expect(human.meshes['fantasy.lower.accent']).toBeTruthy();
+        const ab = boxOf(human.meshes['fantasy.lower']!);
+        expect(ab.min.y).toBeGreaterThanOrEqual(-0.01);
+        expect(ab.min.y).toBeLessThan(0.025);
+        expect(ab.max.y).toBeGreaterThan(anchors.waist.cutY);
+
+        // Tetrapod scuttle motion + clip baking
+        const leg1Coxa = human.skeleton.skeleton.bones.find((b) => b.name === 'spider_leg_01_coxa_l')!;
+        const restL1 = leg1Coxa.quaternion.clone();
+        human.updateFantasyMotion(0.12, { speed: 1.5 });
+        const a1 = leg1Coxa.quaternion.angleTo(restL1);
+        human.updateFantasyMotion(0.35, { speed: 1.5 });
+        const a2 = leg1Coxa.quaternion.angleTo(restL1);
+        expect(Math.max(a1, a2)).toBeGreaterThan(0.08);
+        const scuttleClip = human.bakeFantasyClip('drider_scuttle', { durationSec: 1.0, fps: 20, motion: { speed: 1.5 } });
+        expect(scuttleClip.tracks.length).toBe(27 + 7);
+        expect(leg1Coxa.quaternion.angleTo(restL1)).toBeLessThan(1e-5);
+        expect(mapSourceBoneToVdtmRuntime('spider_leg_02_femur_r')).toBe(VDTM_RUNTIME_BONE_INDEX.pelvis);
+
+        // Live GLB export on winged arachnid succeeds
+        if (id === 'gnm' || (id === 'mpfb' && !hasGnm)) {
+          const glb = await human.exportGLB();
+          expect(glb.byteLength).toBeGreaterThan(25_000);
+          expect(new TextDecoder().decode(new Uint8Array(glb, 0, 4))).toBe('glTF');
+        }
+
+        // 3. Switch back to biped -> exact default skeleton restored
+        human.update({ 'fantasy.lowerBody': 'biped', 'fantasy.wings': 'none' });
+        expect(human.skeleton.skeleton.bones.length, `${id} restored biped bones`).toBe(defaultBones);
+        expect(human.meshes['fantasy.lower']).toBeUndefined();
+      } finally {
+        human.dispose();
+      }
+    }
+  }, 90_000);
 });

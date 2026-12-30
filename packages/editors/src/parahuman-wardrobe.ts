@@ -1966,6 +1966,7 @@ export function mountWardrobeOnHuman(
     const tw = tweaks[slot];
 
     if (slot === 'boots') {
+      if ((human.params['fantasy.lowerBody'] ?? 'biped') !== 'biped') continue;
       const lAnkle = getBoneWorldPos(human, 'foot.L') ?? new THREE.Vector3(0.24, 0.08, 0.01);
       const lKnee = getBoneWorldPos(human, 'shin.L') ?? new THREE.Vector3(0.16, 0.47, 0.04);
       const targetBox = mergeWorldBox(human.meshes['garment.boots']) ?? undefined;

@@ -33,10 +33,12 @@ export interface FantasyRow {
   params: Partial<HumanParams>;
   quality: HumanQuality;
   paint: boolean;
-  camera: 'head' | 'full';
+  camera: 'head' | 'full' | 'lower';
   expressions?: ExpressionWeights;
   /** Optional expression applied only on the last view column (e.g. jaw-open tusks check). */
   openMouthOnLast?: boolean;
+  /** Optional locomotion snapshot applied on the last view column (e.g. mid-slither or mid-scuttle). */
+  motionOnLast?: { timeSec: number; speed: number };
 }
 
 /** Turn in degrees (0 = front, 90 = left, 180 = back), distance in m, pitch down factor, vertical lift over focus. */
@@ -107,9 +109,9 @@ export async function draw(
   scene.environment = room;
   scene.environmentIntensity = 0.55;
 
-  const focusY = row.camera === 'head' ? eye[1] : h * 0.54;
-  const focusZ = row.camera === 'head' ? eye[2] - 0.065 : -0.04;
-  const shadowSpan = row.camera === 'head' ? 0.6 : 1.8;
+  const focusY = row.camera === 'head' ? eye[1] : row.camera === 'lower' ? h * 0.48 : h * 0.54;
+  const focusZ = row.camera === 'head' ? eye[2] - 0.065 : row.camera === 'lower' ? -0.35 : -0.04;
+  const shadowSpan = row.camera === 'head' ? 0.6 : row.camera === 'lower' ? 2.4 : 1.8;
   key.position.set(-1.8, focusY + 1.8, 2.8);
   key.target.position.set(0, focusY, 0);
   key.castShadow = true;
@@ -139,10 +141,18 @@ export async function draw(
   sheet.width = SIZE * views.length;
   sheet.height = SIZE;
 
-  const fov = row.camera === 'head' ? 19 : 28;
+  const fov = row.camera === 'head' ? 19 : row.camera === 'lower' ? 32 : 28;
   for (const [i, [turn, distance, down, lift]] of views.entries()) {
     if (row.openMouthOnLast) {
       human.setExpressions(i === views.length - 1 ? { ...(row.expressions ?? {}), mouth_open: 0.9 } : (row.expressions ?? {}));
+      human.root.updateMatrixWorld(true);
+    }
+    if (row.motionOnLast) {
+      if (i === views.length - 1) {
+        human.updateFantasyMotion(row.motionOnLast.timeSec, { speed: row.motionOnLast.speed });
+      } else {
+        human.resetFantasyMotion();
+      }
       human.root.updateMatrixWorld(true);
     }
     const camera = new PerspectiveCamera(fov, 1, 0.02, 30);
@@ -159,6 +169,14 @@ export async function draw(
       pen.strokeText('mouth_open=0.9', i * SIZE + 10, SIZE - 14);
       pen.fillStyle = '#fde68a';
       pen.fillText('mouth_open=0.9', i * SIZE + 10, SIZE - 14);
+    }
+    if (row.motionOnLast && i === views.length - 1) {
+      pen.font = '15px sans-serif';
+      pen.lineWidth = 3;
+      pen.strokeStyle = '#000';
+      pen.strokeText(`locomotion speed=${row.motionOnLast.speed}`, i * SIZE + 10, SIZE - 14);
+      pen.fillStyle = '#fde68a';
+      pen.fillText(`locomotion speed=${row.motionOnLast.speed}`, i * SIZE + 10, SIZE - 14);
     }
   }
 
@@ -179,6 +197,8 @@ export async function draw(
     'fantasy.wings.feathers',
     'fantasy.tail',
     'fantasy.tail.accent',
+    'fantasy.lower',
+    'fantasy.lower.accent',
   ]) {
     const m = human.meshes[name] as Mesh | undefined;
     if (m?.geometry.index) partTris[name] = Math.round(m.geometry.index.count / 3);

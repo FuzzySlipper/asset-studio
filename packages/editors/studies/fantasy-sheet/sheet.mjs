@@ -36,9 +36,107 @@ const FULL_VIEWS = [
   [180, 4.15, 0.12, 0.06],
 ];
 
+const LOWER_VIEWS = [
+  [28, 4.85, 0.16, 0.04],
+  [88, 5.10, 0.14, 0.04],
+  [142, 5.10, 0.22, 0.05],
+  [-38, 4.95, 0.28, 0.04],
+];
+
 function buildRows(bases) {
   const rows = [];
-  if (opt.mode === 'head') {
+  if (opt.mode === 'lower') {
+    for (const basis of bases) {
+      rows.push({
+        label: `${basis}: Naga / Serpent (Waist Collar + S-Coil + Slither)`,
+        quality: opt.quality,
+        paint: opt.paint,
+        camera: 'lower',
+        motionOnLast: { timeSec: 0.42, speed: 1.5 },
+        params: {
+          'frame.basis': basis,
+          'body.gender': 0,
+          'head.earPointed': 0.8,
+          'head.tusks': 0.45,
+          'fantasy.tuskStyle': 'upper-fangs',
+          'fantasy.horns': 'swept',
+          'fantasy.hornSize': 0.65,
+          'fantasy.lowerBody': 'serpent',
+          'fantasy.lowerBodyLength': 1.0,
+          'fantasy.lowerBodyColor': '#2e5941',
+          'fantasy.lowerBodyAccent': '#b8c499',
+          'fantasy.skinMatch': 'custom',
+          'style.skinTone': '#8fb08a',
+          'style.eyeColor': '#eab308',
+          'style.eyeEmissive': 0.45,
+          'style.hairStyle': 'loose',
+          'style.hairColor': '#1b2421',
+          'outfit.top': 'tank',
+          'outfit.topColor': '#262b30',
+        },
+      });
+      rows.push({
+        label: `${basis}: Drider / Arachnid (8 IK Legs + Carapace + Scuttle)`,
+        quality: opt.quality,
+        paint: opt.paint,
+        camera: 'lower',
+        motionOnLast: { timeSec: 0.36, speed: 1.5 },
+        params: {
+          'frame.basis': basis,
+          'body.gender': 0,
+          'head.earPointed': 0.9,
+          'head.tusks': 0.55,
+          'fantasy.tuskStyle': 'upper-fangs',
+          'fantasy.horns': 'devil',
+          'fantasy.hornSize': 0.7,
+          'fantasy.lowerBody': 'arachnid',
+          'fantasy.lowerBodyLength': 1.0,
+          'fantasy.lowerBodyColor': '#25212c',
+          'fantasy.lowerBodyAccent': '#992429',
+          'fantasy.skinMatch': 'custom',
+          'style.skinTone': '#7b7488',
+          'style.scleraColor': '#16131c',
+          'style.eyeColor': '#dc2626',
+          'style.eyeEmissive': 0.7,
+          'style.hairStyle': 'low-bun',
+          'style.hairColor': '#e2e8f0',
+          'outfit.top': 'jerkin',
+          'outfit.topColor': '#2c2536',
+          'outfit.belt': 'cinched',
+        },
+      });
+      rows.push({
+        label: `${basis}: Winged Naga Warrior (Serpent + Bat Wings + Armor)`,
+        quality: opt.quality,
+        paint: opt.paint,
+        camera: 'lower',
+        motionOnLast: { timeSec: 0.55, speed: 1.3 },
+        params: {
+          'frame.basis': basis,
+          'body.gender': 1,
+          'body.bruteBulk': 0.45,
+          'head.tusks': 0.75,
+          'fantasy.tuskStyle': 'orc-lower',
+          'fantasy.horns': 'oni',
+          'fantasy.hornSize': 0.75,
+          'fantasy.wings': 'bat',
+          'fantasy.wingSpan': 0.72,
+          'fantasy.wingFold': 0.12,
+          'fantasy.wingColor': '#365445',
+          'fantasy.lowerBody': 'serpent',
+          'fantasy.lowerBodyLength': 1.05,
+          'fantasy.lowerBodyColor': '#2d4a3a',
+          'fantasy.lowerBodyAccent': '#9eb38c',
+          'fantasy.skinMatch': 'custom',
+          'style.skinTone': '#627d68',
+          'outfit.top': 'none',
+          'outfit.shoulderGuards': 'plated',
+          'outfit.bracers': 'plated',
+          'outfit.guardFinish': 'metal',
+        },
+      });
+    }
+  } else if (opt.mode === 'head') {
     for (const basis of bases) {
       rows.push({
         label: `${basis}: Orc Tusks + Oni Horns + Short Hair (jaw check)`,
@@ -242,7 +340,7 @@ try {
   for (const basis of bases) await page.evaluate((b) => fantasy.load(b), basis);
   const made = [];
   for (const row of buildRows(bases)) {
-    const views = row.camera === 'head' ? HEAD_VIEWS : FULL_VIEWS;
+    const views = row.camera === 'head' ? HEAD_VIEWS : row.camera === 'lower' ? LOWER_VIEWS : FULL_VIEWS;
     const { png, bones, partTris } = await page.evaluate(([r, v]) => fantasy.draw(r, v), [row, views]);
     made.push(png);
     const summary = Object.entries(partTris)

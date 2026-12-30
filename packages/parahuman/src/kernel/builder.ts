@@ -33,12 +33,15 @@ import { isScalpHair, type HairLay, type HairStrips } from './scalp-hair';
 import { buildMouthInteriorMesh } from './expressions';
 import {
   appendFantasyBones,
+  applyLowerBodyCutToSkin,
   buildFantasyParts,
   getHornExclusions,
+  type ArachnidJointPlan,
+  type SerpentJointPlan,
   type TailJointPlan,
   type WingJointPlan,
 } from './fantasy-parts';
-import type { FantasyAnchors } from './fantasy-anchors';
+import { measureFantasyAnchors, type FantasyAnchors } from './fantasy-anchors';
 import { BodyField } from './drape';
 import { isLasted } from './lasted-shoes';
 import { buildBodySurfaceIndex, shareSeamWeights, transferGarmentWeights } from './garments';
@@ -1357,7 +1360,13 @@ export function buildMpfbSurfaces(
   drapedField?: BodyField,
   outfit?: CapturedOutfit,
   kernel?: BodyKernel,
-  fantasyPlans?: { anchors?: FantasyAnchors; wingPlan?: WingJointPlan; tailPlan?: TailJointPlan },
+  fantasyPlans?: {
+    anchors?: FantasyAnchors;
+    wingPlan?: WingJointPlan;
+    tailPlan?: TailJointPlan;
+    serpentPlan?: SerpentJointPlan;
+    arachnidPlan?: ArachnidJointPlan;
+  },
 ): Surfaces {
   const activeKernel = kernel ?? getBodyKernel(params['frame.basis']);
   const blockout = mode === 'blockout';
@@ -1389,6 +1398,8 @@ export function buildMpfbSurfaces(
     materials.wingMembrane.color.set('#968b80');
     materials.wingFeather.color.set('#beb6ab');
     materials.tail.color.set('#b4a89c');
+    materials.lowerBody.color.set('#7a8278');
+    materials.lowerBodyAccent.color.set('#a8a294');
     materials.top.color.set('#8c96a2');
     materials.waistcoat.color.set('#8b8171');
     materials.cloak.color.set('#7a5b58');
@@ -1401,6 +1412,7 @@ export function buildMpfbSurfaces(
     for (const m of [
       materials.skin, materials.sclera, materials.iris, materials.pupil,
       materials.ivory, materials.horn, materials.wing, materials.wingMembrane, materials.wingFeather, materials.tail,
+      materials.lowerBody, materials.lowerBodyAccent,
       materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.guard, materials.bottom, materials.shoe, materials.accent,
     ]) {
       m.roughness = 0.86;
@@ -1438,7 +1450,7 @@ export function buildMpfbSurfaces(
   }
   enable8WeightSkinning(materials.skin);
   enable8WeightSkinning(materials.hair);
-  for (const m of [materials.ivory, materials.horn, materials.wing, materials.wingMembrane, materials.wingFeather, materials.tail]) enable8WeightSkinning(m);
+  for (const m of [materials.ivory, materials.horn, materials.wing, materials.wingMembrane, materials.wingFeather, materials.tail, materials.lowerBody, materials.lowerBodyAccent]) enable8WeightSkinning(m);
   for (const m of [materials.locks, materials.scalp, materials.hat, materials.hatBand, materials.hatLining]) enable8WeightSkinning(m);
   if (isScalpHair(params['style.hairStyle']) && settings.textures && !blockout) fineLocks(materials.locks, settings.seed + 6);
   // Silk plush shines, wool felt does not.
@@ -1467,6 +1479,10 @@ export function buildMpfbSurfaces(
 
   const skinGeom = activeKernel.buildSkinGeometry(morph, fitted, params, quality);
   const exprDict = activeKernel.attachExpressions(skinGeom, morph);
+  if ((params['fantasy.lowerBody'] ?? 'biped') !== 'biped') {
+    const cutAnchors = fantasyPlans?.anchors ?? measureFantasyAnchors(morph, liveRig.bonesByName.keys());
+    applyLowerBodyCutToSkin(skinGeom, cutAnchors, liveRig);
+  }
   const skinMesh = new SkinnedMesh(skinGeom, materials.skin);
   skinMesh.name = 'body.skin';
   addPreviewWear(skinMesh, materials.skin, morph.landmarks);
@@ -1540,7 +1556,11 @@ export function buildMpfbSurfaces(
     body.add(gMesh);
     meshes[g.name] = gMesh;
   }
-  addTailoredPieces(meshes, params, materials);
+  const tailoredParams =
+    (params['fantasy.lowerBody'] ?? 'biped') !== 'biped'
+      ? { ...params, 'outfit.kneeGuards': 'none' as const, 'outfit.shinGuards': 'none' as const }
+      : params;
+  addTailoredPieces(meshes, tailoredParams, materials);
 
   if (outfit?.garmentResiduals) {
     const builtNames = new Set(drapedGarments.map((g) => g.name));
@@ -1654,8 +1674,9 @@ function resolveDrapedGarments(
   needsField = false,
 ): { garments: DrapedGarmentResult[]; field?: BodyField } {
   if (maxStep !== undefined && maxStep < 7) return { garments: [] };
+  const nonBiped = (params['fantasy.lowerBody'] ?? 'biped') !== 'biped';
   const top = params['outfit.top'];
-  const topStyle: PatternTunicStyle | 'none' =
+  const rawTopStyle: PatternTunicStyle | 'none' =
     top === 'tunic' ||
     top === 'robe' ||
     top === 'shirt' ||
@@ -1665,24 +1686,36 @@ function resolveDrapedGarments(
     top === 'jerkin'
       ? top
       : 'none';
+  // Convert floor-length robes to waist-length tunics when a non-biped lower body replaces the legs
+  const topStyle: PatternTunicStyle | 'none' = nonBiped && rawTopStyle === 'robe' ? 'tunic' : rawTopStyle;
   const bottom = params['outfit.bottom'];
   const bottomStyle: PatternBottomStyle | 'none' =
-    bottom === 'trousers' ||
-    bottom === 'breeches' ||
-    bottom === 'jeans' ||
-    bottom === 'shorts' ||
-    bottom === 'skirt' ||
-    bottom === 'long-skirt' ||
-    bottom === 'kilt' ||
-    bottom === 'loincloth'
-      ? bottom
-      : 'none';
-  const cloakStyle = params['outfit.cloak'] ?? 'none';
+    nonBiped
+      ? 'none'
+      : bottom === 'trousers' ||
+          bottom === 'breeches' ||
+          bottom === 'jeans' ||
+          bottom === 'shorts' ||
+          bottom === 'skirt' ||
+          bottom === 'long-skirt' ||
+          bottom === 'kilt' ||
+          bottom === 'loincloth'
+        ? bottom
+        : 'none';
+  const rawCloakStyle = params['outfit.cloak'] ?? 'none';
+  const cloakStyle =
+    nonBiped && (rawCloakStyle === 'coat' || rawCloakStyle === 'apron')
+      ? 'none'
+      : rawCloakStyle;
   const armorStyle = params['outfit.armor'] ?? 'none';
   const beltStyle = params['outfit.belt'] ?? 'none';
   const shoes = params['outfit.shoes'];
   const bootStyle: PatternBootStyle =
-    shoes === 'riding-boots' || shoes === 'boots' || shoes === 'sneakers' || isLasted(shoes) ? shoes : 'none';
+    nonBiped
+      ? 'none'
+      : shoes === 'riding-boots' || shoes === 'boots' || shoes === 'sneakers' || isLasted(shoes)
+        ? shoes
+        : 'none';
 
   const waistcoat = wearsWaistcoat(params);
 

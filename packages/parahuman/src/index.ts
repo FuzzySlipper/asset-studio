@@ -29,6 +29,7 @@ export {
   type HornStyle,
   type HumanParams,
   type LandmarkId,
+  type LowerBodyStyle,
   type ParamDef,
   type ParamGroup,
   type ParamId,

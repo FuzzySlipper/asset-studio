@@ -62,11 +62,29 @@ export interface CanineAnchor {
   faceH: number;
 }
 
+export interface WaistAnchor {
+  /** Pelvis bone carrying the non-bipedal lower body (`pelvis`). */
+  boneName: string;
+  /** Anatomical iliac/hip cut height cleanly above the leg bifurcation (world metres). */
+  cutY: number;
+  /** World-space cross-section center `[0, cutY, midZ]`. */
+  center: V3;
+  /** Measured half-width (X) and half-depth (Z) at `cutY`. */
+  rx: number;
+  rz: number;
+  /**
+   * 24-bin smoothed polar radial contour around `center` (`θ = i / 24 * 2π`, where `x = r * cos(θ)`, `z = r * sin(θ)`),
+   * enabling form-fitting serpent & arachnid waist collars across GNM, MetaHuman, and MPFB2.
+   */
+  contour: readonly number[];
+}
+
 export interface FantasyAnchors {
   skull: Skull;
   canine: CanineAnchor;
   wings: WingAnchor;
   tail: TailAnchor;
+  waist: WaistAnchor;
   /** Stature ratio relative to a 1.78 m reference adult. */
   heightScale: number;
 }
@@ -249,11 +267,80 @@ export function measureFantasyAnchors(
     sacrumY,
   };
 
+  // ── 4. Waist / iliac cross-section contour (for serpent & arachnid lower bodies) ──
+  const hipL = lm.hipL ?? ([0.10 * hs, pelvis[1] - 0.04 * hs, pelvis[2]] as V3);
+  const hipR = lm.hipR ?? ([-0.10 * hs, pelvis[1] - 0.04 * hs, pelvis[2]] as V3);
+  const hipMidY = 0.5 * (hipL[1] + hipR[1]);
+  // Cut cleanly across the upper pelvis / lower-hip contour, safely above the crotch bifurcation on all bases
+  const cutY = clamp(Math.min(pelvis[1] - 0.015 * hs, hipMidY + 0.015 * hs), H * 0.44, H * 0.57);
+  const bandW = 0.032 * hs;
+  let wMinX = Infinity, wMaxX = -Infinity, wMinZ = Infinity, wMaxZ = -Infinity;
+  const ringPts: Array<[number, number]> = [];
+  for (let i = 0; i < vc; i++) {
+    const r = reg[i];
+    if (r !== 0 && r !== 7 && r !== 8) continue;
+    const x = sp[i * 3]!;
+    const y = sp[i * 3 + 1]!;
+    const z = sp[i * 3 + 2]!;
+    if (Math.abs(y - cutY) > bandW) continue;
+    ringPts.push([x, z]);
+    if (x < wMinX) wMinX = x;
+    if (x > wMaxX) wMaxX = x;
+    if (z < wMinZ) wMinZ = z;
+    if (z > wMaxZ) wMaxZ = z;
+  }
+  const rx = Number.isFinite(wMaxX) && wMaxX > wMinX ? clamp(0.5 * (wMaxX - wMinX), 0.10 * hs, 0.30 * hs) : 0.165 * hs;
+  const rz = Number.isFinite(wMaxZ) && wMaxZ > wMinZ ? clamp(0.5 * (wMaxZ - wMinZ), 0.075 * hs, 0.24 * hs) : 0.115 * hs;
+  const midZ = Number.isFinite(wMinZ) ? 0.5 * (wMinZ + wMaxZ) : pelvis[2];
+
+  const BINS = 24;
+  const binVals: number[][] = Array.from({ length: BINS }, () => []);
+  for (const [px, pz] of ringPts) {
+    const dx = px;
+    const dz = pz - midZ;
+    const rad = Math.hypot(dx, dz);
+    if (rad < 0.04 * hs) continue;
+    let ang = Math.atan2(dz, dx);
+    if (ang < 0) ang += Math.PI * 2;
+    const bi = Math.min(BINS - 1, Math.floor((ang / (Math.PI * 2)) * BINS));
+    binVals[bi]!.push(rad);
+  }
+  let contour = new Array<number>(BINS);
+  for (let i = 0; i < BINS; i++) {
+    const arr = binVals[i]!;
+    if (arr.length > 0) {
+      arr.sort((a, b) => a - b);
+      contour[i] = arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.90))]!;
+    } else {
+      const ang = ((i + 0.5) / BINS) * Math.PI * 2;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      contour[i] = 1 / Math.hypot(ca / rx, sa / rz);
+    }
+  }
+  // 2 circular smoothing passes so waist collar stays silky-smooth
+  for (let pass = 0; pass < 2; pass++) {
+    const next = new Array<number>(BINS);
+    for (let i = 0; i < BINS; i++) {
+      next[i] = 0.25 * contour[(i + BINS - 1) % BINS]! + 0.5 * contour[i]! + 0.25 * contour[(i + 1) % BINS]!;
+    }
+    contour = next;
+  }
+
+  const waist: WaistAnchor = {
+    boneName: 'pelvis',
+    cutY,
+    center: [0, cutY, midZ],
+    rx,
+    rz,
+    contour,
+  };
+
   return {
     skull,
     canine,
     wings,
     tail,
+    waist,
     heightScale: hs,
   };
 }
