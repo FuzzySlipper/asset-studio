@@ -228,6 +228,13 @@ export interface ReliefDistanceStops {
 /** Computes representative near, mid, just-inside-cutoff, and past-cutoff distances for a voxel scale and display height. */
 export function reliefDistances(cubeMetres: number, screenHeight = 1080, fovDegrees = 60, pixels = 2): ReliefDistanceStops {
   const reach = reliefReach(cubeMetres, screenHeight, fovDegrees, pixels);
+  if (reach < 1) {
+    const justInside = Math.max(0.05, Math.floor(reach * 0.92 * 100) / 100);
+    const justPast = Math.max(justInside + 0.05, Math.ceil(reach * 1.12 * 100) / 100);
+    const near = Math.max(0.05, Math.round(reach * 0.35 * 100) / 100);
+    const mid = Math.max(near + 0.02, Math.min(justInside - 0.02, Math.round(reach * 0.65 * 100) / 100));
+    return { reach, near, mid, justInside, justPast };
+  }
   const justInside = Math.max(0.5, Math.floor(reach * 0.955 * 10) / 10);
   const justPast = Math.max(justInside + 0.5, Math.ceil(reach * 1.095 * 10) / 10);
   const near = reach >= 5 ? 2 : Math.max(0.5, Math.round(reach * 0.25 * 10) / 10);

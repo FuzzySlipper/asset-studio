@@ -8,7 +8,7 @@ import { meshFaces, meshRooms } from './mesher.js';
 import type { SurfaceSetSpec } from './model.js';
 import type { Size3 } from './grid.js';
 import { OverlayGroup, type FileSource } from './overlay-stage.js';
-import { reliefReach } from './relief.js';
+import { reliefDistances, reliefReach } from './relief.js';
 import { sceneHalves, type ScenePicture, type VoxelScene } from './scenes.js';
 import { FACES } from './voxel-model.js';
 
@@ -190,6 +190,7 @@ export class VoxelStage implements ViewportHandle {
     const next = Math.max(240, Math.round(height));
     if (next === this.displayHeight) return;
     this.displayHeight = next;
+    this.syncDistanceBounds();
     if (this.canvasHeight >= 2 && !this.carried) {
       this.camera.fov =
         (Math.atan((this.canvasHeight / this.displayHeight) * Math.tan((GAME_SCREEN.fovDeg * Math.PI) / 360)) * 360) / Math.PI;
@@ -198,17 +199,47 @@ export class VoxelStage implements ViewportHandle {
     this.invalidate();
   }
 
+  /** Keeps OrbitControls distance limits and camera far plane wide enough for every computed LOD cutoff stop. */
+  private syncDistanceBounds(extraDistance = 0): void {
+    const cube = this.scene?.cubeMetres ?? 0.0625;
+    const stopMax = reliefDistances(cube, this.displayHeight, GAME_SCREEN.fovDeg).justPast;
+    const maxDist = Math.max(40, Math.ceil(Math.max(stopMax, extraDistance) * 1.5));
+    const minDist = Math.min(0.3, Math.max(0.05, cube * 2));
+    if (this.controls) {
+      this.controls.minDistance = minDist;
+      this.controls.maxDistance = maxDist;
+    }
+    const neededFar = Math.max(200, maxDist * 4);
+    if (this.camera.far !== neededFar) {
+      this.camera.far = neededFar;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  /** Configures a point light's shadow cubemap frustum for close voxel bevels and relief grazing. */
+  private configurePointLightShadow(light: THREE.PointLight): void {
+    const on = this.pointLightShadows;
+    light.castShadow = on;
+    if (!on) return;
+    const cube = this.scene?.cubeMetres ?? 0.0625;
+    if (light.shadow.map && (light.shadow.map.width !== 1024 || light.shadow.map.height !== 1024)) {
+      light.shadow.map.dispose();
+      light.shadow.map = null;
+    }
+    light.shadow.mapSize.set(1024, 1024);
+    // Three.js defaults PointLightShadow.camera.near to 0.5 m, which skips shadows across the central
+    // wall patch for close wall lanterns (~0.11–0.25 m off the face). Keep near below half a cube.
+    light.shadow.camera.near = Math.min(0.04, Math.max(0.005, cube * 0.5));
+    light.shadow.camera.far = Math.max(light.shadow.camera.near + 1, light.distance > 0 ? light.distance : 8);
+    light.shadow.camera.updateProjectionMatrix();
+    light.shadow.bias = -0.0005;
+    light.shadow.normalBias = Math.min(0.004, Math.max(0.0008, cube * 0.06));
+  }
+
   /** Enables or disables shadow maps on scene point lights (used for close night/grazing checks). */
   setPointLightShadows(on: boolean): void {
     this.pointLightShadows = on;
-    for (const lamp of this.lamps) {
-      lamp.castShadow = on;
-      if (on) {
-        lamp.shadow.mapSize.set(1024, 1024);
-        lamp.shadow.bias = -0.0004;
-        lamp.shadow.normalBias = 0.004;
-      }
-    }
+    for (const lamp of this.lamps) this.configurePointLightShadow(lamp);
     this.invalidate();
   }
 
@@ -222,6 +253,7 @@ export class VoxelStage implements ViewportHandle {
     if (this.disposed || turn !== this.turn) return;
     this.clearContent();
     this.scene = scene;
+    this.syncDistanceBounds();
     this.parts = all.map((one, at) => {
       const part = this.partOf(one.scene, one.set, loaded, images[at]);
       const thing = scene.things?.[at - 1];
@@ -236,12 +268,6 @@ export class VoxelStage implements ViewportHandle {
     for (let at = 0; at < Math.min(MAX_LAMPS, scene.lamps.length); at += 1) {
       const light = new THREE.PointLight();
       light.visible = this.lampsOn;
-      if (this.pointLightShadows) {
-        light.castShadow = true;
-        light.shadow.mapSize.set(1024, 1024);
-        light.shadow.bias = -0.0004;
-        light.shadow.normalBias = 0.004;
-      }
       this.lamps.push(light);
       this.three.add(light);
     }
@@ -304,6 +330,7 @@ export class VoxelStage implements ViewportHandle {
       light.distance = lamp.range;
       light.decay = 1.4;
       light.position.copy(place);
+      this.configurePointLightShadow(light);
     });
   }
 
@@ -373,6 +400,7 @@ export class VoxelStage implements ViewportHandle {
 
   setCamera(state: Partial<CameraState>): void {
     const now = { ...this.getCamera(), ...state };
+    this.syncDistanceBounds(now.distance);
     const target = new THREE.Vector3(...now.target);
     const [azimuth, pitch] = [THREE.MathUtils.degToRad(now.azimuthDeg), THREE.MathUtils.degToRad(now.pitchDeg)];
     this.camera.position

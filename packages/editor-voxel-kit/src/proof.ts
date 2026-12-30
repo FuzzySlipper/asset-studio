@@ -449,15 +449,18 @@ async function reliefSheet(
     on.push({ image, caption: wall === 'strip' ? label : `${label}, relief on` });
     const [plain] = await photographer.take(scene, width, high, 'off', [front], shown);
     off.push({ image: plain, caption: wall === 'strip' ? label : `${label}, whole cubes` });
+    const wallW = scene.grid.size[0] * scene.cubeMetres;
+    const wallH = scene.grid.size[1] * scene.cubeMetres;
     if (wall === 'blast') {
       const at: View = { azimuthDeg: 24, pitchDeg: 4 };
       const stops = [dist.near, dist.mid, dist.justInside, dist.justPast];
+      const nearTarget: [number, number, number] = [wallW * 0.175, wallH * 0.133, 0];
       const images = await photographer.take(
         scene,
         400,
         400,
         'auto',
-        stops.map((distance, idx) => (idx === 0 ? { ...at, distance, target: [0.35, 0.4, 0] as [number, number, number] } : { ...at, distance })),
+        stops.map((distance, idx) => (idx === 0 ? { ...at, distance, target: nearTarget } : { ...at, distance })),
         shown,
       );
       images.forEach((one, index) => {
@@ -467,14 +470,16 @@ async function reliefSheet(
       });
     }
     if (job.pointLight && (wall === 'wide' || wall === 'blast')) {
-      const outCubes = Math.max(2, Math.round(0.22 / scale.cubeMetres));
+      const lampOutM = Math.min(0.22, Math.max(scene.cubeMetres * 2, wallW * 0.18));
+      const outCubes = Math.max(2, Math.round(lampOutM / scene.cubeMetres));
+      const viewDist = Math.min(2.2, Math.max(0.4, wallH * 0.75));
       const grazingLamp: SceneLamp = {
         at: [Math.round(scene.grid.size[0] * 0.58), Math.round(scene.grid.size[1] * 0.58), scene.grid.size[2] + outCubes],
         color: '#ffbe78',
         intensity: 2.2,
         range: 6,
       };
-      const [grazing] = await photographer.takeNight({ ...scene, lamps: [grazingLamp] }, 400, 400, 'on', [{ azimuthDeg: -22, pitchDeg: 4, distance: 2.2 }], shown);
+      const [grazing] = await photographer.takeNight({ ...scene, lamps: [grazingLamp] }, 400, 400, 'on', [{ azimuthDeg: -22, pitchDeg: 4, distance: viewDist }], shown);
       night.push({ image: grazing, caption: `${label}: night grazing point light` });
     }
   }

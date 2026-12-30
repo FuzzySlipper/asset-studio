@@ -644,6 +644,15 @@ func TestVoxelRenderScaleDisplayFloorAndPointLight(t *testing.T) {
 		t.Fatalf("expected reliefReachM ~12.99m for 3.75cm @ 1600p, got %v (%+v)", reach, rel)
 	}
 
+	// 1b. Sub-0.5 cm explicit --voxel-cm 0.4 at 2160p preserves exact 0.4 cm scale & 1.87 m cutoff (no 0.5 cm clamp).
+	relFine := runRender("--relief", "ashlar", "--voxel-cm", "0.4", "--display-height", "2160", "--out", at("ashlar_04cm_2160.png"))
+	if relFine["voxelCm"] != 0.4 || relFine["displayHeight"] != 2160.0 {
+		t.Fatalf("expected voxelCm=0.4 displayHeight=2160, got %+v", relFine)
+	}
+	if fineReach, _ := relFine["reliefReachM"].(float64); fineReach < 1.85 || fineReach > 1.89 {
+		t.Fatalf("expected reliefReachM ~1.87m for 0.4cm @ 2160p, got %v (%+v)", fineReach, relFine)
+	}
+
 	// 2. Style render with explicit --floor town_grass and --point-light night grazing preview (honouring piece lamp).
 	stNight := runRender("--style", "w7_town", "--kit", "w7_town_kit_80", "--floor", "town_grass", "--point-light", "--out", at("town_night.png"))
 	if stNight["floor"] != "town_grass" || stNight["voxelCm"] != 3.75 {

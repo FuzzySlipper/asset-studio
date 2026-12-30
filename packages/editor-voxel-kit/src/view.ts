@@ -109,7 +109,7 @@ export function viewBar(start: ViewState, events: ViewBarEvents, initialCubeMetr
   const distanceRow = h('div', { class: 'as-vk-row' });
   const renderDistanceButtons = () => {
     const stops = reliefDistances(cubeMetres, view.displayHeight);
-    const fmt = (m: number) => `${Number.isInteger(m) ? m : m.toFixed(1)} m`;
+    const fmt = (m: number) => `${Number.isInteger(m) ? m : Number(m.toFixed(2))} m`;
     fill(distanceRow, [
       h('span', { class: 'as-vk-quiet' }, 'Distance'),
       button('Fit', 'As near as all of it fits', () => events.onDistance('fit')),

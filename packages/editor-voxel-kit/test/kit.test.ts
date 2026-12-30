@@ -285,10 +285,32 @@ describe('scenes', () => {
     expect(stops1600.justInside).toBeLessThan(stops1600.reach);
     expect(stops1600.justPast).toBeGreaterThan(stops1600.reach);
 
-    // reliefWall honours explicit cubeMetres.
+    // reliefWall honours explicit cubeMetres, including sub-0.5 cm scales (bounding extent instead of clamping cubeMetres).
     const wall80 = reliefWall(townSet, 'town_wall', 'wide', { cubeMetres: 0.0375, worn: false });
     expect(wall80.cubeMetres).toBeCloseTo(0.0375, 6);
     expect(wall80.grid.size[1]).toBe(80); // 3 m / 0.0375 m = 80 cubes tall
+
+    const wallFine = reliefWall(townSet, 'town_wall', 'blast', { cubeMetres: 0.004, worn: false });
+    expect(wallFine.cubeMetres).toBeCloseTo(0.004, 6);
+    expect(wallFine.grid.size[0]).toBeLessThanOrEqual(100);
+    expect(wallFine.grid.size[1]).toBeLessThanOrEqual(150);
+    expect(wallFine.grid.size[2]).toBeLessThanOrEqual(20);
+    const fineStops2160 = reliefDistances(wallFine.cubeMetres, 2160);
+    expect(fineStops2160.reach).toBeCloseTo(1.8706, 3);
+    expect(fineStops2160.justInside).toBeLessThan(fineStops2160.reach);
+    expect(fineStops2160.justPast).toBeGreaterThan(fineStops2160.reach);
+
+    const fineStops1080 = reliefDistances(0.002, 1080);
+    expect(fineStops1080.justInside).toBeLessThan(fineStops1080.reach);
+    expect(fineStops1080.justPast).toBeGreaterThan(fineStops1080.reach);
+
+    // 24-res (12.5 cm) kit cutoffs exceed 40 m at 1600p (43.3 m) and 2160p (58.5 m).
+    const stops24_1600 = reliefDistances(0.125, 1600);
+    const stops24_2160 = reliefDistances(0.125, 2160);
+    expect(stops24_1600.reach).toBeCloseTo(43.301, 2);
+    expect(stops24_1600.justPast).toBeGreaterThan(43.301);
+    expect(stops24_2160.reach).toBeCloseTo(58.457, 2);
+    expect(stops24_2160.justPast).toBeGreaterThan(58.457);
 
     // defaultFloorSurface prefers tileset floor, then theme floors, else null (for neutral matte ground).
     expect(defaultFloorSurface(docWithTileset, kit80, townSet, 'w7_town')).toBe('town_grass');

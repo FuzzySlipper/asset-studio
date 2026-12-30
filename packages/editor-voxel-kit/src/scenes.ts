@@ -165,12 +165,17 @@ export function sceneHalves(scene: VoxelScene, set: SurfaceSetSpec | null, relie
 }
 
 /** Whether a cube of the blast wall is shot out: a ragged crater, deepest in its middle and through there. */
-function shotOut(x: number, y: number, inward: number, scale: number): boolean {
-  const [dx, dy] = [(x + 0.5) / scale - 0.98, (y + 0.5) / scale - 1.62];
+function shotOut(x: number, y: number, inward: number, width: number, height: number): boolean {
+  const [dx, dy] = [((x + 0.5) / width - 0.49) * 2, ((y + 0.5) / height - 0.54) * 3];
   const around = Math.atan2(dy, dx);
   const ragged = 0.09 * Math.sin(3 * around + 0.7) + 0.06 * Math.sin(7 * around + 2.1) + 0.05 * (placeChance(x >> 1, y >> 1, 5) - 0.5);
   return Math.hypot(dx, dy * 0.92) < 0.62 + ragged - 0.055 * inward;
 }
+
+const MAX_RELIEF_WALL_WIDE = 100;
+const MAX_RELIEF_STRIP_WIDE = 32;
+const MAX_RELIEF_WALL_TALL = 150;
+const MAX_RELIEF_WALL_DEEP = 20;
 
 /** A free-standing wall of one surface to judge its relief on. */
 export function reliefWall(
@@ -181,19 +186,27 @@ export function reliefWall(
 ): VoxelScene {
   const cubeMetres =
     options.cubeMetres && options.cubeMetres > 0
-      ? Math.max(0.005, options.cubeMetres)
+      ? options.cubeMetres
       : CELL_METRES / (options.resolution ?? DEFAULT_RESOLUTION);
   const scale = 1 / cubeMetres;
   const palette = new Palette();
   const slot = palette.slot(surface);
-  const wide = Math.max(3, Math.round((wall === 'strip' ? 0.5 : 2) * scale));
-  const deep = wall === 'strip' ? wide : Math.max(4, Math.round(0.375 * scale));
-  const size: Size3 = [wide, Math.round(3 * scale), deep];
+  const rawWide = (wall === 'strip' ? 0.5 : 2) * scale;
+  const rawTall = 3 * scale;
+  const rawDeep = wall === 'strip' ? rawWide : 0.375 * scale;
+  // Preserve exact physical cubeMetres for small scales; bound sampled wall extent in cubes instead.
+  const maxWide = wall === 'strip' ? MAX_RELIEF_STRIP_WIDE : MAX_RELIEF_WALL_WIDE;
+  const maxDeep = wall === 'strip' ? MAX_RELIEF_STRIP_WIDE : MAX_RELIEF_WALL_DEEP;
+  const extent = Math.min(1, maxWide / Math.max(1, rawWide), MAX_RELIEF_WALL_TALL / Math.max(1, rawTall), maxDeep / Math.max(1, rawDeep));
+  const wide = Math.max(3, Math.round(rawWide * extent));
+  const tall = Math.max(4, Math.round(rawTall * extent));
+  const deep = wall === 'strip' ? wide : Math.max(4, Math.round(rawDeep * extent));
+  const size: Size3 = [wide, tall, deep];
   const grid = new VoxelGrid(size);
   for (let z = 0; z < size[2]; z += 1) {
     for (let y = 0; y < size[1]; y += 1) {
       for (let x = 0; x < size[0]; x += 1) {
-        if (wall !== 'blast' || !shotOut(x, y, ((size[2] - 1 - z) * 16) / scale, scale)) grid.set(x, y, z, slot);
+        if (wall !== 'blast' || !shotOut(x, y, ((size[2] - 1 - z) * 6) / size[2], size[0], size[1])) grid.set(x, y, z, slot);
       }
     }
   }
