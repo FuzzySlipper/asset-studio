@@ -275,7 +275,7 @@ func (c checker) checkSet(d *Document, set map[string]any) {
 }
 
 // checkSurfaceFields matches `tales module validate` checks on surface_set entries, including tone-gated fields
-// such as "metalness" (which is only read by the voxel_tones shader when "tones" is present).
+// such as "metalness" and "glow_strength" (which are only read by the voxel_tones shader when "tones" is present).
 func (c checker) checkSurfaceFields(surface map[string]any, path string) {
 	if color, there := c.text(surface, "color", path, false); there && !hexColor.MatchString(color) {
 		c.problem(path+".color", "'%s' is not a colour as #rgb or #rrggbb.", color)
@@ -296,6 +296,9 @@ func (c checker) checkSurfaceFields(surface map[string]any, path string) {
 	if strength, there := c.number(surface, "glow_strength", path); there {
 		if strength < 0 {
 			c.problem(path+".glow_strength", "glow_strength is 0 or more, not %g.", strength)
+		}
+		if _, tonesKeyPresent := surface["tones"]; !tonesKeyPresent {
+			c.problem(path+".glow_strength", "Only a surface with \"tones\" reads \"glow_strength\". Add \"tones\": {}, or remove it.")
 		}
 		if !hasGlow && !glowPicture {
 			c.warn(path+".glow_strength", "\"glow_strength\" has no effect without \"glow\" or \"glow_picture\".")

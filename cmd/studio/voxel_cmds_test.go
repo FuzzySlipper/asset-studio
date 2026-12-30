@@ -584,7 +584,7 @@ func TestVoxelRenderScaleDisplayFloorAndPointLight(t *testing.T) {
       "town_wall": {"color": "#888078", "roughness": 0.92, "relief": "ashlar"},
       "town_grass": {"color": "#447a38", "roughness": 0.95},
       "lantern_iron": {"color": "#30343a", "roughness": 0.55},
-      "lantern_glow": {"color": "#ffd28a", "glow": "#ffbe70", "glow_strength": 2.0}
+      "lantern_glow": {"color": "#ffd28a", "glow": "#ffbe70", "glow_strength": 2.0, "tones": {}}
     }
   },
   {"type": "voxel_kit", "id": "w7_town_kit_80", "surfaces": "w7_set", "resolution": 80,

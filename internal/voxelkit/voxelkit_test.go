@@ -399,9 +399,10 @@ func TestSnippetIsAnEntryOfASet(t *testing.T) {
 }
 
 func TestSurfaceSetTonesMetalnessParity(t *testing.T) {
-	// Surface setting metalness without "tones" must fail validation (matching tales module validate).
+	// Surfaces setting metalness or glow_strength without "tones" must fail validation (matching tales module validate).
 	bad := read(t, `{"type": "surface_set", "id": "w7", "surfaces": {
 		"window_glass": {"color": "#88aacc", "roughness": 0.2, "metalness": 0.15},
+		"potion_cyan": {"color": "#40ffff", "glow": "#40ffff", "glow_strength": 1.8},
 		"bad_rough": {"roughness": 1.4},
 		"bad_color": {"color": "not_hex"},
 		"bad_tones": {"metalness": 0.2, "tones": {"cube": -0.5, "odd_share": 2, "patch_size": [0, 1], "dark": "xyz"}}
@@ -416,6 +417,7 @@ func TestSurfaceSetTonesMetalnessParity(t *testing.T) {
 		t.Errorf("expected problem at %s containing %q; got %+v", path, substr, bad.Problems)
 	}
 	expectProblem("$[0].surfaces.window_glass.metalness", `Only a surface with "tones" reads "metalness"`)
+	expectProblem("$[0].surfaces.potion_cyan.glow_strength", `Only a surface with "tones" reads "glow_strength". Add "tones": {}, or remove it.`)
 	expectProblem("$[0].surfaces.bad_rough.roughness", "0 to 1")
 	expectProblem("$[0].surfaces.bad_color.color", "#rgb or #rrggbb")
 	expectProblem("$[0].surfaces.bad_tones.tones.cube", "0 or more")
@@ -423,11 +425,12 @@ func TestSurfaceSetTonesMetalnessParity(t *testing.T) {
 	expectProblem("$[0].surfaces.bad_tones.tones.patch_size", "[1, 1]")
 	expectProblem("$[0].surfaces.bad_tones.tones.dark", "#rgb or #rrggbb")
 
-	// Surface setting metalness WITH "tones": {} is valid.
+	// Surfaces setting metalness or glow_strength WITH "tones": {} are valid.
 	good := read(t, `{"type": "surface_set", "id": "w7", "surfaces": {
-		"window_glass": {"color": "#88aacc", "roughness": 0.2, "metalness": 0.15, "tones": {}}
+		"window_glass": {"color": "#88aacc", "roughness": 0.2, "metalness": 0.15, "tones": {}},
+		"potion_cyan": {"color": "#40ffff", "glow": "#40ffff", "glow_strength": 1.8, "tones": {}}
 	}}`).Validate()
-	if len(good.Problems) != 0 {
-		t.Fatalf("expected valid tones+metalness surface, got problems: %+v", good.Problems)
+	if len(good.Problems) != 0 || len(good.Warnings) != 0 {
+		t.Fatalf("expected valid tones+metalness/glow_strength surfaces, got problems=%+v warnings=%+v", good.Problems, good.Warnings)
 	}
 }
