@@ -63,6 +63,7 @@ export * from './retarget/creature-retarget.js';
 export * from './retarget/first-person-arms.js';
 export * from './retarget/bvh-parser.js';
 export * from './retarget/soma-retarget.js';
+export * from './retarget/clip-finisher.js';
 
 // Export cleanup & headless GLB export
 export { ExportBoneNamingService } from './export/ExportBoneNamingService.js';

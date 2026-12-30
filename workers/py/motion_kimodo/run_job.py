@@ -68,8 +68,16 @@ def resolve_soma_joint(name: str) -> str:
 
 
 def configure_cache_env(cache_dir: str | None) -> str | None:
+    # Preserve HuggingFace token from ~/.cache/huggingface/token when redirecting HF_HOME
+    if not os.environ.get("HF_TOKEN") and not os.environ.get("HF_TOKEN_PATH"):
+        default_tok = Path.home() / ".cache" / "huggingface" / "token"
+        if default_tok.is_file():
+            os.environ["HF_TOKEN_PATH"] = str(default_tok)
+
     if cache_dir:
         chosen = Path(cache_dir).expanduser().resolve()
+    elif Path("/mnt/e/Dev/gpu-lab/outputs/kimodo/cache").is_dir():
+        chosen = Path("/mnt/e/Dev/gpu-lab/outputs/kimodo/cache")
     elif Path("/mnt/den-nas-dev/gpu-lab").is_dir():
         chosen = Path("/mnt/den-nas-dev/gpu-lab/kimodo-cache")
     else:
@@ -213,6 +221,13 @@ def run_kimodo_inference(
 
     # Live NVIDIA Kimodo inference (matches upstream nv-tlabs/kimodo v1.2 API)
     os.environ["TEXT_ENCODER_DEVICE"] = text_encoder_device
+    for cand_repo in (
+        Path("/mnt/e/Dev/gpu-lab/outputs/kimodo/repo"),
+        Path("/mnt/den-nas-dev/gpu-lab/kimodo/repo"),
+        Path.home() / ".cache" / "asset-studio" / "kimodo" / "repo",
+    ):
+        if (cand_repo / "kimodo").is_dir() and str(cand_repo) not in sys.path:
+            sys.path.insert(0, str(cand_repo))
     try:
         import numpy as np
         import torch
@@ -281,6 +296,10 @@ def run_kimodo_inference(
                 errors.append(f"{item_id}: root waypoint constraint skipped ({c_exc})")
 
         if constraints_info["endEffectorPins"] and skeleton is not None:
+            # Note: Kimodo's EndEffectorConstraintSet always enforces BOTH global position and global
+            # rotation. Only attach it when an explicit target rotation is supplied; position-only
+            # station/prop pins are solved downstream by `studio motion finish` (position-only 2-bone
+            # arm IK) so natural wrist orientations are never forced into T-pose eye(3).
             neutral_j = getattr(skeleton, "neutral_joints", None)
             bone_index = getattr(skeleton, "bone_index", None)
             if neutral_j is not None and isinstance(bone_index, dict):
@@ -293,6 +312,8 @@ def run_kimodo_inference(
                     neutral_t = neutral_t[0]
                 num_j = int(neutral_t.shape[0])
                 for pin in constraints_info["endEffectorPins"]:
+                    if not pin.get("rotation"):
+                        continue
                     jname = pin["joint"]
                     if jname not in bone_index:
                         continue

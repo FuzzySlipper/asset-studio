@@ -757,10 +757,23 @@ func runKimodoOnRemoteHost(host, workerScript, manifestPath, localOutDir, model,
 				out, err := c.CombinedOutput()
 				return string(out), err
 			}
-			// Check that Kimodo venv exists before uploading
-			venvPy := "/mnt/den-nas-dev/gpu-lab/kimodo/.venv/bin/python"
-			if _, err := runSSH(fmt.Sprintf("test -x %s && mkdir -p %s", venvPy, remoteWork)); err != nil {
-				return fmt.Errorf("gpu-lab Kimodo venv not installed at %s; run `bash workers/py/motion_kimodo/setup.sh` on gpu-lab (or use --colab-out / --demo-bvh-dir)", venvPy)
+			// Check that Kimodo venv exists on gpu-lab (prefer fast local SSD install if present)
+			venvPy := ""
+			for _, cand := range []string{
+				"/mnt/e/Dev/gpu-lab/outputs/kimodo/venv/bin/python",
+				"/mnt/den-nas-dev/gpu-lab/kimodo/.venv/bin/python",
+				"$HOME/.cache/asset-studio/kimodo/.venv/bin/python",
+			} {
+				if _, err := runSSH(fmt.Sprintf("test -x %s", cand)); err == nil {
+					venvPy = cand
+					break
+				}
+			}
+			if venvPy == "" {
+				return fmt.Errorf("gpu-lab Kimodo venv not found; run `bash workers/py/motion_kimodo/setup.sh` on gpu-lab (or use --colab-out / --demo-bvh-dir)")
+			}
+			if _, err := runSSH(fmt.Sprintf("mkdir -p %s", remoteWork)); err != nil {
+				return fmt.Errorf("gpu-lab mkdir %s failed: %w", remoteWork, err)
 			}
 			// Push manifest + stateless worker script
 			for _, f := range []string{manifestPath, workerScript} {

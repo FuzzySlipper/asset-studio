@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|physics|physics-audit|extract|compare|grip|hands|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|physics|physics-audit|finish|merge|extract|compare|grip|hands|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -85,6 +85,15 @@ func runMotion(args []string) error {
       Audit any humanoid or creature GLB clip for joint coverage, root scale/pivot traps, rest-pose divergence, scale-normalized foot slide, ground penetration (joints + skinned surface), jitter/pops, stance sweep, IK bend, triangle stretch, and loop seams.
   hands <in.glb> --clip NAME --layer gesture.hand.json --out <out.glb> [--as NEW_NAME] [--json]
       Apply hand-layer/1 to fingers only. Keep all other channels and clips. Use --as to add a variant.
+  finish <in.glb> --out <out.glb> [--clip NAME] [--rename NEW_NAME] [--reference-rig char.glb] [--rig mpfb-123]
+         [--loop] [--loop-blend-sec 0.28] [--loop-travel auto|in_place|locomotion]
+         [--hub-in stand_neutral|stand_carry_2h|sit_chair|kneel_work|combat_guard] [--hub-out HUB] [--hub-blend-sec 0.26]
+         [--no-pin-feet] [--use-marks-contacts] [--hand-pin R@0.58:x,y,z|tip=0,0.28,0] [--two-hand-lock R:0.72..1.80]
+         [--finger-rig weapon-rig.json] [--station ID|file.json] [--marks in.marks.json] [--upper-body] [--fps 30] [--json]
+      Shared Clip Finisher: C0/C1 Hermite loop closure, canonical hub-stance snapping, graduated rolling-contact
+      foot pinning + 2-bone leg IK + exact fitted-sole grounding, soft prop/station arm IK, and twist-helper solve.
+  merge <a.glb[=NameA]> <b.glb[=NameB]> ... --out <pack.glb> [--reference-rig char.glb] [--rig mpfb-123] [--fps 30] [--json]
+      Combine multiple skeleton-only clip GLBs into one runtime multi-clip pack GLB (+ merged .marks.json).
   retarget <in.glb> --out <out.glb> [--clip NAME | --clips a,b | --all-clips]
            [--rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
            [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
@@ -1272,6 +1281,199 @@ func runMotion(args []string) error {
 			return writeJSON(report)
 		}
 		fmt.Printf("%v  %v finger tracks -> %v\n", report["clip"], report["tracks"], report["out"])
+		return nil
+
+	case "finish":
+		takes := map[string]bool{}
+		for _, k := range []string{
+			"out", "clip", "rename", "reference-rig", "rig",
+			"loop-blend-sec", "loop-travel", "hub-in", "hub-out", "hub-blend-sec",
+			"hand-pin", "two-hand-lock", "finger-rig", "station", "marks", "fps",
+		} {
+			takes["--"+k], takes["-"+k] = true, true
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion finish", flag.ExitOnError)
+		outPath := fs.String("out", "", "Finished output GLB path (required)")
+		clipName := fs.String("clip", "", "Single clip name to finish (default: all clips)")
+		rename := fs.String("rename", "", "Optional output clip name override")
+		refRig := fs.String("reference-rig", "", "Fitted skinned Parahuman GLB (provides exact sole geometry & inverse binds)")
+		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile (mpfb-123|mpfb-57-fps|mixamo-22)")
+		loop := fs.Bool("loop", false, "Apply seamless C0/C1 Hermite loop closure")
+		loopBlendSec := fs.Float64("loop-blend-sec", 0, "Loop boundary blend window in seconds")
+		loopTravel := fs.String("loop-travel", "auto", "Loop root mode: auto | in_place | locomotion")
+		hubIn := fs.String("hub-in", "", "Snap frame 0 to canonical hub stance (stand_neutral|stand_carry_2h|sit_chair|kneel_work|combat_guard)")
+		hubOut := fs.String("hub-out", "", "Snap final frame to canonical hub stance")
+		hubBlendSec := fs.Float64("hub-blend-sec", 0.26, "Hub stance transition window in seconds")
+		hubSnapFingers := fs.Bool("hub-snap-fingers", false, "Also blend fingers into hub stance (default keeps relaxed/grip fingers)")
+		hubSnapLegs := fs.Bool("hub-snap-legs", false, "Also blend legs on standing hub snaps (default keeps planted boots grounded)")
+		noPinFeet := fs.Bool("no-pin-feet", false, "Disable rolling-contact foot pinning & sole grounding")
+		useMarksContacts := fs.Bool("use-marks-contacts", false, "Use footContacts intervals from .marks.json for foot locks")
+		var handPins multiStringFlag
+		fs.Var(&handPins, "hand-pin", "Soft position-only arm IK pin: R@0.58:x,y,z[|tip=tx,ty,tz][|in=0.22][|hold=0.04][|out=0.24] (repeatable)")
+		twoHandLock := fs.String("two-hand-lock", "", "Lock off-hand relative to primary hand: R:0.72..1.80[|ref=0.80][|blend=0.14]")
+		fingerRig := fs.String("finger-rig", "", "Optional weapon-rig/1 JSON whose fingerQuaternions stay locked")
+		station := fs.String("station", "", "Optional station-spec/1 path or built-in ID")
+		marks := fs.String("marks", "", "Optional input motion-marks/1 JSON path")
+		upperBody := fs.Bool("upper-body", false, "Clip is upper-body only (skip foot pinning & pelvis loop closure)")
+		fps := fs.Float64("fps", 30, "Target FPS")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		if len(pos) != 1 || strings.TrimSpace(*outPath) == "" {
+			return fmt.Errorf("usage: studio motion finish <in.glb> --out <out.glb> [--reference-rig char.glb] [--loop] [--hub-in stand_neutral] [--hub-out stand_neutral] [--hand-pin R@0.58:x,y,z] [--two-hand-lock R:0.72..1.80] [--json]")
+		}
+		inAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		outAbs, err := filepath.Abs(*outPath)
+		if err != nil {
+			return err
+		}
+		params := map[string]any{
+			"inGlb":            inAbs,
+			"out":              outAbs,
+			"rig":              *rigProfile,
+			"fps":              *fps,
+			"loop":             *loop,
+			"loopTravelMode":   *loopTravel,
+			"pinFeet":          !*noPinFeet,
+			"useMarksContacts": *useMarksContacts,
+			"hubSnapFingers":   *hubSnapFingers,
+			"hubSnapLegs":      *hubSnapLegs,
+			"upperBody":        *upperBody,
+		}
+		if *clipName != "" {
+			params["clip"] = *clipName
+		}
+		if *rename != "" {
+			params["rename"] = *rename
+		}
+		if *loopBlendSec > 0 {
+			params["loopBlendSec"] = *loopBlendSec
+		}
+		if *hubIn != "" {
+			params["hubIn"] = *hubIn
+		}
+		if *hubOut != "" {
+			params["hubOut"] = *hubOut
+		}
+		if *hubBlendSec > 0 {
+			params["hubBlendSec"] = *hubBlendSec
+		}
+		if len(handPins) > 0 {
+			params["handPins"] = []string(handPins)
+		}
+		if *twoHandLock != "" {
+			params["twoHandLock"] = *twoHandLock
+		}
+		if *refRig != "" {
+			abs, err := filepath.Abs(*refRig)
+			if err != nil {
+				return err
+			}
+			params["referenceRig"] = abs
+		}
+		if *fingerRig != "" {
+			abs, err := filepath.Abs(*fingerRig)
+			if err != nil {
+				return err
+			}
+			params["fingerRigPath"] = abs
+		}
+		if *station != "" {
+			if _, stErr := os.Stat(*station); stErr == nil {
+				abs, _ := filepath.Abs(*station)
+				params["stationPath"] = abs
+			} else {
+				params["stationPath"] = *station
+			}
+		}
+		if *marks != "" {
+			abs, err := filepath.Abs(*marks)
+			if err != nil {
+				return err
+			}
+			params["marksPath"] = abs
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var report map[string]any
+		if err := worker.Call(ctx, "motion.finish", params, &report); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(report)
+		}
+		fmt.Printf("OK  motion finish -> %v (%v bytes)\n", report["out"], report["bytes"])
+		if sums, ok := report["summaries"].([]any); ok {
+			for _, raw := range sums {
+				if sm, ok := raw.(map[string]any); ok {
+					fmt.Printf("    clip=%-28v loop=%-5v pinFeet=%-5v notes=%v\n", sm["clipName"], sm["loopClosed"], sm["footPinningApplied"], sm["notes"])
+				}
+			}
+		}
+		return nil
+
+	case "merge":
+		takes := map[string]bool{}
+		for _, k := range []string{"out", "reference-rig", "rig", "fps"} {
+			takes["--"+k], takes["-"+k] = true, true
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion merge", flag.ExitOnError)
+		outPath := fs.String("out", "", "Output merged multi-clip GLB path (required)")
+		refRig := fs.String("reference-rig", "", "Optional fitted reference GLB skeleton")
+		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile")
+		fps := fs.Float64("fps", 30, "Target FPS")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+		if len(pos) == 0 || strings.TrimSpace(*outPath) == "" {
+			return fmt.Errorf("usage: studio motion merge <a.glb[=NameA]> <b.glb[=NameB]> ... --out <pack.glb> [--reference-rig char.glb] [--json]")
+		}
+		resolvedInputs := make([]string, 0, len(pos))
+		for _, p := range pos {
+			if eq := strings.LastIndex(p, "="); eq > 0 {
+				if _, err := os.Stat(p); err != nil {
+					abs, _ := filepath.Abs(p[:eq])
+					resolvedInputs = append(resolvedInputs, abs+"="+p[eq+1:])
+					continue
+				}
+			}
+			abs, err := filepath.Abs(p)
+			if err != nil {
+				return err
+			}
+			resolvedInputs = append(resolvedInputs, abs)
+		}
+		outAbs, err := filepath.Abs(*outPath)
+		if err != nil {
+			return err
+		}
+		params := map[string]any{
+			"inputs": resolvedInputs,
+			"out":    outAbs,
+			"rig":    *rigProfile,
+			"fps":    *fps,
+		}
+		if *refRig != "" {
+			abs, err := filepath.Abs(*refRig)
+			if err != nil {
+				return err
+			}
+			params["referenceRig"] = abs
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		var report map[string]any
+		if err := worker.Call(ctx, "motion.merge", params, &report); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(report)
+		}
+		fmt.Printf("OK  motion merge -> %v (%v bytes, %d clips)\n", report["out"], report["bytes"], len(resolvedInputs))
 		return nil
 	case "retarget":
 		takes := map[string]bool{

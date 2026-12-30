@@ -1,0 +1,412 @@
+/**
+ * Node-worker RPC handlers for `motion.finish` (Shared Clip Finisher) and `motion.merge`
+ * (pack multiple finished skeleton clips into one runtime GLB).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  auditGlbAnimation,
+  buildExtendedMotionMarksEntry,
+  buildMotionMarksDocument,
+  BUILTIN_STATION_SPECS,
+  exportSkeletonOnlyClipsGlb,
+  extractSkeletonFromGlbScene,
+  finishHumanoidClip,
+  loadGlbAsset,
+  normalizeBakeRigProfile,
+  parseSocketDocument,
+  validateStationSpec,
+  type FinishHumanoidClipOptions,
+  type FinishHumanoidClipSummary,
+  type FootContactInterval,
+  type HandTargetPin,
+  type MotionBakeRigProfile,
+  type MotionMarksClipEntry,
+  type QuatTuple,
+  type StationSpec,
+  type TwoHandPropLock,
+} from '@asset-studio/motion';
+import type { AnimationClip, Object3D, Skeleton } from 'three';
+
+function readArrayBuffer(filePath: string): { abs: string; buffer: ArrayBuffer } {
+  const abs = path.resolve(filePath);
+  const buf = fs.readFileSync(abs);
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  return { abs, buffer: ab };
+}
+
+function parseHandPinString(raw: string): HandTargetPin {
+  // Format: "R@0.58:0.04,0.90,0.54" or "R@0.58:0.04,0.90,0.54|tip=0,0.28,0|in=0.22|hold=0.04|out=0.24"
+  const parts = raw.split('|').map((s) => s.trim()).filter(Boolean);
+  const head = parts[0] ?? '';
+  const m = /^([LRlr])@([0-9.]+):([-0-9.]+),([-0-9.]+),([-0-9.]+)$/.exec(head);
+  if (!m) {
+    throw new Error(`Invalid --hand-pin "${raw}" (expected R@0.58:x,y,z[|tip=tx,ty,tz][|in=0.22][|hold=0.04][|out=0.24][|w=1])`);
+  }
+  const pin: HandTargetPin = {
+    side: m[1].toUpperCase() === 'L' ? 'L' : 'R',
+    timeSec: Number(m[2]),
+    target: [Number(m[3]), Number(m[4]), Number(m[5])],
+  };
+  for (let i = 1; i < parts.length; i++) {
+    const [k, v] = parts[i].split('=');
+    if (!k || v === undefined) continue;
+    const key = k.trim().toLowerCase();
+    if (key === 'tip') {
+      const nums = v.split(',').map(Number);
+      if (nums.length === 3 && nums.every(Number.isFinite)) pin.toolTipLocal = [nums[0], nums[1], nums[2]];
+    } else if (key === 'in') {
+      pin.easeInSec = Number(v);
+    } else if (key === 'hold') {
+      pin.holdSec = Number(v);
+    } else if (key === 'out') {
+      pin.easeOutSec = Number(v);
+    } else if (key === 'w' || key === 'weight') {
+      pin.weight = Number(v);
+    }
+  }
+  return pin;
+}
+
+function parseTwoHandLockString(raw: string): TwoHandPropLock {
+  // Format: "R:0.72..1.80" or "R:0.72..1.80|ref=0.80|blend=0.14" or "0.72..1.80"
+  const parts = raw.split('|').map((s) => s.trim()).filter(Boolean);
+  const head = parts[0] ?? '';
+  let primarySide: 'L' | 'R' = 'R';
+  let spanStr = head;
+  if (/^[LRlr]:/.test(head)) {
+    primarySide = head[0].toUpperCase() === 'L' ? 'L' : 'R';
+    spanStr = head.slice(2);
+  }
+  const range = spanStr.split('..').map((s) => s.trim());
+  const lock: TwoHandPropLock = {
+    primarySide,
+    startSec: range[0] ? Number(range[0]) : 0,
+    ...(range[1] ? { endSec: Number(range[1]) } : {}),
+  };
+  for (let i = 1; i < parts.length; i++) {
+    const [k, v] = parts[i].split('=');
+    if (!k || v === undefined) continue;
+    const key = k.trim().toLowerCase();
+    if (key === 'ref') lock.referenceTimeSec = Number(v);
+    else if (key === 'blend') lock.blendSec = Number(v);
+    else if (key === 'offset') {
+      const nums = v.split(',').map(Number);
+      if (nums.length === 3 && nums.every(Number.isFinite)) lock.offHandInPrimaryLocal = [nums[0], nums[1], nums[2]];
+    }
+  }
+  return lock;
+}
+
+export async function runMotionFinishRpc(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const inGlb = typeof params.inGlb === 'string' ? params.inGlb.trim() : '';
+  const outPath = typeof params.out === 'string' ? params.out.trim() : '';
+  if (!inGlb) throw new Error('motion.finish requires params.inGlb');
+  if (!outPath) throw new Error('motion.finish requires params.out');
+
+  const { abs: inAbs, buffer: inBuf } = readArrayBuffer(inGlb);
+  const loaded = await loadGlbAsset(inBuf, { skipTextures: true });
+  const extracted = extractSkeletonFromGlbScene(loaded.scene, loaded.skeletons, loaded.animations);
+  if (!extracted) throw new Error(`motion.finish: ${inAbs} contains no articulated skeleton`);
+  if (loaded.animations.length === 0) throw new Error(`motion.finish: ${inAbs} contains no animation clips`);
+
+  const clipFilter = typeof params.clip === 'string' ? params.clip.trim() : '';
+  const chosenClips: AnimationClip[] = clipFilter
+    ? loaded.animations.filter((c) => c.name.toLowerCase() === clipFilter.toLowerCase())
+    : loaded.animations;
+  if (chosenClips.length === 0) {
+    throw new Error(
+      `motion.finish: clip "${clipFilter}" not found in ${inAbs} (available: ${loaded.animations.map((c) => c.name).join(', ')})`,
+    );
+  }
+
+  let refBuf: ArrayBuffer | undefined;
+  let targetRoot: Object3D = loaded.scene;
+  let targetSkeleton: Skeleton = extracted.skeleton;
+  let referenceSkeleton: Skeleton | undefined;
+  if (typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
+    const refLoaded = readArrayBuffer(params.referenceRig.trim());
+    refBuf = refLoaded.buffer;
+    const refAsset = await loadGlbAsset(refBuf, { skipTextures: true });
+    const refSkel = extractSkeletonFromGlbScene(refAsset.scene, refAsset.skeletons, refAsset.animations);
+    if (!refSkel) throw new Error(`motion.finish: --reference-rig ${refLoaded.abs} has no skeleton`);
+    targetRoot = refAsset.scene;
+    targetSkeleton = refSkel.skeleton;
+    referenceSkeleton = refSkel.skeleton;
+  }
+
+  const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30;
+  const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(
+    typeof params.rig === 'string' && params.rig.trim() ? params.rig.trim() : 'mpfb-123',
+  );
+  const loop = params.loop === true;
+
+  // Optional finger grip lock (`weapon-rig/1`)
+  let fingerQuaternions: Record<string, QuatTuple> | undefined;
+  if (typeof params.fingerRigPath === 'string' && params.fingerRigPath.trim()) {
+    const parsedWr = parseSocketDocument(JSON.parse(fs.readFileSync(path.resolve(params.fingerRigPath.trim()), 'utf8')));
+    if (parsedWr?.fingerQuaternions) {
+      fingerQuaternions = parsedWr.fingerQuaternions as Record<string, QuatTuple>;
+    }
+  }
+
+  // Optional station spec
+  let stationSpec: StationSpec | undefined;
+  if (typeof params.stationPath === 'string' && params.stationPath.trim()) {
+    const rawSt = params.stationPath.trim();
+    if (BUILTIN_STATION_SPECS[rawSt]) {
+      stationSpec = BUILTIN_STATION_SPECS[rawSt];
+    } else {
+      const parsedSt = validateStationSpec(JSON.parse(fs.readFileSync(path.resolve(rawSt), 'utf8')));
+      if (!parsedSt.ok || !parsedSt.spec) {
+        throw new Error(`motion.finish: invalid station spec ${rawSt}: ${parsedSt.errors.join('; ')}`);
+      }
+      stationSpec = parsedSt.spec;
+    }
+  }
+
+  // Optional existing marks sidecar (auto-read if beside inGlb)
+  let existingMarksDoc: { clips?: MotionMarksClipEntry[] } | undefined;
+  const marksPath =
+    typeof params.marksPath === 'string' && params.marksPath.trim()
+      ? path.resolve(params.marksPath.trim())
+      : inAbs.replace(/\.glb$/i, '.marks.json');
+  if (fs.existsSync(marksPath)) {
+    try {
+      existingMarksDoc = JSON.parse(fs.readFileSync(marksPath, 'utf8')) as { clips?: MotionMarksClipEntry[] };
+    } catch {
+      existingMarksDoc = undefined;
+    }
+  }
+
+  // Parse explicit hand pins & 2-hand lock
+  const handPins: HandTargetPin[] = [];
+  if (Array.isArray(params.handPins)) {
+    for (const item of params.handPins) {
+      if (typeof item === 'string' && item.trim()) handPins.push(parseHandPinString(item.trim()));
+      else if (item && typeof item === 'object') handPins.push(item as HandTargetPin);
+    }
+  }
+  let twoHandLock: TwoHandPropLock | undefined;
+  if (typeof params.twoHandLock === 'string' && params.twoHandLock.trim()) {
+    twoHandLock = parseTwoHandLockString(params.twoHandLock.trim());
+  } else if (params.twoHandLock && typeof params.twoHandLock === 'object') {
+    twoHandLock = params.twoHandLock as TwoHandPropLock;
+  }
+
+  const beforeAudit = await auditGlbAnimation(inBuf, {
+    targetRig: rigProfile,
+    fps,
+    loop,
+    referenceGlbBuffer: refBuf,
+    clipName: clipFilter || undefined,
+  });
+
+  const finishedClips: AnimationClip[] = [];
+  const summaries: FinishHumanoidClipSummary[] = [];
+
+  for (const clip of chosenClips) {
+    const existingEntry = existingMarksDoc?.clips?.find(
+      (c) => c.name.toLowerCase() === clip.name.toLowerCase() || c.id.toLowerCase() === clip.name.toLowerCase(),
+    );
+    const useExplicitContacts = params.useMarksContacts === true && existingEntry?.footContacts;
+    const opts: FinishHumanoidClipOptions = {
+      fps,
+      clipName: typeof params.rename === 'string' && params.rename.trim() && chosenClips.length === 1 ? params.rename.trim() : clip.name,
+      loop,
+      loopBlendSec: typeof params.loopBlendSec === 'number' && params.loopBlendSec > 0 ? params.loopBlendSec : undefined,
+      loopTravelMode:
+        params.loopTravelMode === 'in_place' || params.loopTravelMode === 'locomotion' || params.loopTravelMode === 'auto'
+          ? params.loopTravelMode
+          : 'auto',
+      hubIn: typeof params.hubIn === 'string' && params.hubIn.trim() ? params.hubIn.trim() : undefined,
+      hubOut: typeof params.hubOut === 'string' && params.hubOut.trim() ? params.hubOut.trim() : undefined,
+      hubBlendSec: typeof params.hubBlendSec === 'number' && params.hubBlendSec > 0 ? params.hubBlendSec : undefined,
+      hubSnapFingers: params.hubSnapFingers === true,
+      hubSnapLegs: params.hubSnapLegs === true,
+      pinFeet: params.pinFeet !== false,
+      footContacts: useExplicitContacts
+        ? (existingEntry!.footContacts as { left?: FootContactInterval[]; right?: FootContactInterval[] })
+        : undefined,
+      handPins: handPins.length > 0 ? handPins : undefined,
+      twoHandLock,
+      fingerQuaternions,
+      upperBodyOnly: params.upperBody === true ? true : undefined,
+    };
+
+    const res = finishHumanoidClip(targetRoot, targetSkeleton, clip, opts);
+    finishedClips.push(res.clip);
+    summaries.push(res.summary);
+  }
+
+  const outGlb = await exportSkeletonOnlyClipsGlb(
+    targetSkeleton,
+    finishedClips.map((clip) => ({ clip })),
+    {
+      rig: rigProfile,
+      fps,
+      referenceSkeleton: referenceSkeleton ?? targetSkeleton,
+      assetExtras: {
+        sourceFile: path.basename(inAbs),
+        finished: true,
+        ...(loop ? { loop: true } : {}),
+        ...(params.hubIn ? { hubIn: String(params.hubIn) } : {}),
+        ...(params.hubOut ? { hubOut: String(params.hubOut) } : {}),
+      },
+    },
+  );
+
+  const outAbs = path.resolve(outPath);
+  fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+  fs.writeFileSync(outAbs, Buffer.from(outGlb));
+
+  const afterAudit = await auditGlbAnimation(outGlb, {
+    targetRig: rigProfile,
+    fps,
+    loop,
+    referenceGlbBuffer: refBuf,
+  });
+
+  let marksOut: string | undefined;
+  if (params.writeMarks !== false) {
+    const entries: MotionMarksClipEntry[] = finishedClips.map((clip, i) => {
+      const existingEntry = existingMarksDoc?.clips?.find(
+        (c) => c.name.toLowerCase() === clip.name.toLowerCase(),
+      );
+      const aClip = afterAudit.clips[i];
+      const entry = buildExtendedMotionMarksEntry({
+        id: existingEntry?.id ?? clip.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
+        name: clip.name,
+        duration: clip.duration,
+        station: stationSpec,
+        humanoidAudit: aClip?.humanoid,
+        streamFootContacts: aClip?.humanoid?.foot?.footContacts ?? existingEntry?.footContacts,
+      });
+      if (existingEntry?.marks) entry.marks = existingEntry.marks;
+      if (existingEntry?.events) entry.events = existingEntry.events;
+      const hubInVal = (summaries[i].hubInApplied as MotionMarksClipEntry['hubIn']) ?? existingEntry?.hubIn;
+      const hubOutVal = (summaries[i].hubOutApplied as MotionMarksClipEntry['hubOut']) ?? existingEntry?.hubOut;
+      if (hubInVal) entry.hubIn = hubInVal;
+      if (hubOutVal) entry.hubOut = hubOutVal;
+      return entry;
+    });
+    const doc = buildMotionMarksDocument(rigProfile, entries);
+    marksOut = outAbs.replace(/\.glb$/i, '.marks.json');
+    fs.writeFileSync(marksOut, JSON.stringify(doc, null, 2) + '\n', 'utf8');
+  }
+
+  return {
+    ok: afterAudit.ok,
+    inGlb: inAbs,
+    out: outAbs,
+    marksOut,
+    rig: rigProfile,
+    bytes: outGlb.byteLength,
+    summaries,
+    beforeAudit,
+    afterAudit,
+  };
+}
+
+/**
+ * Merges multiple skeleton-only clip GLBs sharing a fitted target skeleton into a single multi-clip
+ * pack GLB (ideal for feeding `studio motion critique --sequence` or exporting village animation packs).
+ */
+export async function runMotionMergeRpc(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const inputs = Array.isArray(params.inputs)
+    ? params.inputs.map((x) => String(x).trim()).filter(Boolean)
+    : [];
+  const outPath = typeof params.out === 'string' ? params.out.trim() : '';
+  if (inputs.length === 0) throw new Error('motion.merge requires one or more input GLBs');
+  if (!outPath) throw new Error('motion.merge requires params.out');
+
+  const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30;
+  const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(
+    typeof params.rig === 'string' && params.rig.trim() ? params.rig.trim() : 'mpfb-123',
+  );
+
+  let targetSkeleton: Skeleton | undefined;
+  if (typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
+    const refLoaded = readArrayBuffer(params.referenceRig.trim());
+    const refAsset = await loadGlbAsset(refLoaded.buffer, { skipTextures: true });
+    const refSkel = extractSkeletonFromGlbScene(refAsset.scene, refAsset.skeletons, refAsset.animations);
+    if (!refSkel) throw new Error(`motion.merge: --reference-rig ${refLoaded.abs} has no skeleton`);
+    targetSkeleton = refSkel.skeleton;
+  }
+
+  const allClips: Array<{ clip: AnimationClip }> = [];
+  const seenNames = new Set<string>();
+  const marksEntries: MotionMarksClipEntry[] = [];
+
+  for (const inp of inputs) {
+    // Allow optional "path.glb=ClipName" alias syntax
+    const eqIdx = inp.lastIndexOf('=');
+    const filePart = eqIdx > 0 && !fs.existsSync(inp) ? inp.slice(0, eqIdx) : inp;
+    const renamePart = eqIdx > 0 && !fs.existsSync(inp) ? inp.slice(eqIdx + 1).trim() : '';
+
+    const { abs, buffer } = readArrayBuffer(filePart);
+    const loaded = await loadGlbAsset(buffer, { skipTextures: true });
+    if (!targetSkeleton) {
+      const ex = extractSkeletonFromGlbScene(loaded.scene, loaded.skeletons, loaded.animations);
+      if (ex) targetSkeleton = ex.skeleton;
+    }
+
+    const sidecarPath = abs.replace(/\.glb$/i, '.marks.json');
+    let sidecarClips: MotionMarksClipEntry[] = [];
+    if (fs.existsSync(sidecarPath)) {
+      try {
+        const doc = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as { clips?: MotionMarksClipEntry[] };
+        if (Array.isArray(doc.clips)) sidecarClips = doc.clips;
+      } catch {
+        // ignore malformed sidecar
+      }
+    }
+
+    for (let i = 0; i < loaded.animations.length; i++) {
+      const c = loaded.animations[i].clone();
+      if (renamePart && loaded.animations.length === 1) c.name = renamePart;
+      let unique = c.name;
+      let k = 2;
+      while (seenNames.has(unique)) {
+        unique = `${c.name}_${k++}`;
+      }
+      c.name = unique;
+      seenNames.add(unique);
+      allClips.push({ clip: c });
+
+      const matchedMark = sidecarClips[i] ?? sidecarClips.find((m) => m.name === loaded.animations[i].name);
+      if (matchedMark) {
+        marksEntries.push({ ...matchedMark, name: unique });
+      }
+    }
+  }
+
+  if (!targetSkeleton) throw new Error('motion.merge: no skeleton found in reference rig or inputs');
+  if (allClips.length === 0) throw new Error('motion.merge: no animation clips found in inputs');
+
+  const outGlb = await exportSkeletonOnlyClipsGlb(targetSkeleton, allClips, {
+    rig: rigProfile,
+    fps,
+    referenceSkeleton: targetSkeleton,
+    assetExtras: { mergedCount: allClips.length },
+  });
+
+  const outAbs = path.resolve(outPath);
+  fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+  fs.writeFileSync(outAbs, Buffer.from(outGlb));
+
+  let marksOut: string | undefined;
+  if (marksEntries.length > 0) {
+    marksOut = outAbs.replace(/\.glb$/i, '.marks.json');
+    fs.writeFileSync(marksOut, JSON.stringify(buildMotionMarksDocument(rigProfile, marksEntries), null, 2) + '\n', 'utf8');
+  }
+
+  return {
+    ok: true,
+    out: outAbs,
+    marksOut,
+    rig: rigProfile,
+    bytes: outGlb.byteLength,
+    clips: allClips.map((e) => ({ name: e.clip.name, duration: Math.round(e.clip.duration * 1000) / 1000 })),
+  };
+}

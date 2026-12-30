@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { bakeHandOverlay } from './motion-hands.js';
+import { runMotionFinishRpc, runMotionMergeRpc } from './motion-finish.js';
 import { applyTwistAndHelperSolve, exportGLB, type HumanModel } from '@asset-studio/parahuman';
 import { createParahumanControlRig, fitParahumanRestToSkeleton, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import {
@@ -185,6 +186,8 @@ export const MOTION_METHODS = new Set([
   'motion.compare',
   'motion.grip',
   'motion.hands',
+  'motion.finish',
+  'motion.merge',
   'motion.auditGlb',
   'motion.retarget',
   'motion.creatureDescribe',
@@ -944,6 +947,14 @@ export async function handleMotion(
 
   if (method === 'motion.hands') {
     return withSilentStdout(() => bakeHandOverlay(params));
+  }
+
+  if (method === 'motion.finish') {
+    return withSilentStdout(() => runMotionFinishRpc(params));
+  }
+
+  if (method === 'motion.merge') {
+    return withSilentStdout(() => runMotionMergeRpc(params));
   }
 
   if (method === 'motion.retarget') {
