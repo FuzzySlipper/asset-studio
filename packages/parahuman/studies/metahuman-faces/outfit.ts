@@ -166,7 +166,17 @@ export function dressOutfit(
   const { kernel, morph, fitted } = fittingSurface(body, head, skin, points, chin);
   // A complete saved wardrobe recipe may have been authored on a different body.
   const style = Object.fromEntries(
-    Object.entries(outfit.params).filter(([key]) => key.startsWith('outfit.') || key.startsWith('style.')),
+    Object.entries(outfit.params).filter(
+      ([key]) =>
+        key.startsWith('outfit.') ||
+        key.startsWith('style.') ||
+        key === 'head.tusks' ||
+        key === 'fantasy.tuskStyle' ||
+        key === 'fantasy.horns' ||
+        key === 'fantasy.hornSize' ||
+        key === 'fantasy.hornColor' ||
+        key === 'fantasy.skinMatch',
+    ),
   );
   const params: HumanParams = {
     ...DEFAULT_PARAMS,
@@ -299,6 +309,17 @@ export function finishOutfit(
     const form = shoes.get(m.geometry);
     if (triangles && triangles < 12000 && /^garment\.boots\.(lining|laces)$/.test(m.name)) continue;
     const geo = form && triangles && triangles < 50000 ? shoeSurface(form, ids) : quantizeSkinWeightsMax4(m.geometry);
+    const si = geo.getAttribute('skinIndex');
+    if (si) {
+      let valid = true;
+      for (let k = 0; k < si.array.length; k++) {
+        if ((si.array[k] as number) >= skin.skeleton.bones.length) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) continue;
+    }
     geo.deleteAttribute('uv_v1');
     const part = new SkinnedMesh(geo, m.material);
     part.name = m.name;

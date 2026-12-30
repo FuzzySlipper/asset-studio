@@ -40,6 +40,8 @@ export interface ScalpHairOptions {
   ground?: Shoulders | null;
   /** How far a solver moved the strips of `hairStrips`. Loose hair goes along with them. */
   moved?: HairLay | null;
+  /** Cranial horn root exclusion circles so grown hair parts cleanly around horn bases. */
+  horns?: readonly { center: V3; radius: number }[];
 }
 
 /** How far each point of each strip has moved, in metres. */
@@ -177,6 +179,7 @@ function growLocks(skull: Skull, cut: Cut, opts: ScalpHairOptions, inside: (p: V
       if (p[1] < centre[1] && Math.hypot(p[0] - centre[0], p[2] - centre[2]) < 0.6 * a) continue;
       const e = inside(p);
       if ((p[2] - centre[2]) / c < ahead) continue;
+      if (opts.horns?.some((h) => Math.hypot(p[0] - h.center[0], p[1] - h.center[1], p[2] - h.center[2]) < h.radius)) continue;
       if (e < from * size || e > to * size || roots.some((r) => Math.hypot(r.p[0] - p[0], r.p[1] - p[1], r.p[2] - p[2]) < (r.small && !small ? 0.6 * apart : apart))) continue;
       roots.push({ p, small });
     }
@@ -234,6 +237,17 @@ function growLocks(skull: Skull, cut: Cut, opts: ScalpHairOptions, inside: (p: V
         if (Math.abs(p[0] - centre[0]) > 0.7 * a && p[2] > centre[2] - 0.1 * c) want = add(want, [0, -1, 0], 0.8 * (1 - pull));
       }
       want = add(want, cross(n, unit(want)), quirk);
+      if (opts.horns?.length) {
+        for (const h of opts.horns) {
+          const fromH = sub(p, h.center);
+          const dH = Math.hypot(...fromH);
+          const clearR = h.radius * 1.45;
+          if (dH > 1e-5 && dH < clearR) {
+            const push = ease(clearR, h.radius * 0.85, dH);
+            want = add(want, scale(fromH, 1 / dH), 2.2 * push);
+          }
+        }
+      }
       const along = unit(add(want, n, -dot(want, n))), goal = knot ? along : ground ? unit(add(scale(steer(ground, skull, p, ahead, place), hang), along, 1 - hang)) : unit(add(scale([dir[0] * 0.86, dir[1] * 0.86 - 0.22, dir[2] * 0.86], hang), along, 1 - hang));
       dir = i === 1 ? goal : unit(add(scale(dir, ground ? 0.75 : 0.62), goal, ground ? 0.25 : 0.38));
       p = add(p, dir, step);

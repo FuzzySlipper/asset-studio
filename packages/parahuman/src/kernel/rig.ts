@@ -13,7 +13,7 @@ import { MPFB_SKIN_VERTS } from './types';
 export interface FittedBone {
   name: string;
   parent: number;
-  kind: 'main' | 'twist' | 'helper' | 'breast' | 'eye';
+  kind: 'main' | 'twist' | 'helper' | 'breast' | 'eye' | 'appendage';
   /** Column-major 4x4 world rest matrix in glTF Y-up metres (unit scale, no 0.01). */
   world: number[];
 }

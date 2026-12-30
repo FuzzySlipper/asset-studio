@@ -261,3 +261,27 @@ export {
   type ExpressionWeights,
   type EyeLookState,
 } from './expressions';
+export {
+  measureFantasyAnchors,
+  resolveUpperBackBoneName,
+  type CanineAnchor,
+  type FantasyAnchors,
+  type TailAnchor,
+  type WingAnchor,
+} from './fantasy-anchors';
+export {
+  appendFantasyBones,
+  buildFantasyParts,
+  getHornExclusions,
+  hasFantasyAppendageBones,
+  planTailSkeleton,
+  planWingSkeleton,
+  resetFantasyAppendages,
+  updateFantasyAppendages,
+  type FantasyAppendageState,
+  type FantasyMaterialKind,
+  type FantasyPartMesh,
+  type HornExclusion,
+  type TailJointPlan,
+  type WingJointPlan,
+} from './fantasy-parts';

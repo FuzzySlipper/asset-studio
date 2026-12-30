@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { createHuman, DEFAULT_PARAMS } from '@asset-studio/parahuman';
-import { initMpfbPacksFromDir } from '../../parahuman/src/node';
+import { createHuman, DEFAULT_PARAMS, measureFantasyAnchors, unregisterBodyKernel } from '@asset-studio/parahuman';
+import { initGnmPackFromDir, initMetaHumanPackFromDir, initMpfbPacksFromDir } from '../../parahuman/src/node';
 import { dyeTintRgb01, parseHexRgb01 } from '../src/parahuman-tint';
 import {
   mountWardrobeOnHuman,
@@ -15,8 +15,13 @@ import {
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const PACKS_DIR = resolve(REPO_ROOT, 'packages/parahuman-data/packs');
 
+let hasGnm = false;
+let hasMetaHuman = false;
+
 beforeAll(async () => {
   await initMpfbPacksFromDir(PACKS_DIR);
+  hasGnm = Boolean(initGnmPackFromDir(PACKS_DIR));
+  hasMetaHuman = Boolean(initMetaHumanPackFromDir(PACKS_DIR));
 });
 
 describe('Fantasy wardrobe skin tint parity (#11975) & wing/tail secondary motion (#11972)', () => {
@@ -125,4 +130,85 @@ describe('Fantasy wardrobe skin tint parity (#11975) & wing/tail secondary motio
     unmountWardrobe(mounted);
     human.dispose();
   });
+
+  it('surface-anchors wardrobe wings/tail/horns/tusks on GNM & MetaHuman (spine_05 wings, flush sacrum tail, hides procedural)', () => {
+    const bases = [...(hasGnm ? ['gnm'] : []), ...(hasMetaHuman ? ['metahuman'] : [])];
+    if (bases.length === 0) return;
+
+    for (const basis of bases) {
+      const human = createHuman({
+        params: {
+          ...DEFAULT_PARAMS,
+          'frame.basis': basis,
+          'head.tusks': 0.85,
+          'fantasy.horns': 'devil',
+          'fantasy.wings': 'bat',
+          'fantasy.tail': 'demon',
+          'outfit.top': 'none',
+          'outfit.bottom': 'none',
+          'outfit.shoes': 'barefoot',
+        },
+        quality: 'low',
+        surfaceMode: 'styled',
+      });
+
+      const wingPiece: LoadedWardrobePiece = {
+        slot: 'wings',
+        id: 'test-wings',
+        meta: { id: 'test-wings', slot: 'wings', tintable: true },
+        parts: [{ geometry: new THREE.BoxGeometry(1.0, 0.5, 0.15, 4, 2, 1), material: new THREE.MeshStandardMaterial({ color: 0xffffff }) }],
+      };
+      const tailPiece: LoadedWardrobePiece = {
+        slot: 'tail',
+        id: 'test-tail',
+        meta: { id: 'test-tail', slot: 'tail', tintable: true },
+        parts: [{ geometry: new THREE.CylinderGeometry(0.04, 0.015, 0.7, 6, 6), material: new THREE.MeshStandardMaterial({ color: 0xffffff }) }],
+      };
+      const hornPiece: LoadedWardrobePiece = {
+        slot: 'horns',
+        id: 'test-horns',
+        meta: { id: 'test-horns', slot: 'horns' },
+        parts: [{ geometry: new THREE.ConeGeometry(0.04, 0.2, 6), material: new THREE.MeshStandardMaterial({ color: 0x333333 }) }],
+      };
+      const tuskPiece: LoadedWardrobePiece = {
+        slot: 'tusks',
+        id: 'test-tusks',
+        meta: { id: 'test-tusks', slot: 'tusks' },
+        parts: [{ geometry: new THREE.ConeGeometry(0.015, 0.05, 6), material: new THREE.MeshStandardMaterial({ color: 0xeee8d5 }) }],
+      };
+
+      const morph = human.kernel.evaluateMorph(human.params);
+      const anchors = measureFantasyAnchors(morph, human.skeleton.skeleton.bones.map((b) => b.name));
+      const mounted = mountWardrobeOnHuman(human, {
+        wings: wingPiece,
+        tail: tailPiece,
+        horns: hornPiece,
+        tusks: tuskPiece,
+      });
+
+      try {
+        // Procedural fantasy meshes must be hidden whenever a wardrobe piece occupies the same slot
+        expect(human.meshes['fantasy.wings']!.visible).toBe(false);
+        expect(human.meshes['fantasy.wings.membrane']!.visible).toBe(false);
+        expect(human.meshes['fantasy.tail']!.visible).toBe(false);
+        expect(human.meshes['fantasy.horns']!.visible).toBe(false);
+        expect(human.meshes['head.tusks']!.visible).toBe(false);
+
+        // MetaHuman wings must attach to spine_05, GNM wings to spine_04
+        const wingNode = mounted.attachedNodes.find((a) => a.node.name.startsWith('wardrobe.wings.'));
+        expect(wingNode, `${basis} wing node`).toBeTruthy();
+        expect(wingNode!.parent.name, `${basis} wing parent bone`).toBe(basis === 'metahuman' ? 'spine_05' : 'spine_04');
+
+        // Tail fitted box front face must sit flush against sacral skin backZ (not buried 15cm inside pelvis!)
+        const tailDbg = mounted.debugSlots.find((s) => s.slot === 'tail');
+        expect(tailDbg?.fittedBox).toBeTruthy();
+        expect(Math.abs(tailDbg!.fittedBox!.max.z - anchors.tail.backZ)).toBeLessThan(0.06);
+      } finally {
+        unmountWardrobe(mounted);
+        human.dispose();
+      }
+    }
+    unregisterBodyKernel('gnm');
+    unregisterBodyKernel('metahuman');
+  }, 60_000);
 });

@@ -25,11 +25,16 @@ export {
   parameterIssues,
   resolveParams,
   sanitizeParamPatch,
+  type FantasyToneMode,
+  type HornStyle,
   type HumanParams,
   type LandmarkId,
   type ParamDef,
   type ParamGroup,
   type ParamId,
+  type TailStyle,
+  type TuskStyle,
+  type WingStyle,
 } from './params';
 export {
   PRESETS,

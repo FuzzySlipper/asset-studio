@@ -211,6 +211,7 @@ const DIRECT_BONE_MAP: Readonly<Record<string, VdtmRuntimeBone>> = {
   spine_02: 'spine1',
   spine_03: 'spine2',
   spine_04: 'spine2',
+  spine_05: 'spine2',
   clavicle_l: 'spine2',
   clavicle_r: 'spine2',
   breast_l: 'spine2',
@@ -335,6 +336,8 @@ export function mapSourceBoneToVdtmRuntime(boneName: string, parentBone?: Bone |
     return VDTM_RUNTIME_BONE_INDEX.forearm_r;
   }
   if (/^(eye|jaw|brow|ear|tongue)/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.head;
+  if (/^wing_/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.spine2;
+  if (/^tail_/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.pelvis;
   if (/^toe.*_l$/i.test(boneName) || /^toe.*\.L$/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.foot_l;
   if (/^toe.*_r$/i.test(boneName) || /^toe.*\.R$/i.test(boneName)) return VDTM_RUNTIME_BONE_INDEX.foot_r;
 
@@ -431,7 +434,9 @@ export function classifyMeshGarment(part: string): VdtmGarmentName {
 
 function fallbackBoneForMesh(mesh: Mesh): number {
   const n = mesh.name;
-  if (/^(eye|hair|brow|facial|wig|body\.head|face\.|mouth\.interior|garment\.hat)/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.head;
+  if (/^(eye|hair|brow|facial|wig|body\.head|face\.|mouth\.interior|garment\.hat|head\.tusks|fantasy\.horns)/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.head;
+  if (/^fantasy\.wings/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.spine2;
+  if (/^fantasy\.tail/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.pelvis;
   let cur = mesh.parent;
   while (cur) {
     if (cur instanceof Bone) return mapSourceBoneToVdtmRuntime(cur.name, cur.parent instanceof Bone ? cur.parent : null);

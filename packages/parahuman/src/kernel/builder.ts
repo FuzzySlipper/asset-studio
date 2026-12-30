@@ -31,6 +31,14 @@ import { getBodyKernel, type BodyKernel } from './body-kernel';
 import { buildMpfbHair, buildSkullSampler, type HairMeshData, type MpfbHairBundle, type SkullSampler } from './hair';
 import { isScalpHair, type HairLay, type HairStrips } from './scalp-hair';
 import { buildMouthInteriorMesh } from './expressions';
+import {
+  appendFantasyBones,
+  buildFantasyParts,
+  getHornExclusions,
+  type TailJointPlan,
+  type WingJointPlan,
+} from './fantasy-parts';
+import type { FantasyAnchors } from './fantasy-anchors';
 import { BodyField } from './drape';
 import { isLasted } from './lasted-shoes';
 import { buildBodySurfaceIndex, shareSeamWeights, transferGarmentWeights } from './garments';
@@ -786,128 +794,6 @@ function buildMpfbEyes(
   return { group, leftIris, rightIris };
 }
 
-/**
- * Build bilateral curved ivory lower-canine tusks anchored directly to the morphed
- * lower-lip / jaw surface (in `head`-bone local space) so they track `head.underbite`,
- * `head.jawWidth`, `body.hunch`, and `frame.height` cleanly with zero skin-UV stretching.
- */
-function buildHeadTusks(
-  morph: MorphEvaluation,
-  headInv: Matrix4,
-  tuskScale: number,
-  material: MeshStandardMaterial,
-  quality: HumanQuality = 'medium',
-): Mesh | null {
-  const s = Math.max(0, Math.min(1, tuskScale));
-  if (s <= 0.02) return null;
-
-  const skinP = morph.skinPositions;
-  const eyeY = (morph.eyeL.center[1] + morph.eyeR.center[1]) * 0.5;
-  const eyeZ = (morph.eyeL.center[2] + morph.eyeR.center[2]) * 0.5;
-  const eyeSpanX = Math.max(0.035, Math.abs(morph.eyeL.center[0] - morph.eyeR.center[0]));
-  const jawY = morph.landmarks.jaw[1];
-  const faceH = Math.max(0.075, eyeY - jawY);
-
-  // Measure actual front lower-lip surface Z at canine height so tusks seat snugly into the lip
-  // even under extreme `head.underbite` or `head.jawWidth` morphs.
-  const mouthY = jawY + faceH * 0.39;
-  const canineX = eyeSpanX * 0.34;
-  let lipZ = eyeZ + faceH * 0.08;
-  let maxFrontZ = -Infinity;
-  const vc = skinP.length / 3;
-  for (let i = 0; i < vc; i++) {
-    const x = skinP[i * 3]!;
-    const y = skinP[i * 3 + 1]!;
-    const z = skinP[i * 3 + 2]!;
-    if (Math.abs(y - mouthY) < faceH * 0.10 && Math.abs(Math.abs(x) - canineX) < eyeSpanX * 0.18 && z > eyeZ - 0.04) {
-      if (z > maxFrontZ) maxFrontZ = z;
-    }
-  }
-  if (Number.isFinite(maxFrontZ)) lipZ = maxFrontZ;
-
-  const radialSegs = quality === 'low' ? 6 : 10;
-  const lengthSegs = quality === 'low' ? 5 : 7;
-  const tuskLen = faceH * (0.095 + 0.145 * s);
-  const baseRad = faceH * (0.036 + 0.028 * s);
-
-  const posArr: number[] = [];
-  const uvArr: number[] = [];
-  const idxArr: number[] = [];
-  const tmp = new Vector3();
-
-  for (const side of [-1, 1] as const) {
-    const baseVert = posArr.length / 3;
-    const rootX = side * canineX * 1.04;
-    const rootY = mouthY - faceH * 0.055;
-    const rootZ = lipZ - faceH * 0.058;
-
-    for (let r = 0; r <= lengthSegs; r++) {
-      const t = r / lengthSegs;
-      // Beefy curved orc/troll tusk hugging snugly outside the upper lip
-      const cx = rootX + side * tuskLen * (0.14 * t + 0.10 * Math.sin(t * Math.PI * 0.85));
-      const cy = rootY + tuskLen * (0.82 * t * t + 0.34 * t);
-      const cz = rootZ + tuskLen * (0.34 * Math.sin(t * Math.PI * 0.65) + 0.08 * t);
-
-      // Approximate tangent along tusk spine
-      const t2 = Math.min(1, t + 0.02);
-      const t1 = Math.max(0, t - 0.02);
-      const dt = Math.max(1e-4, t2 - t1);
-      const tx = (side * tuskLen * (0.14 * t2 + 0.10 * Math.sin(t2 * Math.PI * 0.85)) - side * tuskLen * (0.14 * t1 + 0.10 * Math.sin(t1 * Math.PI * 0.85))) / dt;
-      const ty = (tuskLen * (0.82 * t2 * t2 + 0.34 * t2) - tuskLen * (0.82 * t1 * t1 + 0.34 * t1)) / dt;
-      const tz = (tuskLen * (0.34 * Math.sin(t2 * Math.PI * 0.65) + 0.08 * t2) - tuskLen * (0.34 * Math.sin(t1 * Math.PI * 0.65) + 0.08 * t1)) / dt;
-      const tl = Math.hypot(tx, ty, tz) || 1;
-      const ux = tx / tl, uy = ty / tl, uz = tz / tl;
-
-      // Orthonormal cross-section basis
-      let b1x = -uz, b1y = 0, b1z = ux;
-      let b1l = Math.hypot(b1x, b1y, b1z);
-      if (b1l < 1e-4) { b1x = 1; b1y = 0; b1z = 0; b1l = 1; }
-      b1x /= b1l; b1y /= b1l; b1z /= b1l;
-      const b2x = uy * b1z - uz * b1y;
-      const b2y = uz * b1x - ux * b1z;
-      const b2z = ux * b1y - uy * b1x;
-
-      // Taper smoothly to a sharp point at t=1
-      const rad = baseRad * Math.pow(Math.max(0.015, 1 - t), 0.78);
-      for (let a = 0; a < radialSegs; a++) {
-        const ang = (a / radialSegs) * Math.PI * 2;
-        const ca = Math.cos(ang), sa = Math.sin(ang);
-        const wx = cx + (b1x * ca + b2x * sa) * rad;
-        const wy = cy + (b1y * ca + b2y * sa) * rad;
-        const wz = cz + (b1z * ca + b2z * sa) * rad;
-        tmp.set(wx, wy, wz).applyMatrix4(headInv);
-        posArr.push(tmp.x, tmp.y, tmp.z);
-        uvArr.push(a / radialSegs, t);
-      }
-    }
-
-    for (let r = 0; r < lengthSegs; r++) {
-      for (let a = 0; a < radialSegs; a++) {
-        const aNext = (a + 1) % radialSegs;
-        const v00 = baseVert + r * radialSegs + a;
-        const v01 = baseVert + r * radialSegs + aNext;
-        const v10 = baseVert + (r + 1) * radialSegs + a;
-        const v11 = baseVert + (r + 1) * radialSegs + aNext;
-        idxArr.push(v00, v01, v11, v00, v11, v10);
-      }
-    }
-  }
-
-  const geom = new BufferGeometry();
-  geom.setAttribute('position', new BufferAttribute(new Float32Array(posArr), 3));
-  geom.setAttribute('uv', new BufferAttribute(new Float32Array(uvArr), 2));
-  geom.setIndex(idxArr);
-  geom.computeVertexNormals();
-  geom.computeBoundingBox();
-  geom.computeBoundingSphere();
-
-  const mesh = new Mesh(geom, material);
-  mesh.name = 'head.tusks';
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
-}
-
 const cachedRegionTris = new Map<string, Uint32Array>();
 function getRegionTriangles(topology: BodyTopology, allowed: readonly number[]): Uint32Array {
   const key = `${topology.basisId}:${topology.skinVerts}:${allowed.join(',')}`;
@@ -1471,6 +1357,7 @@ export function buildMpfbSurfaces(
   drapedField?: BodyField,
   outfit?: CapturedOutfit,
   kernel?: BodyKernel,
+  fantasyPlans?: { anchors?: FantasyAnchors; wingPlan?: WingJointPlan; tailPlan?: TailJointPlan },
 ): Surfaces {
   const activeKernel = kernel ?? getBodyKernel(params['frame.basis']);
   const blockout = mode === 'blockout';
@@ -1496,6 +1383,12 @@ export function buildMpfbSurfaces(
     materials.sclera.color.set('#c6beb3');
     materials.iris.color.set('#6a645d');
     materials.pupil.color.set('#3f3c38');
+    materials.ivory.color.set('#cec6b8');
+    materials.horn.color.set('#7d756d');
+    materials.wing.color.set('#a89d92');
+    materials.wingMembrane.color.set('#968b80');
+    materials.wingFeather.color.set('#beb6ab');
+    materials.tail.color.set('#b4a89c');
     materials.top.color.set('#8c96a2');
     materials.waistcoat.color.set('#8b8171');
     materials.cloak.color.set('#7a5b58');
@@ -1507,11 +1400,23 @@ export function buildMpfbSurfaces(
     materials.accent.color.set('#967c56');
     for (const m of [
       materials.skin, materials.sclera, materials.iris, materials.pupil,
+      materials.ivory, materials.horn, materials.wing, materials.wingMembrane, materials.wingFeather, materials.tail,
       materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.guard, materials.bottom, materials.shoe, materials.accent,
     ]) {
       m.roughness = 0.86;
     }
   } else {
+    if (params['fantasy.wings'] === 'fairy') {
+      Object.assign(materials.wingMembrane, {
+        transparent: true,
+        opacity: 0.58,
+        roughness: 0.20,
+        metalness: 0.16,
+        emissive: palette.wingMembrane.clone(),
+        emissiveIntensity: 0.14,
+        depthWrite: false,
+      });
+    }
     materials.skin.roughness = 0.66;
     materials.hair.roughness = 0.56;
     materials.brow.roughness = 0.64;
@@ -1533,6 +1438,7 @@ export function buildMpfbSurfaces(
   }
   enable8WeightSkinning(materials.skin);
   enable8WeightSkinning(materials.hair);
+  for (const m of [materials.ivory, materials.horn, materials.wing, materials.wingMembrane, materials.wingFeather, materials.tail]) enable8WeightSkinning(m);
   for (const m of [materials.locks, materials.scalp, materials.hat, materials.hatBand, materials.hatLining]) enable8WeightSkinning(m);
   if (isScalpHair(params['style.hairStyle']) && settings.textures && !blockout) fineLocks(materials.locks, settings.seed + 6);
   // Silk plush shines, wool felt does not.
@@ -1584,10 +1490,22 @@ export function buildMpfbSurfaces(
   headDetails.add(mouthInterior);
 
   const meshes: Record<string, Mesh> = { 'body.skin': skinMesh, 'mouth.interior': mouthInterior };
-  const tusksMesh = buildHeadTusks(morph, headInvMat, params['head.tusks'] ?? 0, materials.ivory, quality);
-  if (tusksMesh) {
-    headDetails.add(tusksMesh);
-    meshes['head.tusks'] = tusksMesh;
+  const fantasyParts = buildFantasyParts(morph, liveRig, params, quality, fantasyPlans);
+  for (const part of fantasyParts) {
+    const sk = new SkinnedMesh(part.geometry, materials[part.materialKind]);
+    sk.name = part.name;
+    sk.userData.part = 'fantasy';
+    sk.userData.fantasySlot = part.slot;
+    if (part.expressionDict) {
+      sk.updateMorphTargets();
+      sk.morphTargetDictionary = part.expressionDict;
+    }
+    sk.bind(liveRig.skeleton, IDENTITY_BIND_MATRIX);
+    sk.frustumCulled = false;
+    sk.castShadow = settings.castShadow;
+    sk.receiveShadow = settings.receiveShadow;
+    body.add(sk);
+    meshes[part.name] = sk;
   }
 
   const materialFor = ({ kind, name }: DrapedGarmentResult): MeshStandardMaterial => {
@@ -1687,7 +1605,9 @@ export function buildMpfbSurfaces(
       }
     } else {
       const headBone = liveRig.indexByName.get('head') ?? 0;
-      const grow = (over: Readonly<Record<string, Mesh>>, moved?: HairLay | null): MpfbHairBundle => buildMpfbHair(morph, params, quality, drapedField, { meshes: underHair(over), headBone, moved });
+      const hornExclusions = getHornExclusions(morph, params);
+      const grow = (over: Readonly<Record<string, Mesh>>, moved?: HairLay | null): MpfbHairBundle =>
+        buildMpfbHair(morph, params, quality, drapedField, { meshes: underHair(over), headBone, moved, horns: hornExclusions });
       const hairBundle = grow(meshes);
       for (const part of hairBundle.parts) {
         const sk = buildHairSkinnedMesh(part, liveRig, materials[part.materialKind], settings);
@@ -1894,6 +1814,7 @@ export function buildMpfbHuman(
   const kernel = options.kernel ?? getBodyKernel(params['frame.basis']);
   const morph = kernel.evaluateMorph(params, { maxStep: options.maxStep });
   const fitted = kernel.fitSkeleton(morph, params);
+  const fantasyPlans = appendFantasyBones(fitted, morph, params);
   const breastInf = diagnosticBreastInfluence(params, fitted);
   const liveRig = kernel.buildLiveRig(fitted, morph.heightM);
   const skeleton = buildMpfbBuiltSkeleton(liveRig);
@@ -1904,7 +1825,7 @@ export function buildMpfbHuman(
     : resolveDrapedGarments(kernel, morph, params, clothQuality, options.maxStep, Boolean(options.outfit));
   const surfaces = isGuide
     ? buildMannequinSurfaces(anatomy, skeleton, quality, mode, settings, { morph, enableSkin8: enable8WeightSkinning })
-    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit, kernel);
+    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit, kernel, fantasyPlans);
   const editLine = buildMpfbEditLine(morph, fitted, breastInf, drapedGarments);
 
   return { kernel, morph, fitted, liveRig, skeleton, anatomy, surfaces, editLine };
@@ -1924,6 +1845,7 @@ export function rebuildMpfbHuman(
   const kernel = getBodyKernel(params['frame.basis']);
   const morph = kernel.evaluateMorph(params, { maxStep: options.maxStep });
   const fitted = kernel.fitSkeleton(morph, params);
+  const fantasyPlans = appendFantasyBones(fitted, morph, params);
   const breastInf = diagnosticBreastInfluence(params, fitted);
   kernel.refitLiveRig(liveRig, fitted, morph.heightM);
 
@@ -1948,7 +1870,7 @@ export function rebuildMpfbHuman(
     : resolveDrapedGarments(kernel, morph, params, clothQuality, options.maxStep, Boolean(options.outfit));
   const surfaces = isGuide
     ? buildMannequinSurfaces(anatomy, existingSkeleton, quality, mode, settings, { morph, enableSkin8: enable8WeightSkinning })
-    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit, kernel);
+    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit, kernel, fantasyPlans);
   const editLine = buildMpfbEditLine(morph, fitted, breastInf, drapedGarments);
 
   return { kernel, morph, fitted, skeleton: existingSkeleton, anatomy, surfaces, editLine };

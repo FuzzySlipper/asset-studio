@@ -34,6 +34,11 @@ import {
   type EyeLookState,
 } from './kernel/expressions';
 import { preferredBodyBasis, resolveBasisId, type BodyKernel } from './kernel/body-kernel';
+import {
+  hasFantasyAppendageBones,
+  resetFantasyAppendages,
+  updateFantasyAppendages,
+} from './kernel/fantasy-parts';
 import type { BodyBasisId, EditLine } from './kernel/types';
 
 export type { HumanQuality, SurfaceMode } from './surfaces';
@@ -139,6 +144,10 @@ export interface HumanModel {
   getExpressions(): Record<ExpressionName, number>;
   setEyeLook(yawDeg: number, pitchDeg: number): void;
   getEyeLook(): EyeLookState;
+  /** Drive procedural wing-flap & tail-sway secondary motion directly on unified appendage bones. */
+  updateFantasyMotion(timeSec: number, activity?: number): void;
+  /** Snap unified fantasy appendage bones back to exact rest pose (e.g. before GLB export). */
+  resetFantasyMotion(): void;
   getPose(): CapturedPose;
   resetPose(): void;
   exportGLB(options?: GLBExportOptions): Promise<ArrayBuffer>;
@@ -253,7 +262,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   const stillPortrait = () =>
     Boolean(portrait && sampleLocalPose().every((v, i) => Math.abs(v - portraitSample[i]) < 1e-8));
 
-  const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat', 'horns']);
+  const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat', 'horns', 'tusks', 'eyewear']);
 
   function getHeadNeckBoneIndices(): Set<number> {
     const out = new Set<number>();
@@ -309,7 +318,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     surfaces.body.traverse((obj) => {
       const m = obj as Mesh;
       if (!m.isMesh) return;
-      if (m.userData?.part === 'hair') {
+      if (m.userData?.part === 'hair' || (m.userData?.part === 'fantasy' && (m.userData?.fantasySlot === 'tusks' || m.userData?.fantasySlot === 'horns'))) {
         if (headless) {
           if (m.visible) {
             m.userData.hiddenByHeadless = true;
@@ -363,8 +372,11 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     const refitPortrait = stillPortrait();
     const nextBasis = resolveBasisId(nextParams['frame.basis']);
     const basisChanged = nextBasis !== activeKernel.id;
+    const prevApp = hasFantasyAppendageBones(params);
+    const nextApp = hasFantasyAppendageBones(nextParams);
+    const appendageBonesChanged = prevApp.wings !== nextApp.wings || prevApp.tail !== nextApp.tail;
 
-    if (basisChanged) {
+    if (basisChanged || appendageBonesChanged) {
       const rebuilt = buildMpfbHuman(nextParams, nextMode, settings, {
         maxStep: nextEditLineStep ?? undefined,
         wig: nextWig ?? undefined,
@@ -558,6 +570,11 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
           m.sole.color.copy(palette.sole);
           m.lace.color.copy(palette.lace);
           m.thread.color.copy(palette.thread);
+          m.horn.color.copy(palette.horn);
+          m.wing.color.copy(palette.wing);
+          m.wingMembrane.color.copy(palette.wingMembrane);
+          m.wingFeather.color.copy(palette.wingFeather);
+          m.tail.color.copy(palette.tail);
         }
       } else {
         rebuild(next, quality, mode);
@@ -629,6 +646,14 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     getEyeLook() {
       return { ...eyeLookState };
     },
+    updateFantasyMotion(timeSec, activity = 0.25) {
+      updateFantasyAppendages(skeleton.mpfbRig, timeSec, activity);
+      root.updateMatrixWorld(true);
+    },
+    resetFantasyMotion() {
+      resetFantasyAppendages(skeleton.mpfbRig);
+      root.updateMatrixWorld(true);
+    },
     setBoneRotation(bone, rotation) {
       setMpfbPublicBoneEuler(skeleton.mpfbRig!, bone, rotation);
       applyTwistAndHelperSolve(skeleton.mpfbRig!);
@@ -642,6 +667,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
       seated = false;
       portrait = undefined;
       resetPose(skeleton);
+      resetFantasyAppendages(skeleton.mpfbRig);
       root.updateMatrixWorld(true);
     },
     exportGLB(options?: GLBExportOptions) {

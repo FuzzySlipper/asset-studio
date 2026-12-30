@@ -58,6 +58,11 @@ const REMOVED_FLOATING_HAIR_STYLES: ReadonlySet<string> = new Set([
 ]);
 
 export type HatStyle = 'none' | 'top-hat' | 'wide-brim' | 'bowler' | 'slouch';
+export type TuskStyle = 'orc-lower' | 'boar-curved' | 'upper-fangs' | 'sabre';
+export type HornStyle = 'none' | 'devil' | 'oni' | 'ram' | 'swept' | 'antlers';
+export type WingStyle = 'none' | 'bat' | 'feathered' | 'fairy' | 'bone';
+export type TailStyle = 'none' | 'demon' | 'reptile' | 'feline' | 'tufted';
+export type FantasyToneMode = 'skin' | 'custom';
 export type HairPart = 'style' | 'center' | 'left' | 'right' | 'swept';
 export type HairFall = 'style' | 'behind' | 'front';
 export type HairBangs = 'none' | 'wispy' | 'curtain' | 'full';
@@ -249,6 +254,20 @@ export interface HumanParams {
   'head.shapeDiamond': number;
   'head.underbite': number;
   'head.tusks': number;
+
+  'fantasy.tuskStyle': TuskStyle;
+  'fantasy.horns': HornStyle;
+  'fantasy.hornSize': number;
+  'fantasy.hornColor': string;
+  'fantasy.wings': WingStyle;
+  'fantasy.wingSpan': number;
+  'fantasy.wingFold': number;
+  'fantasy.wingColor': string;
+  'fantasy.tail': TailStyle;
+  'fantasy.tailLength': number;
+  'fantasy.tailThickness': number;
+  'fantasy.tailColor': string;
+  'fantasy.skinMatch': FantasyToneMode;
 
   'style.skinTone': string;
   'style.hairColor': string;
@@ -747,6 +766,72 @@ export const PARAMS: readonly ParamDef[] = [
     'Gaunt skeletal frame with narrowed torso, thinned limbs, and hollowed undead cheeks and temples.',
     'Ribcage, abdomen, limbs, neck, cheeks, and temples.',
     { display: 'percent' }),
+  {
+    kind: 'enum', id: 'fantasy.wings', label: 'Wings', group: 'body', section: 'Fantasy',
+    default: 'none',
+    description: 'Procedural articulated wings anchored to the scapular upper back with unified wing skeleton bones.',
+    affects: 'Bilateral upper-back wings and optional wing bones (wing_root, wing_01..03_l/r).',
+    options: [
+      { value: 'none', label: 'None' },
+      { value: 'bat', label: 'Bat / Dragon' },
+      { value: 'feathered', label: 'Feathered' },
+      { value: 'fairy', label: 'Fairy / Gossamer' },
+      { value: 'bone', label: 'Skeletal / Bone' },
+    ],
+  },
+  n('fantasy.wingSpan', 'Wing span', 'body', 'Fantasy', 1, 0.5, 1.6, 0.02,
+    'Overall span scale of procedural wings relative to shoulder breadth.',
+    'Wing bone lengths, spars, membranes, and flight feathers.',
+    { display: 'percent' }),
+  n('fantasy.wingFold', 'Wing fold', 'body', 'Fantasy', 0.15, 0, 1, 0.02,
+    'Folds the anatomical shoulder, elbow, and wrist wing joints from full spread (0%) to tucked behind the back (100%).',
+    'Wing joint posture, membrane slack, and feather fan.',
+    { display: 'percent' }),
+  {
+    kind: 'enum', id: 'fantasy.tail', label: 'Tail', group: 'body', section: 'Fantasy',
+    default: 'none',
+    description: 'Procedural gravity-settled tail anchored to the sacral lower back with a 5-bone caudal chain (tail_01..05).',
+    affects: 'Sacral tail geometry and optional caudal skeleton bones.',
+    options: [
+      { value: 'none', label: 'None' },
+      { value: 'demon', label: 'Demon / Spade' },
+      { value: 'reptile', label: 'Reptile / Dragon' },
+      { value: 'feline', label: 'Feline' },
+      { value: 'tufted', label: 'Tufted' },
+    ],
+  },
+  n('fantasy.tailLength', 'Tail length', 'body', 'Fantasy', 1, 0.5, 1.5, 0.02,
+    'Arc length of the gravity-settled caudal spine.',
+    'Tail bone chain and shaft length.',
+    { display: 'percent' }),
+  n('fantasy.tailThickness', 'Tail thickness', 'body', 'Fantasy', 1, 0.6, 1.5, 0.02,
+    'Cross-sectional girth of the tail shaft and sacral root collar.',
+    'Tail shaft radius and taper.',
+    { display: 'percent' }),
+  {
+    kind: 'enum', id: 'fantasy.skinMatch', label: 'Appendage tone', group: 'body', section: 'Fantasy',
+    default: 'skin',
+    description: 'Automatically inherit style.skinTone on fleshy wings and tails, or use explicit custom wing/tail colors.',
+    affects: 'Bat/dragon wing arms & membrane and demon/reptile/feline/tufted tail tint.',
+    options: [
+      { value: 'skin', label: 'Match skin tone' },
+      { value: 'custom', label: 'Custom colors' },
+    ],
+  },
+  {
+    kind: 'color', id: 'fantasy.wingColor', label: 'Wing color', group: 'body', section: 'Fantasy',
+    default: '#5d332d',
+    description: 'Custom wing color (used directly for fairy/feathered tinting and when Appendage tone is Custom).',
+    affects: 'Procedural wing spars, feathers, and membranes.',
+    swatches: ['#ece7dc', '#262328', '#5d332d', '#8c2e26', '#4a5d48', '#607898', '#8ad6d4', '#cbb894'],
+  },
+  {
+    kind: 'color', id: 'fantasy.tailColor', label: 'Tail color', group: 'body', section: 'Fantasy',
+    default: '#7d3932',
+    description: 'Custom tail color when Appendage tone is set to Custom.',
+    affects: 'Procedural tail shaft and spade/ridge surface.',
+    swatches: ['#7d3932', '#4c5e44', '#564e5c', '#3c3634', '#8e6c4e', '#c58e67', '#2b3648'],
+  },
   n('body.footSize', 'Foot size', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
     'Overall size of the feet.',
     'Heel, arch and toes together, and shoe fit.',
@@ -891,10 +976,47 @@ export const PARAMS: readonly ParamDef[] = [
     'Prognathic forward lower jaw thrust, square mandible, and heavy overhanging brow ridge for orcs, trolls, and daemons.',
     'Lower jaw, chin, supraorbital brow ridge, and nose bridge.',
     { display: 'percent' }),
-  n('head.tusks', 'Lower tusks', 'head', 'Fantasy', 0, 0, 1, 0.01,
-    'Procedural curved ivory lower-canine tusks anchored to the jaw/lip corners (tracks underbite, jaw width, and hunch).',
-    'Bilateral lower-jaw ivory tusks.',
+  n('head.tusks', 'Tusks & fangs', 'head', 'Fantasy', 0, 0, 1, 0.01,
+    'Procedural curved ivory canine tusks or fangs anchored to the lip corners and tracked with jaw speech/expressions.',
+    'Bilateral ivory tusks or upper fangs.',
     { display: 'percent' }),
+  {
+    kind: 'enum', id: 'fantasy.tuskStyle', label: 'Tusk style', group: 'head', section: 'Fantasy',
+    default: 'orc-lower',
+    description: 'Silhouette and jaw mounting of procedural tusks/fangs.',
+    affects: 'Lower-jaw tusks (orc/boar) or upper-jaw fangs (vampire/sabre).',
+    options: [
+      { value: 'orc-lower', label: 'Orc lower tusks' },
+      { value: 'boar-curved', label: 'Boar curved tusks' },
+      { value: 'upper-fangs', label: 'Upper fangs' },
+      { value: 'sabre', label: 'Sabre fangs' },
+    ],
+  },
+  {
+    kind: 'enum', id: 'fantasy.horns', label: 'Horns & antlers', group: 'head', section: 'Fantasy',
+    default: 'none',
+    description: 'Procedural keratin horns or branched antlers rooted directly on the measured skull surface.',
+    affects: 'Bilateral cranial horns/antlers and scalp-hair parting around horn bases.',
+    options: [
+      { value: 'none', label: 'None' },
+      { value: 'devil', label: 'Devil / Curved' },
+      { value: 'oni', label: 'Oni / Brow' },
+      { value: 'ram', label: 'Ram / Spiral' },
+      { value: 'swept', label: 'Swept / Tiefling' },
+      { value: 'antlers', label: 'Stag antlers' },
+    ],
+  },
+  n('fantasy.hornSize', 'Horn size', 'head', 'Fantasy', 1, 0.5, 1.6, 0.02,
+    'Overall length and thickness scale of procedural horns or antlers.',
+    'Horn/antler reach and root diameter.',
+    { display: 'percent' }),
+  {
+    kind: 'color', id: 'fantasy.hornColor', label: 'Horn color', group: 'head', section: 'Fantasy',
+    default: '#3a312c',
+    description: 'Base keratin or bone albedo for procedural horns and antlers.',
+    affects: 'Procedural horns, antlers, and reptile tail ridge accents.',
+    swatches: ['#2a2422', '#3a312c', '#634d3d', '#9f8769', '#cbbca2', '#7a2c26', '#4c525e'],
+  },
 
   // ── Skin & hair ────────────────────────────────────────────────────────────
   {
@@ -1525,6 +1647,10 @@ export const MATERIAL_ONLY_PARAMS: ReadonlySet<ParamId> = new Set<ParamId>([
   'outfit.accentColor',
   'outfit.hatColor',
   'outfit.hatBandColor',
+  'fantasy.hornColor',
+  'fantasy.wingColor',
+  'fantasy.tailColor',
+  'fantasy.skinMatch',
 ]);
 
 /** Report bad document fields together so an imported preset cannot silently

@@ -1009,7 +1009,7 @@ export function buildMpfbHair(
   quality: HumanQuality,
   _field?: BodyField,
   /** The finished body and clothes, for hair that hangs down on them, and the bone of the head. */
-  worn?: { meshes: Iterable<BufferGeometry>; headBone: number; moved?: HairLay | null },
+  worn?: { meshes: Iterable<BufferGeometry>; headBone: number; moved?: HairLay | null; horns?: readonly { center: [number, number, number]; radius: number }[] },
 ): MpfbHairBundle {
   const t0 = performance.now();
   const style = params['style.hairStyle'];
@@ -1047,7 +1047,7 @@ export function buildMpfbHair(
   if (head && isScalpHair(style)) {
     const ground = isLongHair(style) && worn ? readShoulders(head, worn.meshes, hairEnd(head, style, params['style.hairLength'])) : null;
     const grown: ScalpHairOptions = {
-      ground, moved: worn?.moved, headBone: worn?.headBone, fall: params['style.hairFall'],
+      ground, moved: worn?.moved, headBone: worn?.headBone, fall: params['style.hairFall'], horns: worn?.horns,
       style, part: partMode, length: params['style.hairLength'], volume, wave: params['style.hairWave'], recede: params['style.hairRecede'], quality, hat: hat && hatRoom(head, hat),
     };
     parts.push(...buildScalpHair(head, grown));

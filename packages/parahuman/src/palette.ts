@@ -30,6 +30,11 @@ export interface Palette {
   sclera: Color;
   eyeEmissive: number;
   ivory: Color;
+  horn: Color;
+  wing: Color;
+  wingMembrane: Color;
+  wingFeather: Color;
+  tail: Color;
   pupil: Color;
   stubbleTint: Color;
   top: Color;
@@ -67,6 +72,24 @@ export function makePalette(params: HumanParams): Palette {
   const lips = mix(skin, new Color('#8d4747'), 0.36);
   const lipsDark = mix(lips, new Color('#4d1c20'), 0.42);
   const stubble = mix(skin, hair, 0.55);
+  const skinMatch = (params['fantasy.skinMatch'] ?? 'skin') === 'skin';
+  const wingStyle = params['fantasy.wings'] ?? 'none';
+  const customWing = new Color(params['fantasy.wingColor'] || '#5d332d');
+  const wing =
+    skinMatch && wingStyle === 'bat'
+      ? mix(skin, new Color('#261714'), 0.14)
+      : wingStyle === 'fairy' && skinMatch && (params['fantasy.wingColor'] || '#5d332d').toLowerCase() === '#5d332d'
+        ? new Color('#8ad6d4')
+        : customWing.clone();
+  const wingMembrane =
+    wingStyle === 'fairy'
+      ? mix(wing, WHITE, 0.25)
+      : mix(wing, new Color('#1e1210'), 0.18);
+  const wingFeather =
+    skinMatch && (params['fantasy.wingColor'] || '#5d332d').toLowerCase() === '#5d332d'
+      ? new Color('#ece7dc')
+      : customWing.clone();
+  const tail = skinMatch ? skin.clone() : new Color(params['fantasy.tailColor'] || '#7d3932');
   return {
     skin,
     skinBase: skin.clone(),
@@ -83,6 +106,11 @@ export function makePalette(params: HumanParams): Palette {
     sclera: new Color(params['style.scleraColor'] || '#f0eae1'),
     eyeEmissive: Math.max(0, Math.min(1, Number(params['style.eyeEmissive'] ?? 0) || 0)),
     ivory: new Color('#ece3ca'),
+    horn: new Color(params['fantasy.hornColor'] || '#3a312c'),
+    wing,
+    wingMembrane,
+    wingFeather,
+    tail,
     pupil: new Color('#12100e'),
     stubbleTint: stubble,
     top: new Color(params['outfit.topColor']),
@@ -279,6 +307,11 @@ export interface HumanMaterials {
   iris: MeshStandardMaterial;
   pupil: MeshStandardMaterial;
   ivory: MeshStandardMaterial;
+  horn: MeshStandardMaterial;
+  wing: MeshStandardMaterial;
+  wingMembrane: MeshStandardMaterial;
+  wingFeather: MeshStandardMaterial;
+  tail: MeshStandardMaterial;
   brow: MeshStandardMaterial;
   top: MeshStandardMaterial;
   cloak: MeshStandardMaterial;
@@ -362,6 +395,32 @@ export function makeMaterials(
   ivory.vertexColors = false;
   ivory.envMapIntensity = 0.38;
 
+  const horn = standard(palette.horn, 0.44);
+  horn.vertexColors = false;
+  horn.envMapIntensity = 0.35;
+
+  const wing = standard(palette.wing, 0.66);
+  wing.vertexColors = false;
+  if (textures) wing.map = textures.skin;
+  wing.envMapIntensity = 0.35;
+
+  const wingMembrane = standard(palette.wingMembrane, 0.62);
+  wingMembrane.vertexColors = false;
+  wingMembrane.side = DoubleSide;
+  if (textures) wingMembrane.map = textures.skin;
+  wingMembrane.envMapIntensity = 0.35;
+
+  const wingFeather = standard(palette.wingFeather, 0.78);
+  wingFeather.vertexColors = false;
+  wingFeather.side = DoubleSide;
+  if (textures) wingFeather.map = textures.hair;
+  wingFeather.envMapIntensity = 0.32;
+
+  const tail = standard(palette.tail, 0.66);
+  tail.vertexColors = false;
+  if (textures) tail.map = textures.skin;
+  tail.envMapIntensity = 0.35;
+
   const brow = standard(palette.brows, 0.6);
   const top = standard(palette.top, 0.88);
   if (textures) top.map = textures.cloth;
@@ -392,9 +451,9 @@ export function makeMaterials(
   const facialHair = standard(palette.brows, 0.62);
   if (textures) facialHair.map = textures.hair;
 
-  const all = [skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
+  const all = [skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, horn, wing, wingMembrane, wingFeather, tail, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
   return {
-    skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
+    skin, hair, locks, scalp, hat, hatBand, hatLining, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, horn, wing, wingMembrane, wingFeather, tail, brow, top, cloak, armor, guard, bottom, shoe, sole, lace, thread, fitting, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
     dispose: () => {
       all.forEach((material) => material.dispose());
       textures?.skin.dispose();

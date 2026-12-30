@@ -26,6 +26,17 @@ const gauss = (d: number, sigma: number): number => {
   return Math.exp(-r * r);
 };
 
+export interface DistalFingerSpec {
+  /** Grounded position of the distal phalanx joint (`*_03_[lr]`). */
+  joint: Vector3Tuple;
+  /** Unit direction from intermediate joint (`*_02`) through distal joint (`*_03`) toward fingertip. */
+  dir: Vector3Tuple;
+  /** Approximate distal phalanx length in metres. */
+  len: number;
+  /** Approximate palmar inward curl direction. */
+  curl: Vector3Tuple;
+}
+
 export interface BaseBodyMetrics {
   baseMinY: number;
   baseHeightM: number;
@@ -65,7 +76,70 @@ export interface BaseBodyMetrics {
   ankleR: Vector3Tuple;
   toeL: Vector3Tuple;
   toeR: Vector3Tuple;
+  fingerTipsL: readonly DistalFingerSpec[];
+  fingerTipsR: readonly DistalFingerSpec[];
   baseGenderBias: number;
+}
+
+function extractDistalFingers(
+  bones: readonly { name: string; world: readonly number[] }[] | undefined,
+  baseMinY: number,
+  side: 'l' | 'r',
+): DistalFingerSpec[] {
+  if (!bones?.length) return [];
+  const byName = new Map<string, Vector3Tuple>();
+  for (const b of bones) {
+    if (b.world.length >= 15) {
+      byName.set(b.name, [b.world[12]!, b.world[13]! - baseMinY, b.world[14]!]);
+    }
+  }
+  const hand = byName.get(`hand_${side}`);
+  const idx01 = byName.get(`index_01_${side}`);
+  const pnk01 = byName.get(`pinky_01_${side}`);
+  // Approximate palmar curl normal (points toward palm interior / downward in A/T pose)
+  let pnx = side === 'l' ? -0.25 : 0.25;
+  let pny = -0.9;
+  let pnz = 0.25;
+  if (hand && idx01 && pnk01) {
+    const a: Vector3Tuple = [idx01[0] - hand[0], idx01[1] - hand[1], idx01[2] - hand[2]];
+    const b: Vector3Tuple = [pnk01[0] - hand[0], pnk01[1] - hand[1], pnk01[2] - hand[2]];
+    const cx = a[1] * b[2] - a[2] * b[1];
+    const cy = a[2] * b[0] - a[0] * b[2];
+    const cz = a[0] * b[1] - a[1] * b[0];
+    const cl = Math.hypot(cx, cy, cz);
+    if (cl > 1e-5) {
+      const sign = side === 'l' ? (cy < 0 ? 1 : -1) : (cy < 0 ? 1 : -1);
+      pnx = (cx / cl) * sign;
+      pny = (cy / cl) * sign;
+      pnz = (cz / cl) * sign;
+    }
+  }
+  const pl = Math.hypot(pnx, pny, pnz) || 1;
+  const palmCurl: Vector3Tuple = [pnx / pl, pny / pl, pnz / pl];
+
+  const out: DistalFingerSpec[] = [];
+  for (const finger of ['thumb', 'index', 'middle', 'ring', 'pinky'] as const) {
+    const j2 = byName.get(`${finger}_02_${side}`);
+    const j3 = byName.get(`${finger}_03_${side}`);
+    if (!j2 || !j3) continue;
+    const dx = j3[0] - j2[0], dy = j3[1] - j2[1], dz = j3[2] - j2[2];
+    const segLen = Math.hypot(dx, dy, dz);
+    if (segLen < 0.004) continue;
+    const dir: Vector3Tuple = [dx / segLen, dy / segLen, dz / segLen];
+    // Orthogonalize curl against finger axis
+    const dDot = palmCurl[0] * dir[0] + palmCurl[1] * dir[1] + palmCurl[2] * dir[2];
+    let cx = palmCurl[0] - dir[0] * dDot;
+    let cy = palmCurl[1] - dir[1] * dDot;
+    let cz = palmCurl[2] - dir[2] * dDot;
+    const cl = Math.hypot(cx, cy, cz) || 1;
+    out.push({
+      joint: j3,
+      dir,
+      len: Math.max(0.015, Math.min(0.036, segLen * 0.92)),
+      curl: [cx / cl, cy / cl, cz / cl],
+    });
+  }
+  return out;
 }
 
 export function measureBaseBodyMetrics(
@@ -75,6 +149,7 @@ export function measureBaseBodyMetrics(
   eyeL: EyePlacement,
   eyeR: EyePlacement,
   basisId: string,
+  bones?: readonly { name: string; world: readonly number[] }[],
 ): BaseBodyMetrics {
   let baseMinY = Infinity;
   let baseMaxY = -Infinity;
@@ -155,6 +230,8 @@ export function measureBaseBodyMetrics(
     ankleR,
     toeL,
     toeR,
+    fingerTipsL: extractDistalFingers(bones, baseMinY, 'l'),
+    fingerTipsR: extractDistalFingers(bones, baseMinY, 'r'),
     // MetaHuman archetype base is neutral/feminine (~0.35), synthetic bases ~0.5
     baseGenderBias: basisId === 'metahuman' ? 0.35 : 0.5,
   };
@@ -541,8 +618,10 @@ export function deformPointPreScale(
         }
       }
 
-      // Mouth, lips & fantasy underbite (prognathous lower jaw)
+      // Mouth, lips & fantasy underbite (prognathous lower jaw + heavy overhanging brow ridge)
       const underbite = clamp01(params['head.underbite'] ?? 0);
+      const emaciatedHead = clamp01(params['body.emaciated'] ?? 0);
+      const bruteHead = clamp01(params['body.bruteBulk'] ?? 0);
       if (Math.abs(mouthW) > 1e-4 || Math.abs(lipT) > 1e-4 || underbite > 1e-4) {
         const mouthY = m.jaw[1] + (m.noseTip[1] - m.jaw[1]) * 0.46;
         const mouthZ = m.noseTip[2] - 0.018;
@@ -553,10 +632,37 @@ export function deformPointPreScale(
         py += dmy * lipT * 0.55 * wMouth;
         pz += lipT * 0.008 * wMouth;
         if (underbite > 1e-4) {
-          const wJawPro = gauss(rawX, 0.062) * gauss(rawY - m.baseMinY - (m.jaw[1] + 0.015), 0.036) * smoothstep(-0.035, 0.02, dmz) * mH;
-          pz += underbite * 0.015 * wJawPro;
-          px += rawX * underbite * 0.14 * wJawPro;
+          const wJawPro = gauss(rawX, 0.066) * gauss(rawY - m.baseMinY - (m.jaw[1] + 0.016), 0.038) * smoothstep(-0.045, 0.015, dmz) * mH;
+          pz += underbite * 0.025 * wJawPro;
+          py -= underbite * 0.006 * wJawPro;
+          px += rawX * underbite * 0.19 * wJawPro;
+          // Heavy overhanging supraorbital brow ridge matching MPFB underbite target
+          const wUnderBrow =
+            gauss(rawX, m.headHalfW * 0.78) *
+            gauss(rawY - m.baseMinY - (m.eyeY + m.headH * 0.095), m.headH * 0.075) *
+            frontMask * mH;
+          pz += underbite * 0.016 * wUnderBrow;
+          py -= underbite * 0.004 * wUnderBrow;
         }
+      }
+
+      // Fantasy facial hollows (emaciated cheeks & sunken temples) and heavy brute mandible
+      if (emaciatedHead > 1e-4) {
+        const wHollowCheek =
+          gauss(Math.abs(rawX) - m.headHalfW * 0.60, m.headHalfW * 0.28) *
+          gauss(rawY - m.baseMinY - (m.eyeY - m.headH * 0.24), m.headH * 0.13) *
+          frontMask * mH;
+        px -= Math.sign(rawX || 1) * emaciatedHead * 0.010 * wHollowCheek;
+        pz -= emaciatedHead * 0.005 * wHollowCheek;
+        const wTemple =
+          smoothstep(m.headHalfW * 0.58, m.headHalfW * 0.88, Math.abs(rawX)) *
+          gauss(rawY - m.baseMinY - (m.eyeY + m.headH * 0.09), m.headH * 0.11) *
+          smoothstep(-0.02, 0.04, dzH) * mH;
+        px -= Math.sign(rawX || 1) * emaciatedHead * 0.007 * wTemple;
+      }
+      if (bruteHead > 1e-4) {
+        const wBruteJaw = smoothstep(0.42, 0.06, uY) * smoothstep(-0.04, 0.04, dzH) * mH;
+        px *= 1 + bruteHead * 0.09 * wBruteJaw;
       }
 
       // Ears (size + pointed elf/fae helix)
@@ -574,11 +680,11 @@ export function deformPointPreScale(
             pz += (rawZ - earBaseZ) * earSize * 0.58 * wEar;
           }
           if (earPoint > 1e-4) {
-            const upperEar = smoothstep(earBaseY - 0.015, earBaseY + 0.032, rawY - m.baseMinY);
+            const upperEar = smoothstep(earBaseY - 0.015, earBaseY + 0.030, rawY - m.baseMinY);
             const wTip = wEar * upperEar;
-            px += side * earPoint * 0.020 * wTip;
-            py += earPoint * 0.016 * wTip;
-            pz -= earPoint * 0.012 * wTip;
+            px += side * earPoint * 0.025 * wTip;
+            py += earPoint * 0.020 * wTip;
+            pz -= earPoint * 0.014 * wTip;
           }
         }
       }
@@ -622,22 +728,43 @@ export function deformPointPreScale(
     const torsoArmFade = 1 - armOut;
     const shCarry = upperTorsoYMask * lateralMask * bodyMask;
     if (shCarry > 1e-4) {
-      px += Math.sign(rawX) * (shWidth - 1) * shX * 0.92 * shCarry;
+      const fantasyShOut = bruteBulk * 0.034 - emaciated * 0.016;
+      px += Math.sign(rawX) * ((shWidth - 1) * shX * 0.92 + fantasyShOut) * shCarry;
       py -= shSlope * 0.042 * shCarry;
     }
 
-    // Fantasy silhouette sculpts: kyphotic upper-back hunch, ogre/orc brute bulk, skeletal emaciation
+    // Fantasy silhouette sculpts: dorsal hunch hump, ogre/orc brute bulk (barrel torso + bull traps), skeletal emaciation
     if (hunch > 1e-4) {
       const wBackHunch = gauss(py - (m.chestY + 0.06), m.baseHeightM * 0.11) * gauss(rawX, 0.22) * bodyMask;
       const backOnly = smoothstep(0.02, -0.05, rawZ - m.headCenterZ);
-      pz -= hunch * 0.055 * wBackHunch * backOnly;
-      py += hunch * 0.024 * wBackHunch * backOnly;
+      pz -= hunch * 0.052 * wBackHunch * backOnly;
+      py += hunch * 0.036 * wBackHunch * backOnly;
     }
     if (bruteBulk > 1e-4 || emaciated > 1e-4) {
-      const bulkNet = bruteBulk * 0.16 - emaciated * 0.14;
-      const wTorsoBulk = torsoArmFade * gauss(py - (m.chestY * 0.65 + m.waistY * 0.35), m.baseHeightM * 0.20) * bodyMask;
+      const bulkNet = bruteBulk * 0.22 - emaciated * 0.16;
+      const wTorsoBulk = torsoArmFade * gauss(py - (m.chestY * 0.65 + m.waistY * 0.35), m.baseHeightM * 0.22) * bodyMask;
       px *= 1 + bulkNet * wTorsoBulk;
-      pz = m.headCenterZ + (pz - m.headCenterZ) * (1 + bulkNet * 0.9 * wTorsoBulk);
+      pz = m.headCenterZ + (pz - m.headCenterZ) * (1 + bulkNet * 0.92 * wTorsoBulk);
+      // Hulking brute trapezius & upper-back mass
+      if (bruteBulk > 1e-4) {
+        const wTrap =
+          torsoArmFade *
+          gauss(py - (m.shoulderL[1] + 0.035), m.baseHeightM * 0.045) *
+          smoothstep(shX * 1.15, shX * 0.35, Math.abs(rawX)) *
+          bodyMask;
+        py += bruteBulk * 0.036 * wTrap;
+        pz -= bruteBulk * 0.020 * wTrap * smoothstep(0.02, -0.04, rawZ - m.headCenterZ);
+      }
+      // Sunken front abdomen for skeletal emaciation
+      if (emaciated > 1e-4) {
+        const wHollowAb =
+          torsoArmFade *
+          gauss(py - m.waistY, m.baseHeightM * 0.085) *
+          gauss(rawX, 0.11) *
+          smoothstep(0.02, 0.10, rawZ - m.headCenterZ) *
+          bodyMask;
+        pz -= emaciated * 0.020 * wHollowAb;
+      }
     }
 
     // Continuous deltoid cap across outer shoulder/upper-arm transition
@@ -654,7 +781,9 @@ export function deformPointPreScale(
 
     // Continuous neck field across torso (region 0), neck (region 2), and lower head (region 1) — zero neck/chest seam!
     if (region === 0 || isNeck || isHead) {
-      const nGirth = clamp(params['body.neckGirth'] ?? 1, 0.80, 1.25) * (1 + ctx.genderDelta * 0.06 + ctx.muscleEff * 0.06 + ctx.fatEff * 0.08);
+      const nGirth =
+        clamp(params['body.neckGirth'] ?? 1, 0.80, 1.25) *
+        (1 + ctx.genderDelta * 0.06 + ctx.muscleEff * 0.06 + ctx.fatEff * 0.08 + bruteBulk * 0.22 - emaciated * 0.18);
       const nW = clamp(params['body.neckWidth'] ?? 1, 0.80, 1.25) * nGirth;
       const nD = clamp(params['body.neckDepth'] ?? 1, 0.80, 1.25) * nGirth;
       const nape = (params['body.nape'] ?? 0.5) - 0.5;
@@ -780,10 +909,12 @@ export function deformPointPreScale(
       }
 
       if (isArmL || isArmR) {
-        const armGirth = clamp(params['body.armGirth'] ?? 1, 0.80, 1.25) * (1 + ctx.fatEff * 0.14 + ctx.muscleEff * 0.10);
+        const armGirth =
+          clamp(params['body.armGirth'] ?? 1, 0.80, 1.25) *
+          (1 + ctx.fatEff * 0.14 + ctx.muscleEff * 0.10 + bruteBulk * 0.24 - emaciated * 0.16);
         const armFat = (params['body.armFat'] ?? 0.5) - 0.5;
-        const upMus = (params['body.upperArmMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35;
-        const faMus = (params['body.forearmMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35;
+        const upMus = (params['body.upperArmMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35 + bruteBulk * 0.28 - emaciated * 0.22;
+        const faMus = (params['body.forearmMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35 + bruteBulk * 0.34 - emaciated * 0.22;
 
         const pUp = projectOnSegment(rawX, py, rawZ, sh, el);
         const pFa = projectOnSegment(rawX, py, rawZ, el, wr);
@@ -793,14 +924,14 @@ export function deformPointPreScale(
         const tUp = clamp01(pUp.t);
         const tFa = clamp01(pFa.t);
         const baseScale = armGirth + armFat * 0.16;
-        const drUp = (clamp(baseScale + upMus * 0.22 * gauss(tUp - 0.52, 0.32), 0.72, 1.48) - 1) * armOut;
-        const drFa = (clamp(baseScale + faMus * 0.22 * gauss(tFa - 0.32, 0.32), 0.72, 1.48) - 1) * smoothstep(1.0, 0.78, tFa);
+        const drUp = (clamp(baseScale + upMus * 0.22 * gauss(tUp - 0.52, 0.32), 0.64, 1.56) - 1) * armOut;
+        const drFa = (clamp(baseScale + faMus * 0.22 * gauss(tFa - 0.32, 0.32), 0.64, 1.56) - 1) * smoothstep(1.0, 0.78, tFa);
         px += pUp.rx * drUp * wUp + pFa.rx * drFa * wFa;
         py += pUp.ry * drUp * wUp + pFa.ry * drFa * wFa;
         pz += pUp.rz * drUp * wUp + pFa.rz * drFa * wFa;
       } else {
         // Hands & fingers (smooth fade-in from wrist joint so wrist never steps!)
-        const handS = clamp(params['body.handSize'] ?? 1, 0.82, 1.20);
+        const handS = clamp((params['body.handSize'] ?? 1) * (1 + bruteBulk * 0.14 - emaciated * 0.07), 0.76, 1.34);
         const finLen = clamp(params['body.fingerLength'] ?? 1, 0.82, 1.20);
         const finGirth = clamp(params['body.fingerGirth'] ?? 1, 0.80, 1.22);
         const claws = clamp01(params['body.handClaws'] ?? 0);
@@ -827,11 +958,46 @@ export function deformPointPreScale(
         let dnz = uz * (alongScaled - along) + pzPerp * (perpScale - 1);
 
         if (claws > 1e-4) {
-          const tip = smoothstep(0.105, 0.180, along);
-          const clawExt = claws * 0.026 * tip;
-          dnx += ux * clawExt - pxPerp * (0.26 * claws * tip);
-          dny += uy * clawExt - pyPerp * (0.26 * claws * tip) - claws * 0.010 * tip * tip;
-          dnz += uz * clawExt - pzPerp * (0.26 * claws * tip);
+          const digits = side > 0 ? m.fingerTipsL : m.fingerTipsR;
+          if (digits.length > 0) {
+            // Smooth C1 weighted blend across all five digits with strain-bounded axial elongation (<1.9x edge stretch)
+            let wSum = 0;
+            let cx = 0, cy = 0, cz = 0;
+            for (const dig of digits) {
+              const rx = rawX - dig.joint[0];
+              const ry = py - dig.joint[1];
+              const rz = rawZ - dig.joint[2];
+              const proj = rx * dig.dir[0] + ry * dig.dir[1] + rz * dig.dir[2];
+              const ppx = rx - dig.dir[0] * proj;
+              const ppy = ry - dig.dir[1] * proj;
+              const ppz = rz - dig.dir[2] * proj;
+              const rDist = Math.hypot(ppx, ppy, ppz);
+              const tNorm = proj / dig.len;
+              if (tNorm < -1.15 || tNorm > 2.20 || rDist > 0.020) continue;
+              const wRad = smoothstep(0.020, 0.008, rDist);
+              const wTip = smoothstep(-1.10, 1.05, tNorm);
+              if (wRad <= 1e-5 || wTip <= 1e-5) continue;
+              const ext = claws * Math.min(0.020, dig.len * 1.05) * wTip;
+              const taper = 0.28 * claws * smoothstep(-0.30, 1.00, tNorm);
+              const hook = claws * Math.min(0.007, dig.len * 0.34) * wTip * wTip;
+              cx += (dig.dir[0] * ext - ppx * taper + dig.curl[0] * hook) * wRad;
+              cy += (dig.dir[1] * ext - ppy * taper + dig.curl[1] * hook) * wRad;
+              cz += (dig.dir[2] * ext - ppz * taper + dig.curl[2] * hook) * wRad;
+              wSum += wRad;
+            }
+            if (wSum > 1e-5) {
+              const norm = 1 / Math.max(1, wSum);
+              dnx += cx * norm;
+              dny += cy * norm;
+              dnz += cz * norm;
+            }
+          } else {
+            const tip = smoothstep(0.105, 0.180, along);
+            const clawExt = claws * 0.026 * tip;
+            dnx += ux * clawExt - pxPerp * (0.26 * claws * tip);
+            dny += uy * clawExt - pyPerp * (0.26 * claws * tip) - claws * 0.010 * tip * tip;
+            dnz += uz * clawExt - pzPerp * (0.26 * claws * tip);
+          }
         }
         px += dnx;
         py += dny;
@@ -866,13 +1032,15 @@ export function deformPointPreScale(
       }
 
       if (isLegL || isLegR) {
-        const legGirth = clamp(params['body.legGirth'] ?? 1, 0.80, 1.25) * (1 + ctx.fatEff * 0.16 + ctx.muscleEff * 0.10);
+        const legGirth =
+          clamp(params['body.legGirth'] ?? 1, 0.80, 1.25) *
+          (1 + ctx.fatEff * 0.16 + ctx.muscleEff * 0.10 + bruteBulk * 0.20 - emaciated * 0.15);
         const legFat = (params['body.legFat'] ?? 0.5) - 0.5;
         const thGirth = clamp(params['body.thighGirth'] ?? 1, 0.80, 1.25);
-        const thMus = (params['body.thighMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35;
+        const thMus = (params['body.thighMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35 + bruteBulk * 0.20 - emaciated * 0.18;
         const knGirth = clamp(params['body.kneeGirth'] ?? 1, 0.80, 1.25);
         const cfGirth = clamp(params['body.calfGirth'] ?? 1, 0.80, 1.25);
-        const cfMus = (params['body.calfMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35;
+        const cfMus = (params['body.calfMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35 + bruteBulk * 0.22 - emaciated * 0.18;
         const valgus = (params['body.legValgus'] ?? 0.5) - 0.5;
 
         const pTh = projectOnSegment(rawX, py, rawZ, hi, kn);
@@ -892,8 +1060,8 @@ export function deformPointPreScale(
         const baseLeg = legGirth + legFat * 0.16;
         const rTh = baseLeg + (thGirth - 1) * gauss(tTh - 0.52, 0.36) + thMus * 0.22 * gauss(tTh - 0.52, 0.34) + (knGirth - 1) * smoothstep(0.75, 1.0, tTh);
         const rCf = baseLeg + (knGirth - 1) * smoothstep(0.25, 0.0, tCf) + (cfGirth - 1) * gauss(tCf - 0.38, 0.35) + cfMus * 0.24 * gauss(tCf - 0.35, 0.32);
-        const drTh = (clamp(rTh, 0.72, 1.48) - 1) * thighClear;
-        const drCf = (clamp(rCf, 0.72, 1.48) - 1) * smoothstep(1.0, 0.80, tCf);
+        const drTh = (clamp(rTh, 0.64, 1.56) - 1) * thighClear;
+        const drCf = (clamp(rCf, 0.64, 1.56) - 1) * smoothstep(1.0, 0.80, tCf);
         px += (pTh.rx * drTh * wTh + pCf.rx * drCf * wCf) * medialGuard;
         pz += pTh.rz * drTh * wTh + pCf.rz * drCf * wCf;
 
@@ -905,10 +1073,24 @@ export function deformPointPreScale(
     }
   }
 
-  // ── 3. Segmental Frame Warping (Vertical chain + Head size + Arm segments) ─
+  // ── 3. Segmental Frame Warping (Vertical chain + Hunch carriage + Head size + Arm segments) ─
   // Let age change carriage while moving the upper skull and eyes together.
   if (ctx.gnm && ctx.ageDelta) {
     pz += ctx.ageDelta * 0.009 * m.baseHeightM * smoothstep(m.waistY, m.neckY, py);
+  }
+  // Global C1 kyphotic hunch carriage: shifts upper torso, shoulders, arms, neck, head, and eyes
+  // forward together in lockstep (zero armpit or eye-socket drift!).
+  const hunchGlobal = clamp01(params['body.hunch'] ?? 0);
+  if (hunchGlobal > 1e-4) {
+    const rawGroundedY = rawY - m.baseMinY;
+    const shX = Math.max(0.11, Math.abs(m.shoulderL[0]));
+    const armFollow = smoothstep(shX * 1.16, shX * 1.56, Math.abs(rawX)) * smoothstep(m.hipY - 0.35, m.hipY - 0.10, rawGroundedY);
+    const effY = isEyeCenter ? m.eyeY : rawGroundedY + (m.shoulderL[1] - rawGroundedY) * armFollow;
+    const bendW = isEyeCenter ? 1 : smoothstep(m.waistY - 0.04, m.neckY, effY);
+    const headForward = isEyeCenter ? 1 : (1 - armFollow) * smoothstep(m.neckY - 0.03, m.headY, rawGroundedY);
+    const hs = m.baseHeightM / 1.78;
+    pz += hunchGlobal * (0.072 * bendW + 0.022 * headForward) * hs;
+    py -= hunchGlobal * (0.028 * bendW * bendW + 0.012 * headForward) * hs;
   }
   py = warpY(ctx, py);
 

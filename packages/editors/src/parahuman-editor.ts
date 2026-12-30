@@ -200,6 +200,7 @@ const SLOT_LABELS: Record<string, string> = {
   helmet: 'Helmet',
   hat: 'Hat (Keep Hair)',
   horns: 'Horns',
+  tusks: 'Tusks / Fangs',
   hair: 'Hair (Wig)',
   beard: 'Beard (3D)',
   neck: 'Neck / Kerchief',
@@ -3233,6 +3234,7 @@ export function mountParahumanEditor(
     await painter.ready();
     if (!human) return;
     resetWardrobeSecondaryMotion(mountedWardrobe);
+    human.resetFantasyMotion();
     const triangleBudget = exportBudget();
     const buf = await human.exportGLB({ solvedSlots: ['skirt', 'kilt', 'robe', 'cloak'], colorMaps, triangleBudget });
     const blob = new Blob([buf], { type: 'model/gltf-binary' });
@@ -3369,6 +3371,7 @@ export function mountParahumanEditor(
     clothLab.tick(dt);
     updatePortraitAnimation(nowSec, dt);
     updateWardrobeSecondaryMotion(mountedWardrobe, nowSec, clothSwayEnabled ? 0.8 : 0.25);
+    human?.updateFantasyMotion(nowSec, clothSwayEnabled ? 0.8 : 0.25);
     updateDebugFrame();
     drawViewport();
   };
@@ -3536,6 +3539,7 @@ export function mountParahumanEditor(
       await painter.ready();
       if (!human) throw new Error('Parahuman not initialized');
       resetWardrobeSecondaryMotion(mountedWardrobe);
+      human.resetFantasyMotion();
       return human.exportGLB({ solvedSlots: ['skirt', 'kilt', 'robe', 'cloak'], triangleBudget: exportBudget() });
     },
     async exportVdtm() {

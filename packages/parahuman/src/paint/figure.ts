@@ -38,6 +38,12 @@ export function hashOf(data: ArrayBufferView, seed = 0): number {
 function kindOf(name: string, material: MeshStandardMaterial): PaintKind | null {
   if (name === 'body.skin') return 'skin';
   if (name.endsWith('.lining')) return null;
+  if (name === 'head.tusks' || name === 'fantasy.horns' || name === 'fantasy.wings' || name === 'fantasy.wings.claws' || name.startsWith('fantasy.tail')) {
+    return 'leather';
+  }
+  if (name === 'fantasy.wings.feathers' || name === 'fantasy.wings.membrane') {
+    return material.transparent ? null : 'cloth';
+  }
   if (name.startsWith('armor.')) return material.metalness > 0.3 ? 'metal' : 'leather';
   if (!name.startsWith('garment.') || /\.(buttons|laces|stitching)$/.test(name)) return null;
   return /boot|shoe|belt|sandal|strap/.test(name) ? 'leather' : 'cloth';
@@ -58,6 +64,7 @@ export function paintableMeshes(human: HumanModel): { mesh: Mesh; kind: PaintKin
 export function paintedGarments(human: HumanModel): { slot: string; label: string; color: string }[] {
   const out = new Map<string, { slot: string; label: string; color: string }>();
   for (const { mesh, kind } of paintableMeshes(human)) {
+    if (!mesh.name.startsWith('garment.')) continue;
     const slot = classifyMeshGarment(mesh.name), name = mesh.name.split('.')[1];
     if (kind !== 'cloth' || out.has(slot) || mesh.geometry.userData.rim) continue;
     out.set(slot, { slot, label: name[0].toUpperCase() + name.slice(1), color: `#${ownMaterial(mesh).color.getHexString()}` });
@@ -128,7 +135,7 @@ export function figureScene(human: HumanModel, options: FigureOptions = {}): Pai
       id: mesh.name,
       kind,
       ...(kind === 'skin' ? {} : { slot: classifyMeshGarment(mesh.name) }),
-      ...((lasted && mesh.name.startsWith('garment.boots')) || mesh.name.startsWith('garment.hat') ? { formed: true } : {}),
+      ...((lasted && mesh.name.startsWith('garment.boots')) || mesh.name.startsWith('garment.hat') || mesh.name === 'head.tusks' || mesh.name.startsWith('fantasy.') ? { formed: true } : {}),
       ...(g.userData.closure ? { shut: buttoned(g) } : {}),
       ...(g.userData.rim ? { rim: g.userData.rim as Uint8Array, faced: mesh.name.endsWith('.facing') } : {}),
       positions: Float32Array.from(g.getAttribute('position').array),

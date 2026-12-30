@@ -40,7 +40,7 @@ export function roleOf(name: string): Role {
   if (/brow/.test(n)) return 'brow';
   if (/\.lining\b/.test(n)) return 'lining';
   if (/stitch|laces?\b/.test(n)) return 'thread';
-  if (/teeth|tongue|gums?\b|mouth[._]interior|^mouth$/.test(n)) return 'teeth';
+  if (/teeth|tongue|gums?\b|mouth[._]interior|^mouth$|tusks?|fangs?/.test(n)) return 'teeth';
   if (/hair|\bwig|beard|moustache|mustache|whisker|lash/.test(n)) return 'hair';
   if (/sclera|cornea|(^|[^a-z])iris|(^|[^a-z])eyes?(balls?|left|right|[^a-z]|$)/.test(n)) return 'eye';
   if (/^(character|body|skin|head|human)\b/.test(n)) return 'body';

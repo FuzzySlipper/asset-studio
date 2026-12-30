@@ -295,6 +295,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     pack.eyeL,
     pack.eyeR,
     pack.id,
+    pack.bones,
   );
 
   const context = (params: HumanParams) => createExternalDeformContext(metrics, params, {

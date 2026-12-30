@@ -1,7 +1,19 @@
 import * as THREE from 'three';
 import { fitBeltContour } from './parahuman-belt';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { attachBeardExpressions, getSkinnedVertex8, hatRoom, isHat, isScalpHair, pressUnder, readSkull, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
+import {
+  attachBeardExpressions,
+  getSkinnedVertex8,
+  hatRoom,
+  isHat,
+  isScalpHair,
+  measureFantasyAnchors,
+  pressUnder,
+  readSkull,
+  type BoneId,
+  type FaceAnchors,
+  type HumanModel,
+} from '@asset-studio/parahuman';
 import { createShadowPreservingTintedTexture, type DyeTintMode } from './parahuman-tint';
 
 export const WARDROBE_SLOTS = [
@@ -953,17 +965,20 @@ const DEFAULT_SLOT_ATTACH_PRESETS: Record<string, ResolvedBoneBoxPreset> = {
     boxMinM: [-0.22, 0.085, -0.14],
     boxMaxM: [0.22, 0.34, 0.14],
     defaultHairPolicy: 'keep',
+    defaultHideProc: ['fantasy.horns'],
   },
   tusks: {
     bone: 'head',
     boxMinM: [-0.048, -0.042, 0.078],
     boxMaxM: [0.048, 0.015, 0.135],
     defaultHairPolicy: 'keep',
+    defaultHideProc: ['head.tusks'],
   },
   wings: {
     bone: 'chest',
     boxMinM: [-0.68, -0.34, -0.46],
     boxMaxM: [0.68, 0.44, -0.08],
+    defaultHideProc: ['fantasy.wings', 'fantasy.wings.claws', 'fantasy.wings.membrane', 'fantasy.wings.feathers'],
     defaultTintFrom: 'skinTone',
     defaultMotion: { mode: 'wing-flap', flapDeg: 13, sweepDeg: 5, freqHz: 0.52 },
   },
@@ -971,6 +986,7 @@ const DEFAULT_SLOT_ATTACH_PRESETS: Record<string, ResolvedBoneBoxPreset> = {
     bone: 'hips',
     boxMinM: [-0.14, -0.52, -0.62],
     boxMaxM: [0.14, 0.08, -0.07],
+    defaultHideProc: ['fantasy.tail', 'fantasy.tail.accent'],
     defaultTintFrom: 'skinTone',
     defaultMotion: { mode: 'tail-sway', swayDeg: 14, pitchDeg: 5, freqHz: 0.72, segments: 3 },
   },
@@ -1840,12 +1856,33 @@ export function mountWardrobeOnHuman(
     return defTint ? { hex: defTint, parity } : undefined;
   };
 
+  // Evaluate surface-measured fantasy anchors once when mounting wings/tail/horns/tusks
+  const hasFantasySlot = slots.some((s) => s === 'wings' || s === 'tail' || s === 'horns' || s === 'tusks');
+  const fantasyAnchors = hasFantasySlot
+    ? measureFantasyAnchors(
+        human.kernel.evaluateMorph(human.params),
+        human.skeleton.skeleton.bones.map((b) => b.name),
+      )
+    : null;
+  const resolveRawBoneMatrix = (boneName: string): { bone: THREE.Bone | null; mat: THREE.Matrix4 } => {
+    const skel = human.skeleton.skeleton;
+    const idx = skel.bones.findIndex((b) => b.name === boneName);
+    if (idx < 0) return { bone: null, mat: new THREE.Matrix4() };
+    const bone = skel.bones[idx]!;
+    bone.updateWorldMatrix(true, false);
+    const inv = skel.boneInverses[idx];
+    const mat = inv ? bone.matrixWorld.clone().multiply(inv) : new THREE.Matrix4();
+    return { bone, mat };
+  };
+
   const attachGeomsToBone = (
     geoms: THREE.BufferGeometry[],
     piece: LoadedWardrobePiece,
     boneId: BoneId,
     groupName: string,
     tint?: { hex: string; parity: DyeTintMode },
+    overrideBone?: THREE.Object3D | null,
+    anchorWorldOverride?: THREE.Vector3 | null,
   ): THREE.Group => {
     const tintHex = tint?.hex;
     const tintParity: DyeTintMode = tint?.parity ?? 'cloth';
@@ -1872,21 +1909,26 @@ export function mountWardrobeOnHuman(
     });
     for (const g of geoms) state.disposables.push(g);
 
-    const bone = human.skeleton.bones.get(boneId) ?? human.root;
-    const anchorWorld = getBoneWorldPos(human, boneId) ?? new THREE.Vector3();
+    const bone = overrideBone ?? human.skeleton.bones.get(boneId) ?? human.root;
+    bone.updateWorldMatrix(true, false);
+    const anchorWorld =
+      anchorWorldOverride?.clone() ??
+      (overrideBone
+        ? new THREE.Vector3().setFromMatrixPosition(overrideBone.matrixWorld)
+        : (getBoneWorldPos(human, boneId) ?? new THREE.Vector3()));
     const motionSpec = resolveSecondaryMotionSpec(piece.slot, piece);
 
     let group: THREE.Group;
     if (motionSpec && geoms.length > 0) {
       const built = buildSecondaryMotionSkinnedGroup(geoms, preparedMats, piece, anchorWorld, motionSpec, groupName);
       group = built.group;
-      group.userData.attachBone = boneId;
+      group.userData.attachBone = overrideBone?.name || boneId;
       state.secondaryMotion.push(built.controller);
     } else {
       group = new THREE.Group();
       group.name = groupName;
       group.userData.wardrobeSlot = piece.slot;
-      group.userData.attachBone = boneId;
+      group.userData.attachBone = overrideBone?.name || boneId;
       geoms.forEach((g, idx) => {
         const m = new THREE.Mesh(g, preparedMats[idx]!);
         if (g.morphAttributes.position && g.morphAttributes.position.length > 0) {
@@ -2146,6 +2188,93 @@ export function mountWardrobeOnHuman(
         fittedBox: fitBox,
         bones: ['head'],
       });
+    } else if (slot === 'wings' && fantasyAnchors) {
+      const attach = piece.meta.attach;
+      const preset = DEFAULT_SLOT_ATTACH_PRESETS.wings!;
+      const bMin = attach?.boxMinM ?? preset.boxMinM;
+      const bMax = attach?.boxMaxM ?? preset.boxMaxM;
+      const { bone: wingBone, mat: wingMat } = resolveRawBoneMatrix(fantasyAnchors.wings.boneName);
+      const scapWorld = new THREE.Vector3(0, fantasyAnchors.wings.scapY, fantasyAnchors.wings.backZ).applyMatrix4(wingMat);
+      const depth = Math.max(0.12 * heightScale, (bMax[2] - bMin[2]) * heightScale);
+      const frontZ = scapWorld.z + 0.015 * heightScale;
+      const targetBox = new THREE.Box3(
+        new THREE.Vector3(scapWorld.x + bMin[0] * heightScale, scapWorld.y + bMin[1] * heightScale, frontZ - depth),
+        new THREE.Vector3(scapWorld.x + bMax[0] * heightScale, scapWorld.y + bMax[1] * heightScale, frontZ),
+      );
+      const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      const wingTint = resolveSlotTint(slot, piece);
+      attachGeomsToBone(left, piece, 'chest', `wardrobe.wings.${piece.id}`, wingTint, wingBone, scapWorld);
+      for (const procName of attach?.hideProcedural ?? preset.defaultHideProc ?? []) hideProc(procName);
+      const fitBox = computeCombinedBounds(left);
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['chest'],
+      });
+    } else if (slot === 'tail' && fantasyAnchors) {
+      const attach = piece.meta.attach;
+      const preset = DEFAULT_SLOT_ATTACH_PRESETS.tail!;
+      const bMin = attach?.boxMinM ?? preset.boxMinM;
+      const bMax = attach?.boxMaxM ?? preset.boxMaxM;
+      const { bone: tailBone, mat: tailMat } = resolveRawBoneMatrix(fantasyAnchors.tail.boneName);
+      const sacrumWorld = new THREE.Vector3(0, fantasyAnchors.tail.sacrumY, fantasyAnchors.tail.backZ).applyMatrix4(tailMat);
+      const depth = Math.max(0.18 * heightScale, (bMax[2] - bMin[2]) * heightScale);
+      const frontZ = sacrumWorld.z + 0.015 * heightScale;
+      const minY = Math.max(0.02 * heightScale, sacrumWorld.y + bMin[1] * heightScale);
+      const maxY = Math.max(minY + 0.16 * heightScale, sacrumWorld.y + bMax[1] * heightScale);
+      const targetBox = new THREE.Box3(
+        new THREE.Vector3(sacrumWorld.x + bMin[0] * heightScale, minY, frontZ - depth),
+        new THREE.Vector3(sacrumWorld.x + bMax[0] * heightScale, maxY, frontZ),
+      );
+      const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      const tailTint = resolveSlotTint(slot, piece);
+      attachGeomsToBone(left, piece, 'hips', `wardrobe.tail.${piece.id}`, tailTint, tailBone, sacrumWorld);
+      for (const procName of attach?.hideProcedural ?? preset.defaultHideProc ?? []) hideProc(procName);
+      const fitBox = computeCombinedBounds(left);
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['hips'],
+      });
+    } else if (slot === 'tusks' && fantasyAnchors) {
+      const attach = piece.meta.attach;
+      const preset = DEFAULT_SLOT_ATTACH_PRESETS.tusks!;
+      const { mat: headMat } = resolveRawBoneMatrix('head');
+      const lowerL = new THREE.Vector3(...fantasyAnchors.canine.lowerL).applyMatrix4(headMat);
+      const lowerR = new THREE.Vector3(...fantasyAnchors.canine.lowerR).applyMatrix4(headMat);
+      const upperL = new THREE.Vector3(...fantasyAnchors.canine.upperL).applyMatrix4(headMat);
+      const midX = 0.5 * (lowerL.x + lowerR.x);
+      const halfW = Math.max(0.024 * heightScale, Math.abs(lowerL.x - lowerR.x) * 0.72);
+      const lipMidY = 0.5 * (lowerL.y + upperL.y);
+      const lipZ = Math.max(lowerL.z, upperL.z);
+      const targetBox = new THREE.Box3(
+        new THREE.Vector3(midX - halfW, lipMidY - 0.026 * heightScale, lipZ - 0.018 * heightScale),
+        new THREE.Vector3(midX + halfW, lipMidY + 0.028 * heightScale, lipZ + 0.036 * heightScale),
+      );
+      const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      const skinMesh = human.meshes['body.skin'];
+      const anchors = (skinMesh?.geometry?.userData as { faceAnchors?: FaceAnchors } | undefined)?.faceAnchors;
+      if (anchors) {
+        for (const g of left) attachBeardExpressions(g, anchors);
+      }
+      const tuskTint = resolveSlotTint(slot, piece);
+      attachGeomsToBone(left, piece, 'head', `wardrobe.tusks.${piece.id}`, tuskTint);
+      for (const procName of attach?.hideProcedural ?? preset.defaultHideProc ?? []) hideProc(procName);
+      const fitBox = computeCombinedBounds(left);
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['head'],
+      });
     } else {
       // Generic data-driven bone-box fitter: handles frontier slots (hat, neck, pack, satchel, bandolier, eyewear)
       // and any custom product-defined slot carrying an `attach` block in its piece metadata.
@@ -2226,6 +2355,7 @@ export function collectAttachpoints(human: HumanModel): AttachpointDescriptor[] 
     ['attach.helmet', 'head'],
     ['attach.hat', 'head'],
     ['attach.horns', 'head'],
+    ['attach.tusks', 'head'],
     ['attach.neck', 'neck'],
     ['attach.pack', 'chest'],
     ['attach.satchel', 'hips'],
