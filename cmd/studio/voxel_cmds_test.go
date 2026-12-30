@@ -910,3 +910,91 @@ func TestVoxelScaleKitAndAreaPieceValidationCLI(t *testing.T) {
 		t.Fatalf("expected valid area piece placement to pass --strict, got %+v", vGood)
 	}
 }
+
+func TestVoxelRenderMultiKitAutoMatch(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+
+	const multiKitJSON = `[
+  {"type": "surface_set", "id": "set16", "surfaces": {"stone": {"color": "#888078"}}},
+  {"type": "surface_set", "id": "set32", "surfaces": {"marble": {"color": "#d8d4cc"}}},
+  {"type": "voxel_kit", "id": "kit16", "surfaces": "set16", "resolution": 16,
+    "materials": {"main": "stone"},
+    "pieces": {
+      "plinth16": {"rows": ["##", "##"], "legend": {"#": [{"from": 0, "to": 1, "surface": "stone"}]}},
+      "shared":   {"rows": ["##", "##"], "legend": {"#": [{"from": 0, "to": 1, "surface": "stone"}]}}
+    },
+    "styles": {"hall16": {}, "shared_style": {}}
+  },
+  {"type": "voxel_kit", "id": "kit32", "surfaces": "set32", "resolution": 32,
+    "materials": {"main": "marble"},
+    "pieces": {
+      "banner32": {"rows": ["##", "##"], "legend": {"#": [{"from": 0, "to": 1, "surface": "marble"}]}},
+      "shared":   {"rows": ["##", "##"], "legend": {"#": [{"from": 0, "to": 1, "surface": "marble"}]}}
+    },
+    "styles": {"street32": {}, "shared_style": {}}
+  }
+]`
+	if err := os.WriteFile(at("multi.json"), []byte(multiKitJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runErr := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"voxel", "render", at("multi.json")}, args...)...)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected error for render %v, got ok:\n%s", args, out)
+		}
+		return string(out)
+	}
+
+	// 1. Ambiguous --piece / --style across kits names matching kits and hints --kit.
+	if msg := runErr("--piece", "shared", "--out", at("amb_p.png")); !strings.Contains(msg, "kit16, kit32") || !strings.Contains(msg, "--kit") {
+		t.Fatalf("unexpected ambiguous piece error: %s", msg)
+	}
+	if msg := runErr("--style", "shared_style", "--out", at("amb_s.png")); !strings.Contains(msg, "kit16, kit32") || !strings.Contains(msg, "--kit") {
+		t.Fatalf("unexpected ambiguous style error: %s", msg)
+	}
+	// 2. Missing piece lists kits and hints --kit; explicit wrong --kit points directly to the kit defining it.
+	if msg := runErr("--piece", "missing", "--out", at("miss.png")); !strings.Contains(msg, "kit16") || !strings.Contains(msg, "kit32") || !strings.Contains(msg, "--kit") {
+		t.Fatalf("unexpected missing piece error: %s", msg)
+	}
+	if msg := runErr("--kit", "kit16", "--piece", "banner32", "--out", at("wrongkit.png")); !strings.Contains(msg, "defined in kit32") || !strings.Contains(msg, "--kit kit32") {
+		t.Fatalf("unexpected explicit wrong-kit hint: %s", msg)
+	}
+
+	// 3. Unique --piece and --style in the second kit auto-select kit32 (and its surface_set set32) without --kit!
+	if _, err := os.Stat(filepath.Join(repoRoot, "dist", "embed", "voxel-kit-lab.bundle.mjs")); err != nil {
+		t.Skip("embed bundle not built")
+	}
+	runRender := func(args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"voxel", "render", at("multi.json")}, append(args, "--json")...)...)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			if strings.Contains(strings.ToLower(string(out)), "chrom") {
+				t.Skip("no browser available for voxel render test")
+			}
+			t.Fatalf("render %v failed: %v\n%s", args, err, out)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatalf("render JSON %v: %v\n%s", args, err, out)
+		}
+		return doc
+	}
+	pRes := runRender("--piece", "banner32", "--out", at("banner32.png"))
+	if pRes["kit"] != "kit32" || pRes["subject"] != "banner32" || pRes["surface"] != "marble" {
+		t.Fatalf("expected auto-matched kit32/marble for --piece banner32, got %+v", pRes)
+	}
+	sRes := runRender("--style", "street32", "--out", at("street32.png"))
+	if sRes["kit"] != "kit32" || sRes["subject"] != "street32" || sRes["surface"] != "marble" {
+		t.Fatalf("expected auto-matched kit32/marble for --style street32, got %+v", sRes)
+	}
+}

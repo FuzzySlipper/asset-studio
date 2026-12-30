@@ -494,7 +494,14 @@ func runVoxelKitRender(args []string) error {
 		if err != nil {
 			return err
 		}
-		if job.references, err = voxelReferences(doc, refs, *kept, *model, *kit, *piece); err != nil {
+		resolvedKit, err := resolveRenderKit(doc, *kit, *piece, *style)
+		if err != nil {
+			return err
+		}
+		if resolvedKit != "" {
+			job.Kit = resolvedKit
+		}
+		if job.references, err = voxelReferences(doc, refs, *kept, *model, resolvedKit, *piece); err != nil {
 			return err
 		}
 		// What the game would refuse may still draw, and a picture often shows what is wrong.
@@ -586,6 +593,9 @@ func runVoxelKitRender(args []string) error {
 			"ok": true, "out": outAbs, "kind": result.Kind, "subject": result.Subject, "surface": result.Surface,
 			"width": outW, "height": outH, "bytes": len(outPNG), "notes": notes,
 			"problems": len(report.Problems),
+		}
+		if result.Kit != "" {
+			payload["kit"] = result.Kit
 		}
 		if result.Floor != "" {
 			payload["floor"] = result.Floor

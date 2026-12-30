@@ -75,9 +75,10 @@ type voxelKitProofResult struct {
 	Error     string   `json:"error"`
 	PNG       []byte   `json:"pngBase64"`
 	RenderPNG []byte   `json:"renderPngBase64"`
-	Width     int      `json:"width"`
-	Height  int      `json:"height"`
+	Width         int      `json:"width"`
+	Height        int      `json:"height"`
 	Kind          string   `json:"kind"`
+	Kit           string   `json:"kit,omitempty"`
 	Subject       string   `json:"subject"`
 	Surface       string   `json:"surface"`
 	Floor         string   `json:"floor,omitempty"`
@@ -129,6 +130,150 @@ func (job *voxelKitProofJob) addPrefabs(doc *voxelkit.Document, images map[strin
 			}
 		}
 	}
+}
+
+// resolveRenderKit resolves the target voxel_kit ID for `studio voxel render` when --piece or --style is given.
+// If --kit is omitted across a multi-kit document, it auto-selects the unique kit defining the requested piece/style
+// (or returns a clear error naming matching/available kit IDs with a `--kit <id>` hint).
+func resolveRenderKit(doc *voxelkit.Document, kitID, pieceID, styleID string) (string, error) {
+	if doc == nil || (pieceID == "" && styleID == "") || len(doc.Kits) == 0 {
+		return kitID, nil
+	}
+	kitHas := func(k voxelkit.Definition, section, key string) bool {
+		whole := doc.Whole(k)
+		m, _ := whole[section].(map[string]any)
+		_, ok := m[key]
+		return ok
+	}
+	sortedKeys := func(k voxelkit.Definition, section string) string {
+		whole := doc.Whole(k)
+		m, _ := whole[section].(map[string]any)
+		if len(m) == 0 {
+			return "none"
+		}
+		keys := make([]string, 0, len(m))
+		for name := range m {
+			keys = append(keys, name)
+		}
+		for i := 1; i < len(keys); i++ {
+			for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+				keys[j], keys[j-1] = keys[j-1], keys[j]
+			}
+		}
+		return strings.Join(keys, ", ")
+	}
+	allKitIDs := make([]string, len(doc.Kits))
+	for i, k := range doc.Kits {
+		allKitIDs[i] = k.ID
+	}
+
+	if kitID != "" {
+		var chosen *voxelkit.Definition
+		for i := range doc.Kits {
+			if doc.Kits[i].ID == kitID {
+				chosen = &doc.Kits[i]
+				break
+			}
+		}
+		if chosen == nil {
+			return "", fmt.Errorf("render: no voxel_kit %q; the file has %s", kitID, strings.Join(allKitIDs, ", "))
+		}
+		checkTarget := func(what, section, want string) error {
+			if want == "" || kitHas(*chosen, section, want) {
+				return nil
+			}
+			own := sortedKeys(*chosen, section)
+			if len(doc.Kits) <= 1 {
+				return fmt.Errorf("render: no %s %q; the file has %s", what, want, own)
+			}
+			var others []string
+			for _, k := range doc.Kits {
+				if k.ID != chosen.ID && kitHas(k, section, want) {
+					others = append(others, k.ID)
+				}
+			}
+			if len(others) > 0 {
+				return fmt.Errorf("render: no %s %q in voxel_kit %q (it has %s); defined in %s — pass --kit %s",
+					what, want, chosen.ID, own, strings.Join(others, ", "), others[0])
+			}
+			return fmt.Errorf("render: no %s %q in voxel_kit %q (it has %s); pass --kit <id> to choose another kit (%s)",
+				what, want, chosen.ID, own, strings.Join(allKitIDs, ", "))
+		}
+		if err := checkTarget("piece", "pieces", pieceID); err != nil {
+			return "", err
+		}
+		if err := checkTarget("style", "styles", styleID); err != nil {
+			return "", err
+		}
+		return kitID, nil
+	}
+
+	if pieceID != "" {
+		var matches []voxelkit.Definition
+		for _, k := range doc.Kits {
+			if kitHas(k, "pieces", pieceID) {
+				matches = append(matches, k)
+			}
+		}
+		if len(matches) == 1 {
+			if styleID != "" && !kitHas(matches[0], "styles", styleID) {
+				return "", fmt.Errorf("render: no style %q in voxel_kit %q (it has %s)", styleID, matches[0].ID, sortedKeys(matches[0], "styles"))
+			}
+			return matches[0].ID, nil
+		}
+		if len(matches) > 1 {
+			if styleID != "" {
+				var both []voxelkit.Definition
+				for _, k := range matches {
+					if kitHas(k, "styles", styleID) {
+						both = append(both, k)
+					}
+				}
+				if len(both) == 1 {
+					return both[0].ID, nil
+				}
+			}
+			ids := make([]string, len(matches))
+			for i, k := range matches {
+				ids[i] = k.ID
+			}
+			return "", fmt.Errorf("render: piece %q is defined in multiple kits (%s); pass --kit <id> to choose one", pieceID, strings.Join(ids, ", "))
+		}
+		if len(doc.Kits) > 1 {
+			parts := make([]string, len(doc.Kits))
+			for i, k := range doc.Kits {
+				parts[i] = fmt.Sprintf("%s: %s", k.ID, sortedKeys(k, "pieces"))
+			}
+			return "", fmt.Errorf("render: no piece %q in any voxel_kit (%s); pass --kit <id> to target a specific kit", pieceID, strings.Join(parts, "; "))
+		}
+		return doc.Kits[0].ID, nil
+	}
+
+	// styleID != "" (and pieceID == "")
+	var matches []voxelkit.Definition
+	for _, k := range doc.Kits {
+		if kitHas(k, "styles", styleID) {
+			matches = append(matches, k)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0].ID, nil
+	}
+	if len(matches) > 1 {
+		ids := make([]string, len(matches))
+		for i, k := range matches {
+			ids[i] = k.ID
+		}
+		return "", fmt.Errorf("render: style %q is defined in multiple kits (%s); pass --kit <id> to choose one", styleID, strings.Join(ids, ", "))
+	}
+	if len(doc.Kits) > 1 {
+		parts := make([]string, len(doc.Kits))
+		for i, k := range doc.Kits {
+			parts[i] = fmt.Sprintf("%s: %s", k.ID, sortedKeys(k, "styles"))
+		}
+		return "", fmt.Errorf("render: no style %q in any voxel_kit (%s); pass --kit <id> to target a specific kit", styleID, strings.Join(parts, "; "))
+	}
+	return doc.Kits[0].ID, nil
 }
 
 // renderVoxelKitProof draws a proof sheet in a headless browser that is served nothing but the job.

@@ -80,6 +80,7 @@ export interface ProofSheet {
   /** Clean single-view WebGL render capture (no layout chrome, reference art, or silhouette masks) for calibration & histogram analysis. */
   renderCanvas?: HTMLCanvasElement;
   kind: 'relief' | 'piece' | 'style' | 'model' | 'overview' | 'glb';
+  kit?: string;
   subject: string;
   surface: string;
   floor?: string;
@@ -347,15 +348,69 @@ function known(what: string, id: string, there: Iterable<string>): Error {
   return new Error(`no ${what} "${id}"; the file has ${[...there].join(', ') || 'none'}`);
 }
 
-function choose(document: KitDocument, job: ProofJob): { kit: VoxelKitSpec | null; set: SurfaceSetSpec } {
+/**
+ * Resolves the voxel_kit and surface_set for a proof job. When `--kit` is omitted on a multi-kit file
+ * and `--piece` or `--style` is given, automatically selects the kit that uniquely defines it (or returns
+ * an error naming matching/available kit IDs with a `--kit <id>` hint).
+ */
+export function chooseKitAndSet(
+  document: KitDocument,
+  job: Pick<ProofJob, 'kit' | 'set' | 'piece' | 'style'>,
+): { kit: VoxelKitSpec | null; set: SurfaceSetSpec } {
   const kits = document.kits.map((kit) => kit.spec);
-  const kit = job.kit ? kits.find((one) => one.id === job.kit) : kits[0];
-  if (job.kit && !kit) throw known('voxel_kit', job.kit, kits.map((one) => one.id));
+  let kit: VoxelKitSpec | undefined;
+  if (job.kit) {
+    kit = kits.find((one) => one.id === job.kit);
+    if (!kit) throw known('voxel_kit', job.kit, kits.map((one) => one.id));
+  } else if (job.piece !== undefined && kits.length > 0) {
+    const matches = kits.filter((one) => Boolean(one.pieces[job.piece!]));
+    if (matches.length === 1) {
+      kit = matches[0];
+    } else if (matches.length > 1) {
+      const both = job.style !== undefined ? matches.filter((one) => Boolean(one.styles[job.style!])) : [];
+      if (both.length === 1) {
+        kit = both[0];
+      } else {
+        throw new Error(`piece "${job.piece}" is defined in multiple kits (${matches.map((one) => one.id).join(', ')}); pass --kit <id> to choose one`);
+      }
+    } else if (kits.length > 1) {
+      const summary = kits.map((one) => `${one.id}: ${Object.keys(one.pieces).join(', ') || 'none'}`).join('; ');
+      throw new Error(`no piece "${job.piece}" in any voxel_kit (${summary}); pass --kit <id> to target a specific kit`);
+    } else {
+      kit = kits[0];
+    }
+  } else if (job.style !== undefined && kits.length > 0) {
+    const matches = kits.filter((one) => Boolean(one.styles[job.style!]));
+    if (matches.length === 1) {
+      kit = matches[0];
+    } else if (matches.length > 1) {
+      throw new Error(`style "${job.style}" is defined in multiple kits (${matches.map((one) => one.id).join(', ')}); pass --kit <id> to choose one`);
+    } else if (kits.length > 1) {
+      const summary = kits.map((one) => `${one.id}: ${Object.keys(one.styles).join(', ') || 'none'}`).join('; ');
+      throw new Error(`no style "${job.style}" in any voxel_kit (${summary}); pass --kit <id> to target a specific kit`);
+    } else {
+      kit = kits[0];
+    }
+  } else {
+    kit = kits[0];
+  }
   const sets = document.sets.map((set) => set.spec);
-  const linked = kit && (job.kit || !job.set) ? setOfKit(document, kit)?.spec : undefined;
+  const linked = kit && (job.kit || job.piece !== undefined || job.style !== undefined || !job.set) ? setOfKit(document, kit)?.spec : undefined;
   const set = job.set ? sets.find((one) => one.id === job.set) : (linked ?? sets[0]);
   if (!set) throw known('surface_set', job.set ?? kit?.surfaces ?? '', sets.map((one) => one.id));
   return { kit: kit ?? null, set };
+}
+
+function missingInKit(document: KitDocument, kit: VoxelKitSpec, what: 'piece' | 'style', id: string): Error {
+  const map = what === 'piece' ? kit.pieces : kit.styles;
+  const kits = document.kits.map((one) => one.spec);
+  if (kits.length <= 1) return known(what, id, Object.keys(map));
+  const others = kits.filter((one) => one.id !== kit.id && Boolean((what === 'piece' ? one.pieces : one.styles)[id]));
+  const own = Object.keys(map).join(', ') || 'none';
+  if (others.length > 0) {
+    return new Error(`no ${what} "${id}" in voxel_kit "${kit.id}" (it has ${own}); defined in ${others.map((one) => one.id).join(', ')} — pass --kit ${others[0].id}`);
+  }
+  return new Error(`no ${what} "${id}" in voxel_kit "${kit.id}" (it has ${own}); pass --kit <id> to choose another kit (${kits.map((one) => one.id).join(', ')})`);
 }
 
 export async function renderProof(job: ProofJob): Promise<ProofSheet> {
@@ -391,7 +446,7 @@ export async function renderProof(job: ProofJob): Promise<ProofSheet> {
       photographer.dispose();
     }
   }
-  const { kit, set } = choose(document_, job);
+  const { kit, set } = chooseKitAndSet(document_, job);
   if (job.surface && !set.surfaces[job.surface]) throw known('surface', job.surface, Object.keys(set.surfaces));
   if (job.floor && !set.surfaces[job.floor]) throw known('surface', job.floor, Object.keys(set.surfaces));
   const photographer = new Photographer(set, textures, job.light ?? {}, files, displayHeight);
@@ -511,9 +566,9 @@ async function reliefSheet(
 
 async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: SurfaceSetSpec, job: ProofJob, id: string, document_: KitDocument): Promise<ProofSheet> {
   const spec = kit.pieces[id];
-  if (!spec) throw known('piece', id, Object.keys(kit.pieces));
+  if (!spec) throw missingInKit(document_, kit, 'piece', id);
   const style = job.style !== undefined ? kit.styles[job.style] : firstStyleOf(kit, id);
-  if (job.style !== undefined && !style) throw known('style', job.style, Object.keys(kit.styles));
+  if (job.style !== undefined && !style) throw missingInKit(document_, kit, 'style', job.style);
   const surface = job.surface ?? defaultWallSurface(document_, kit, set, style);
   const scale = resolveKitScale(document_, kit, set, { voxelCm: job.voxelCm, cellSize: job.cellSize });
   const { height } = pieceReferences(document_, kit.id, id);
@@ -532,7 +587,7 @@ async function pieceSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
     [`${spec.rows[0].length} × ${spec.rows.length} cubes (${formatCm(cubeCm)} cm)${spec.repeat ? ', repeats' : ''}. Made of ${used.join(', ')}; "main" is ${surface}.`],
     [...inRows(paired, 2), ...inRows(tiles.slice(names.length), 2)],
   );
-  return { canvas, renderCanvas: images[names.length] ?? images[0], kind: 'piece', subject: id, surface, voxelCm: cubeCm, notes: [] };
+  return { canvas, renderCanvas: images[names.length] ?? images[0], kind: 'piece', kit: kit.id, subject: id, surface, voxelCm: cubeCm, notes: [] };
 }
 
 async function styleSheet(
@@ -545,7 +600,7 @@ async function styleSheet(
   displayHeight: number,
 ): Promise<ProofSheet> {
   const style = kit.styles[id];
-  if (!style) throw known('style', id, Object.keys(kit.styles));
+  if (!style) throw missingInKit(document_, kit, 'style', id);
   const surface = job.surface ?? defaultWallSurface(document_, kit, set, style);
   const scale = resolveKitScale(document_, kit, set, { voxelCm: job.voxelCm, cellSize: job.cellSize });
   const cubeCm = Math.round(scale.cubeMetres * 100 * 1000) / 1000;
@@ -643,6 +698,7 @@ async function styleSheet(
     canvas,
     renderCanvas: front,
     kind: 'style',
+    kit: kit.id,
     subject: id,
     surface,
     floor: chosenFloor ?? 'neutral',
@@ -927,7 +983,7 @@ async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | nul
     [`${Object.keys(set.reliefs ?? {}).length} reliefs, ${Object.keys(kit?.pieces ?? {}).length} pieces, ${props.length} models and props.${kit ? ` "main" is ${surface}.` : ''}`],
     rows,
   );
-  return { canvas, renderCanvas: tiles[0]?.image, kind: 'overview', subject: kit?.id ?? set.id, surface, voxelCm: Math.round(scale.cubeMetres * 100 * 1000) / 1000, notes: [] };
+  return { canvas, renderCanvas: tiles[0]?.image, kind: 'overview', ...(kit ? { kit: kit.id } : {}), subject: kit?.id ?? set.id, surface, voxelCm: Math.round(scale.cubeMetres * 100 * 1000) / 1000, notes: [] };
 }
 
 export interface ProofResult {
@@ -938,6 +994,7 @@ export interface ProofResult {
   width?: number;
   height?: number;
   kind?: string;
+  kit?: string;
   subject?: string;
   surface?: string;
   floor?: string;

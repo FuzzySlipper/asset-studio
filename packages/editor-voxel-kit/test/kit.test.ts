@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   VoxelPiece,
   bayScene,
+  chooseKitAndSet,
   defaultFloorSurface,
   defaultWallSurface,
   firstStyleOf,
@@ -323,5 +324,65 @@ describe('scenes', () => {
     expect(bay80.cubeMetres).toBeCloseTo(0.0375, 6);
     expect(bay80.surfaces).toContain('town_grass');
     expect(bay80.grid.size[0]).toBe(160); // 2 cells * 80 = 6 m wide
+  });
+
+  it('auto-matches unique --piece/--style across multi-kit files and hints --kit on ambiguity (#13233)', () => {
+    const multiDoc = readKitDocument([
+      {
+        path: 'multi.json',
+        text: JSON.stringify([
+          { type: 'surface_set', id: 'set16', surfaces: { stone: {} } },
+          { type: 'surface_set', id: 'set32', surfaces: { marble: {} } },
+          {
+            type: 'voxel_kit',
+            id: 'kit16',
+            surfaces: 'set16',
+            resolution: 16,
+            pieces: {
+              plinth16: { rows: ['#'], legend: { '#': [{ from: 0, to: 1, surface: 'stone' }] } },
+              shared_trim: { rows: ['#'], legend: { '#': [{ from: 0, to: 1, surface: 'stone' }] } },
+            },
+            styles: { hall16: {}, shared_style: {} },
+          },
+          {
+            type: 'voxel_kit',
+            id: 'kit32',
+            surfaces: 'set32',
+            resolution: 32,
+            pieces: {
+              banner32: { rows: ['#'], legend: { '#': [{ from: 0, to: 1, surface: 'marble' }] } },
+              shared_trim: { rows: ['#'], legend: { '#': [{ from: 0, to: 1, surface: 'marble' }] } },
+            },
+            styles: { street32: {}, shared_style: {} },
+          },
+        ]),
+      },
+    ]);
+
+    // Unique piece in second kit auto-selects kit32 AND its linked surface_set set32.
+    const byPiece = chooseKitAndSet(multiDoc, { piece: 'banner32' });
+    expect(byPiece.kit?.id).toBe('kit32');
+    expect(byPiece.set.id).toBe('set32');
+
+    // Unique style in second kit auto-selects kit32 AND set32.
+    const byStyle = chooseKitAndSet(multiDoc, { style: 'street32' });
+    expect(byStyle.kit?.id).toBe('kit32');
+    expect(byStyle.set.id).toBe('set32');
+
+    // Shared piece disambiguated by a unique --style auto-selects kit32.
+    const byBoth = chooseKitAndSet(multiDoc, { piece: 'shared_trim', style: 'street32' });
+    expect(byBoth.kit?.id).toBe('kit32');
+
+    // Ambiguous piece/style without --kit names matching kit IDs and hints --kit.
+    expect(() => chooseKitAndSet(multiDoc, { piece: 'shared_trim' })).toThrow(/kit16, kit32.*--kit/);
+    expect(() => chooseKitAndSet(multiDoc, { style: 'shared_style' })).toThrow(/kit16, kit32.*--kit/);
+
+    // Missing piece across multi-kit lists kits and hints --kit.
+    expect(() => chooseKitAndSet(multiDoc, { piece: 'ghost' })).toThrow(/kit16.*kit32.*--kit/);
+
+    // Explicit --kit chooses that kit cleanly.
+    const explicit = chooseKitAndSet(multiDoc, { kit: 'kit16', piece: 'shared_trim' });
+    expect(explicit.kit?.id).toBe('kit16');
+    expect(explicit.set.id).toBe('set16');
   });
 });
