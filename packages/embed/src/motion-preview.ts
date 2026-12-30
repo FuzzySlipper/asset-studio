@@ -17,15 +17,18 @@ import {
   inferWeaponAimFromObject,
   inlineAnchorPoseIntoSpec,
   loadGlbAsset,
+  measureGlbClipBounds,
   mountPropWithGrip,
   parseSocketDocument,
   offHandLockWarnings,
   postSolveTargetGlbOffHandLock,
   renderGlbMotionPreviewSheet,
   renderMotionPreviewSheet,
+  repeatClipCycles,
   resolvePreviewViews,
   retargetClipBetweenSkeletons,
   runMotion,
+  stitchClipsSequence,
   type FpsCameraConfig,
   type FpsPropPresetId,
   type GlbMotionPreviewCell,
@@ -34,9 +37,11 @@ import {
   type MotionPoseSpec,
   type MotionPreviewCell,
   type MotionReport,
+  type MotionSequenceSpec,
   type MotionSpec,
   type Side,
   type SocketLocalTransform,
+  type StationSpec,
   type WeaponAimFrame,
   type WeaponMetadataSpec,
   type WeaponOffHandGrip,
@@ -89,6 +94,18 @@ export interface MotionPreviewJob {
   showWeaponGizmos?: boolean;
   /** Plain frames for an unprimed viewer: no title, labels, reticle, aim HUD, gizmos or grid. */
   clean?: boolean;
+  /** Keep 25 cm floor grid visible even in `clean` mode (for third-person video critique). */
+  keepFloorGrid?: boolean;
+  /** Arrange 4 views in a 2x2 grid in single-timestamp / video mode. */
+  quadGrid?: boolean;
+  /** Optional `station-spec/1` proxies rendered in the preview scene. */
+  station?: StationSpec;
+  /** Author-only diagnostics overlay (jerk trails, foot contact dots, CoM plumb-line). */
+  diagnosticsOverlay?: boolean;
+  /** Optional loop cycle repeat count for video mode (e.g. `3` for blind loop-seam critique). */
+  loopCycles?: number;
+  /** Optional stitched `motion-sequence/1` spec evaluated over loaded GLB clips. */
+  sequence?: MotionSequenceSpec;
   /** Optional explicit game socket JSON (`{ offset, rotation }` or `{ position, quaternion }` or `assets.json`). */
   socket?: Record<string, unknown>;
   /** Optional muzzle/barrel forward axis override `[x, y, z]` in weapon-local space. */
@@ -311,14 +328,30 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         const lower = name.trim().toLowerCase();
         return clips.find((c) => c.name.toLowerCase() === lower) ?? clips.find((c) => c.name.toLowerCase().includes(lower)) ?? clips[0];
       };
-      const primaryClip = pickClip(loaded.animations, job.clip);
-      const eyeAnchorRest = extractGlbEyeAnchor(loaded.asset?.extras);
-
-      if (job.headless ?? hasFpsView) {
-        applyHeadlessGlbVisibility(loaded.scene);
+      let primaryClip = pickClip(loaded.animations, job.clip);
+      if (job.sequence && loaded.animations.length > 0) {
+        const byName = new Map(loaded.animations.map((c) => [c.name, c]));
+        primaryClip = stitchClipsSequence(byName, job.sequence);
+      } else if (primaryClip && job.loopCycles && job.loopCycles > 1) {
+        primaryClip = repeatClipCycles(primaryClip, job.loopCycles, job.videoFps ?? 30);
       }
 
-      const mounted = await resolveAndMountWeapon(loaded.scene, job);
+      // If `--character-glb` was also provided alongside a skeleton-only motion pack GLB, play the
+      // clip on the skinned character mesh directly (matching bone names).
+      let displayRoot = loaded.scene;
+      let displayAssetExtras = loaded.asset?.extras;
+      if (job.characterGlbUrl) {
+        const loadedChar = await loadGlbAsset(job.characterGlbUrl);
+        displayRoot = loadedChar.scene;
+        displayAssetExtras = loadedChar.asset?.extras ?? displayAssetExtras;
+      }
+      const eyeAnchorRest = extractGlbEyeAnchor(displayAssetExtras);
+
+      if (job.headless ?? hasFpsView) {
+        applyHeadlessGlbVisibility(displayRoot);
+      }
+
+      const mounted = await resolveAndMountWeapon(displayRoot, job);
 
       let reference: Parameters<typeof renderGlbMotionPreviewSheet>[0]['reference'];
       if (job.refUrl) {
@@ -332,8 +365,12 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
           showSkeleton: job.showSkeleton,
         };
       }
+      const isQuadRequest =
+        job.quadGrid === true ||
+        (job.views ?? []).some((v) => v.trim() === 'quad' || v.trim() === 'quad-2x2');
+      const fixedBounds = job.videoMode ? measureGlbClipBounds(displayRoot, primaryClip, 16) : undefined;
       const baseGlbOpts = {
-        root: loaded.scene,
+        root: displayRoot,
         clip: primaryClip,
         label: job.label || primaryClip?.name || 'Baked',
         views,
@@ -348,6 +385,11 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         weaponRig: job.weaponRig,
         showWeaponGizmos: job.showWeaponGizmos,
         clean: job.clean,
+        keepFloorGrid: job.keepFloorGrid,
+        quadGrid: isQuadRequest,
+        station: job.station,
+        diagnosticsOverlay: job.diagnosticsOverlay,
+        fixedBounds,
         reference,
       };
       if (job.videoMode && job.frameUploadUrl) {

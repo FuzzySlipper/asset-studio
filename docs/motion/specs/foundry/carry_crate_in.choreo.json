@@ -1,0 +1,24 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "carry_crate_in",
+  "name": "Carry_Crate_In",
+  "duration": 1.8,
+  "fps": 30,
+  "loop": false,
+  "hubIn": "stand_neutral",
+  "hubOut": "stand_carry_2h",
+  "stationId": "crate_2h",
+  "pinStartPose": true,
+  "pinEndPose": true,
+  "prompts": [
+    { "start": 0.0, "end": 1.8, "text": "A villager bends knees smoothly to grip a medium wooden crate on the ground with both hands, lifts it with realistic weight into a balanced waist-high two-handed carry stance." }
+  ],
+  "marks": { "start": 0.0, "strike": 0.72, "recover": 1.5, "end": 1.8 },
+  "events": [
+    { "time": 0.72, "name": "crate_grab" }
+  ],
+  "endEffectorPins": [
+    { "t": 0.72, "joint": "LeftHand", "position": [0.22, 0.24, 0.52], "contactId": "handle_l" },
+    { "t": 0.72, "joint": "RightHand", "position": [-0.22, 0.24, 0.52], "contactId": "handle_r" }
+  ]
+}

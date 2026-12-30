@@ -1,0 +1,63 @@
+{
+  "schema": "station-spec/1",
+  "id": "anvil_work",
+  "label": "Blacksmith Anvil",
+  "description": "Standing smithing station with fixed workpiece impact point on a 0.85 m anvil top and wind-up/impact/recovery interrupt windows.",
+  "standOrigin": [0, 0, 0],
+  "hubIn": "stand_neutral",
+  "hubOut": "stand_neutral",
+  "approachRegion": {
+    "min": [-0.9, 0, -1.1],
+    "max": [0.9, 0, -0.15],
+    "facingDegRange": [-55, 55],
+    "speedMpsRange": [0.3, 1.8]
+  },
+  "pivotRangeDeg": [-25, 25],
+  "workSurface": {
+    "center": [0, 0.85, 0.56],
+    "size": [0.46, 0.04, 0.22],
+    "normal": [0, 1, 0],
+    "label": "Anvil Face"
+  },
+  "proxies": [
+    { "id": "stump", "shape": "cylinder", "center": [0, 0.28, 0.56], "size": [0.46, 0.56, 0.46], "color": "#8b5e3c", "label": "Anvil Stump" },
+    { "id": "anvil_body", "shape": "box", "center": [0, 0.71, 0.56], "size": [0.48, 0.28, 0.22], "color": "#64748b", "label": "Anvil" },
+    { "id": "workpiece", "shape": "box", "center": [0.02, 0.865, 0.54], "size": [0.18, 0.03, 0.05], "color": "#f97316", "label": "Hot Iron" }
+  ],
+  "objectLocalContacts": [
+    {
+      "id": "hammer_strike",
+      "bodyPart": "hand_r",
+      "propPoint": "hammer.face",
+      "position": [0.04, 0.88, 0.54],
+      "normal": [0, 1, 0],
+      "radiusM": 0.035,
+      "phase": "impact",
+      "fixedOnPivot": true
+    },
+    {
+      "id": "tongs_hold",
+      "bodyPart": "hand_l",
+      "propPoint": "tongs.jaw",
+      "position": [-0.07, 0.87, 0.54],
+      "normal": [0, 1, 0],
+      "radiusM": 0.04,
+      "phase": "hold",
+      "fixedOnPivot": true
+    }
+  ],
+  "props": {
+    "R": { "id": "blacksmith_hammer", "preset": "axe", "massKg": 1.6 },
+    "L": { "id": "blacksmith_tongs", "preset": "dagger", "massKg": 0.7 }
+  },
+  "validExits": [
+    { "id": "step_back", "hubOut": "stand_neutral", "yawDeg": 0, "clearanceM": 0.45 },
+    { "id": "turn_left_customer", "hubOut": "stand_neutral", "yawDeg": 90, "clearanceM": 0.5 },
+    { "id": "turn_right_customer", "hubOut": "stand_neutral", "yawDeg": -90, "clearanceM": 0.5 }
+  ],
+  "interruptPhases": [
+    { "phase": "windup", "startNorm": 0.0, "endNorm": 0.32, "policy": "abort", "allowHeadLookAt": true, "occupiedHands": ["L", "R"] },
+    { "phase": "impact", "startNorm": 0.32, "endNorm": 0.58, "policy": "commit_then_ack", "allowHeadLookAt": true, "occupiedHands": ["L", "R"] },
+    { "phase": "recovery", "startNorm": 0.58, "endNorm": 1.0, "policy": "immediate_exit", "allowHeadLookAt": true, "occupiedHands": ["L", "R"] }
+  ]
+}

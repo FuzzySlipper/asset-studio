@@ -54,8 +54,12 @@ func runMotion(args []string) error {
           [--focus BONE] [--skeleton] [--label TXT] [--ref-label TXT] [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
           [--surface S] [--preset P] [--size PX] [--feed] [--json]
       Render a contact sheet PNG or looping MP4/WebM video proof (+ optional audio cue clicks) with WYSIWYG FPS aim-axis HUD.
-  critique (<clip.glb> --clip NAME | <spec.motion.json>) --out-dir DIR [--times a,b,c] [preview flags]
-      Render a clip's key first-person frames clean, with an unprimed prompt for a fresh critic subagent. Do this whenever an animation changes.
+  critique (<clip.glb> --clip NAME | <spec.motion.json> | --sequence seq.json) --out-dir DIR [--video] [--views quad-2x2] [--loop-cycles 3] [--station SPEC|ID] [--diagnostics] [--times a,b,c] [preview flags]
+      Render clean FPS keyframes OR a 2x2 multi-angle / stitched-sequence MP4 with an unprimed prompt for a fresh critic subagent.
+  generate <spec.choreo.json | dir> [--out winner.glb] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig char.glb]
+           [--station SPEC|ID] [--finger-rig weapon-rig.json] [--additive-spec tweak.motion.json] [--upper-body]
+           [--model kimodo-soma-rp|kimodo-soma-seed] [--seeds 1,2,3,4] [--host gpu-lab|local] [--colab-out DIR] [--ingest-result DIR] [--critique-out DIR] [--json]
+      Generate Best-of-N SOMA-77 takes via Kimodo (gpu-lab, local, or Colab manifest), retarget via canonical SOMA -> mpfb-123, rank with Step 1 humanoid audit, and promote the winner.
   extract <clip.glb> --out draft.motion.json [--clip NAME] [--name TITLE] [--fps 30] [--fps-stage]
           [--fps-gain 0.65] [--fps-reach 0.44] [--fps-clearance 0.28] [--tolerance 2]
           [--stance relaxed|rest] [--preset P] [--json]
@@ -100,6 +104,9 @@ func runMotion(args []string) error {
 	}
 	if sub == "critique" {
 		return runMotionCritique(subArgs)
+	}
+	if sub == "generate" {
+		return runMotionGenerate(subArgs)
 	}
 
 	repoRoot := findRepoRoot()
@@ -1128,6 +1135,7 @@ func runMotion(args []string) error {
 			"--foot-style": true, "-foot-style": true,
 			"--plants-feet": true, "-plants-feet": true,
 			"--clip-speed": true, "-clip-speed": true,
+			"--impact-times": true, "-impact-times": true,
 			"--fps": true, "-fps": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
@@ -1138,7 +1146,9 @@ func runMotion(args []string) error {
 		referenceRig := fs.String("reference-rig", "", "Optional reference GLB whose rest pose overrides canonical bind pose")
 		footStyle := fs.String("foot-style", "", "Creature foot style override (digitigrade|unguligrade|plantigrade|graviportal)")
 		plantsFeet := fs.String("plants-feet", "auto", "Creature foot-planting audit override (auto|true|false)")
-		clipSpeed := fs.Float64("clip-speed", 0, "Optional creature forward locomotion speed (m/s) for in-place foot-slide checks")
+		clipSpeed := fs.Float64("clip-speed", 0, "Optional forward locomotion speed (m/s) for travel-relative foot-slide checks")
+		impactTimesStr := fs.String("impact-times", "", "Comma-separated declared impact timestamps (s) excluded from humanoid jerk/HF penalties")
+		strictHumanoid := fs.Bool("strict-humanoid", false, "Escalate calibrated humanoid smoothness/HF warnings to errors")
 		loopCheck := fs.Bool("loop", false, "Force loop seam checks on all audited clips")
 		fps := fs.Float64("fps", 30, "Sampling FPS for FK checks")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -1186,6 +1196,16 @@ func runMotion(args []string) error {
 		if *clipSpeed > 0 {
 			params["clipSpeedMps"] = *clipSpeed
 		}
+		if strings.TrimSpace(*impactTimesStr) != "" {
+			its, err := parseFloatList(strings.TrimSpace(*impactTimesStr))
+			if err != nil {
+				return fmt.Errorf("motion audit-glb --impact-times: %w", err)
+			}
+			params["impactTimesSec"] = its
+		}
+		if *strictHumanoid {
+			params["strictHumanoid"] = true
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 		var out map[string]any
@@ -1225,10 +1245,21 @@ func runMotion(args []string) error {
 			"--grip-reference": true, "-grip-reference": true,
 			"--support-release": true, "-support-release": true,
 			"--tolerance": true, "-tolerance": true,
+			"--additive-spec": true, "-additive-spec": true,
+			"--station": true, "-station": true,
+			"--finger-rig": true, "-finger-rig": true,
+			"--dual-mixamo": true, "-dual-mixamo": true,
 			"--fps": true, "-fps": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion retarget", flag.ExitOnError)
+		additiveSpec := fs.String("additive-spec", "", "Optional motion-spec/1 JSON composed strictly as non-destructive additive deltas")
+		stationArg := fs.String("station", "", "Optional station-spec/1 path or built-in ID (anvil_work|chair_table|crate_2h|workbench_standing)")
+		fingerRig := fs.String("finger-rig", "", "Optional weapon-rig/1 JSON whose fingerQuaternions stay locked across SOMA-30/tool retargets")
+		dualMixamo := fs.String("dual-mixamo", "", "Optional secondary Mixamo-22 GLB path baked from the same master with runtime drift attribution")
+		upperBody := fs.Bool("upper-body", false, "Mask output clip to upper-body tracks (spine_01 up) for dialogue/carry overlays")
+		writeMarks := fs.Bool("write-marks", false, "Write extended motion-marks/1 sidecar (.marks.json) beside --out")
+		canonical := fs.Bool("canonical", false, "Force canonical SOMA/SMPL-X/humanoid world-delta retargeter to mpfb-123")
 		weapon := fs.String("weapon-glb", "", "Fit this weapon to the target arms for the selected first-person clips")
 		sourceRig := fs.String("weapon-rig", "", "Weapon-rig sidecar used on the source arms")
 		fittedRig := fs.String("out-weapon-rig", "", "Target weapon rig (default beside the output GLB with .fitted.weapon-rig.json)")
@@ -1329,6 +1360,48 @@ func runMotion(args []string) error {
 		}
 		if *noReplantFeet {
 			params["replantFeet"] = false
+		}
+		if strings.TrimSpace(*additiveSpec) != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*additiveSpec))
+			if err != nil {
+				return err
+			}
+			params["additiveSpecPath"] = abs
+		}
+		if strings.TrimSpace(*stationArg) != "" {
+			st := strings.TrimSpace(*stationArg)
+			if _, err := os.Stat(st); err == nil {
+				abs, err := filepath.Abs(st)
+				if err != nil {
+					return err
+				}
+				params["stationPath"] = abs
+			} else {
+				params["stationPath"] = st
+			}
+		}
+		if strings.TrimSpace(*fingerRig) != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*fingerRig))
+			if err != nil {
+				return err
+			}
+			params["fingerRigPath"] = abs
+		}
+		if strings.TrimSpace(*dualMixamo) != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*dualMixamo))
+			if err != nil {
+				return err
+			}
+			params["dualMixamoOut"] = abs
+		}
+		if *upperBody {
+			params["upperBody"] = true
+		}
+		if *writeMarks {
+			params["writeMarks"] = true
+		}
+		if *canonical {
+			params["canonical"] = true
 		}
 		if *loopCheck {
 			params["loop"] = true
@@ -2156,6 +2229,30 @@ func printMotionAuditGlb(out map[string]any) {
 			fmt.Printf("  clip %-24q %.2fs (%v tracks) · hipsY=[%v,%v]m drift=%vm · minFootY=%vm · maxSpike=%vdeg%s\n",
 				c["name"], c["duration"], c["trackCount"], c["hipsMinY"], c["hipsMaxY"],
 				c["hipsHorizontalDriftM"], c["minFootY"], c["maxFrameSpikeDeg"], loopStr)
+			if hm, ok := c["humanoid"].(map[string]any); ok {
+				footMap, _ := hm["foot"].(map[string]any)
+				lcMap, _ := hm["loopContinuity"].(map[string]any)
+				smMap, _ := hm["smoothness"].(map[string]any)
+				parts := []string{}
+				if footMap != nil {
+					parts = append(parts, fmt.Sprintf("foot[%v]=%vmm(%v.%v) slide=%vmm/s@%vm/s",
+						footMap["measurementSource"], footMap["minFootYMm"],
+						footMap["worstPenetrationSide"], footMap["worstPenetrationZone"],
+						footMap["maxFootSlideMmPerSec"], footMap["travelSpeedMps"]))
+				}
+				if lcMap != nil {
+					if chk, _ := lcMap["checked"].(bool); chk {
+						parts = append(parts, fmt.Sprintf("C1-cliff=%vm/s(%v)", lcMap["maxVelocityCliffMps"], lcMap["worstVelocityJoint"]))
+					}
+				}
+				if smMap != nil {
+					parts = append(parts, fmt.Sprintf("jerk=%v hf=%v rev=%vdeg",
+						smMap["maxLogDimensionlessJerk"], smMap["maxHighFreqEnergyRatio"], smMap["maxReversalDeg"]))
+				}
+				if len(parts) > 0 {
+					fmt.Printf("       humanoid: %s\n", strings.Join(parts, " · "))
+				}
+			}
 			if cc, ok := c["creature"].(map[string]any); ok {
 				fsMap, _ := cc["footSlide"].(map[string]any)
 				penMap, _ := cc["penetration"].(map[string]any)

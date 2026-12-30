@@ -1,0 +1,16 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "dialogue_talk_explain_a",
+  "name": "Dialogue_Talk_Explain_A",
+  "duration": 3.0,
+  "fps": 30,
+  "loop": true,
+  "hubIn": "stand_neutral",
+  "hubOut": "stand_neutral",
+  "mask": "upper_body",
+  "pinStartPose": true,
+  "pinEndPose": true,
+  "prompts": [
+    { "start": 0.0, "end": 3.0, "text": "A villager stands casually conversing with a neighbor, making natural asymmetrical open-palm explaining hand gestures with subtle head tilts and relaxed shoulders." }
+  ]
+}

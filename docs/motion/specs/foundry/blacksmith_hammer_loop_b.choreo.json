@@ -1,0 +1,22 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "blacksmith_hammer_loop_b",
+  "name": "Blacksmith_Hammer_Loop_B",
+  "duration": 2.4,
+  "fps": 30,
+  "loop": true,
+  "stationId": "anvil_work",
+  "pinStartPose": true,
+  "pinEndPose": true,
+  "prompts": [
+    { "start": 0.0, "end": 1.2, "text": "A blacksmith delivers one heavy forging hammer strike onto hot iron on the anvil." },
+    { "start": 1.2, "end": 2.4, "text": "The blacksmith pauses, tilts the hot iron slightly with left-hand tongs to inspect the edge closely, then returns to ready stance." }
+  ],
+  "marks": { "start": 0.0, "strike": 0.62, "recover": 1.15, "end": 2.4 },
+  "events": [
+    { "time": 0.62, "name": "anvil_heavy_impact" }
+  ],
+  "endEffectorPins": [
+    { "t": 0.62, "joint": "RightHand", "position": [0.04, 0.90, 0.54], "contactId": "hammer_strike" }
+  ]
+}

@@ -7,13 +7,18 @@ import { applyTwistAndHelperSolve, exportGLB, type HumanModel } from '@asset-stu
 import { createParahumanControlRig, fitParahumanRestToSkeleton, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import {
   aimFrameFromHandle,
+  applyAdditiveMotionSpec,
   applyWeaponRigFingerGrip,
   auditGlbAnimation,
+  buildExtendedMotionMarksEntry,
   buildFpsWeaponProxy,
   buildGripAnimationClip,
+  buildMotionMarksDocument,
   buildWeaponPartsFromHandle,
   buildWeaponRigFromGrip,
+  BUILTIN_STATION_SPECS,
   compareMotionToClip,
+  computeStageDriftReport,
   CREATURE_CLIP_SPEC_SCHEMA,
   buildFpsStarterPack,
   defaultFpsPropConfig,
@@ -39,24 +44,31 @@ import {
   inlineAnchorPoseIntoSpec,
   isCreatureRigProfile,
   loadGlbAsset,
+  maskClipToUpperBody,
   MOTION_SPEC_SCHEMA,
   mountPropWithGrip,
   normalizeBakeRigProfile,
   parseAspectRatio,
   parseAxisShorthand,
+  parseBvhToClip,
   parseSocketDocument,
   parseWeaponPartsDocument,
   patchGlbExtras,
   offHandLockWarnings,
   postSolveTargetGlbOffHandLock,
   resolveGripRecipeId,
+  retargetCanonicalHumanoid,
   retargetClipBetweenSkeletons,
   retargetFirstPersonArms,
   runMotion,
+  sampleClipStageTrack,
+  somaMotionToSkeletonClip,
   solveContactDrivenGrip,
   stageMotionSpecForFps,
   validateCreatureClipSpec,
   validateFpsMotion,
+  validateSomaMotionDocument,
+  validateStationSpec,
   socketScale,
   validateGlbFpsMotion,
   WEAPON_RIG_SCHEMA,
@@ -65,6 +77,7 @@ import {
   type CreatureClipSpec,
   type CreatureFamilyId,
   type CreatureRigTarget,
+  type FootContactInterval,
   type FootStyleId,
   type FpsAlignmentThresholds,
   type FpsCameraConfig,
@@ -76,16 +89,19 @@ import {
   type GripStopRule,
   type MotionBakeRigProfile,
   type MotionClipMarks,
+  type MotionMarksClipEntry,
   type MotionPoseSpec,
   type MotionSpec,
+  type QuatTuple,
   type Side,
   type SocketLocalTransform,
   type SolveWeaponCameraSpaceOptions,
+  type StationSpec,
   type WeaponAimFrame,
   type WeaponIkRigBridge,
   type WeaponMetadataSpec,
 } from '@asset-studio/motion';
-import { type Object3D, Quaternion, type Interpolant } from 'three';
+import { type AnimationClip, type Object3D, Quaternion, type Skeleton, type Interpolant } from 'three';
 
 async function withSilentStdout<T>(fn: () => Promise<T>): Promise<T> {
   const origLog = console.log;
@@ -899,6 +915,10 @@ export async function handleMotion(
       typeof params.clipSpeedMps === 'number' && Number.isFinite(params.clipSpeedMps) && params.clipSpeedMps > 0
         ? params.clipSpeedMps
         : undefined;
+    const impactTimesSec = Array.isArray(params.impactTimesSec)
+      ? params.impactTimesSec.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+      : undefined;
+    const strictHumanoid = params.strictHumanoid === true;
     const report = await withSilentStdout(() =>
       auditGlbAnimation(buffer, {
         targetRig: typeof params.targetRig === 'string' && params.targetRig.trim() ? params.targetRig.trim() : 'mixamo-22',
@@ -909,6 +929,8 @@ export async function handleMotion(
         footStyle,
         plantsFeet,
         clipSpeedMps,
+        impactTimesSec,
+        strictHumanoid,
       }),
     );
     return {
@@ -924,15 +946,54 @@ export async function handleMotion(
     if (!inGlb) throw new Error('motion.retarget requires params.inGlb');
     if (!outPath) throw new Error('motion.retarget requires params.out');
 
-    const { abs: inAbs, buffer } = readFileArrayBuffer(inGlb);
-    const loaded = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
-    const extracted = extractSkeletonFromGlbScene(loaded.scene, loaded.skeletons, loaded.animations);
-    if (!extracted) {
-      throw new Error(`motion.retarget: ${inAbs} contains no skeleton or animated bone hierarchy`);
+    const inAbs = path.resolve(inGlb);
+    const inLower = inAbs.toLowerCase();
+    let loadedScene: Object3D;
+    let extractedSkeleton: Skeleton;
+    let loadedAnimations: AnimationClip[];
+    let streamFootContacts: { left: FootContactInterval[]; right: FootContactInterval[] } | undefined;
+    let sourceFormat: 'glb' | 'bvh' | 'soma-motion/1' = 'glb';
+
+    if (inLower.endsWith('.bvh')) {
+      sourceFormat = 'bvh';
+      const bvhText = fs.readFileSync(inAbs, 'utf8');
+      const parsed = parseBvhToClip(bvhText, {
+        clipName:
+          typeof params.clip === 'string' && params.clip.trim()
+            ? params.clip.trim()
+            : path.basename(inAbs, path.extname(inAbs)),
+      });
+      loadedScene = parsed.root;
+      extractedSkeleton = parsed.skeleton;
+      loadedAnimations = [parsed.clip];
+    } else if (inLower.endsWith('.json')) {
+      sourceFormat = 'soma-motion/1';
+      const rawJson = JSON.parse(fs.readFileSync(inAbs, 'utf8'));
+      const val = validateSomaMotionDocument(rawJson);
+      if (!val.ok || !val.doc) {
+        throw new Error(`motion.retarget: invalid soma-motion/1 JSON ${inAbs}: ${val.errors.join('; ')}`);
+      }
+      const conv = somaMotionToSkeletonClip(val.doc);
+      loadedScene = conv.root;
+      extractedSkeleton = conv.skeleton;
+      loadedAnimations = [conv.clip];
+      streamFootContacts = conv.footContacts;
+    } else {
+      const { buffer } = readFileArrayBuffer(inAbs);
+      const loaded = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
+      const extracted = extractSkeletonFromGlbScene(loaded.scene, loaded.skeletons, loaded.animations);
+      if (!extracted) {
+        throw new Error(`motion.retarget: ${inAbs} contains no skeleton or animated bone hierarchy`);
+      }
+      if (loaded.animations.length === 0) {
+        throw new Error(`motion.retarget: ${inAbs} contains no animation clips`);
+      }
+      loadedScene = loaded.scene;
+      extractedSkeleton = extracted.skeleton;
+      loadedAnimations = loaded.animations;
     }
-    if (loaded.animations.length === 0) {
-      throw new Error(`motion.retarget: ${inAbs} contains no animation clips`);
-    }
+    const loaded = { scene: loadedScene, animations: loadedAnimations };
+    const extracted = { skeleton: extractedSkeleton };
 
     const rawRigParam =
       (typeof params.targetRig === 'string' && params.targetRig.trim() ? params.targetRig.trim() : '') ||
@@ -1152,6 +1213,206 @@ export async function handleMotion(
         ...(fittedRig ? { weaponRigOut: fittedPath, fit: fittedRig.fit, supportPenetrationMm: fittedRig.support?.maxPenetrationMm } : {}),
       };
     }
+    // Canonical humanoid bridge for SOMA-30 / SOMA-77 / SMPL-X / Mixamo -> fitted mpfb-123 (or mpfb-57-fps),
+    // preserving original performance & root path, optional additive motion-spec/1 polish, finger locks,
+    // upper-body masking, dual mixamo-22 export, and extended motion-marks/1 emission.
+    const srcBoneSet = new Set(extracted.skeleton.bones.map((b) => b.name));
+    const isSourceAlreadyMpfb = srcBoneSet.has('pelvis') && srcBoneSet.has('spine_04') && srcBoneSet.has('upperarm_l');
+    const wantsCanonicalMpfb =
+      (rigProfile === 'mpfb-123' || rigProfile === 'mpfb-57-fps') &&
+      (sourceFormat !== 'glb' || !isSourceAlreadyMpfb || params.canonical === true || Boolean(params.additiveSpecPath) || params.upperBody === true);
+
+    if (wantsCanonicalMpfb) {
+      let targetRoot = referenceRoot;
+      let targetSkeleton = referenceSkeleton;
+      if (!targetRoot || !targetSkeleton) {
+        const human = await getHuman(humanReq);
+        human.root.updateMatrixWorld(true);
+        targetRoot = human.root;
+        targetSkeleton = human.skeleton.skeleton;
+      }
+
+      let additiveSpec: MotionSpec | undefined;
+      if (typeof params.additiveSpecPath === 'string' && params.additiveSpecPath.trim()) {
+        additiveSpec = JSON.parse(fs.readFileSync(path.resolve(params.additiveSpecPath.trim()), 'utf8')) as MotionSpec;
+      }
+      let stationSpec: StationSpec | undefined;
+      if (typeof params.stationPath === 'string' && params.stationPath.trim()) {
+        const rawSt = params.stationPath.trim();
+        if (BUILTIN_STATION_SPECS[rawSt]) {
+          stationSpec = BUILTIN_STATION_SPECS[rawSt];
+        } else {
+          const parsedSt = validateStationSpec(JSON.parse(fs.readFileSync(path.resolve(rawSt), 'utf8')));
+          if (!parsedSt.ok || !parsedSt.spec) {
+            throw new Error(`motion.retarget: invalid station spec ${rawSt}: ${parsedSt.errors.join('; ')}`);
+          }
+          stationSpec = parsedSt.spec;
+        }
+      }
+      let fingerQuaternions: Record<string, QuatTuple> | undefined;
+      if (typeof params.fingerRigPath === 'string' && params.fingerRigPath.trim()) {
+        const parsedWr = parseSocketDocument(JSON.parse(fs.readFileSync(path.resolve(params.fingerRigPath.trim()), 'utf8')));
+        if (parsedWr?.fingerQuaternions) {
+          fingerQuaternions = parsedWr.fingerQuaternions as Record<string, QuatTuple>;
+        }
+      }
+
+      const bakedEntries: Array<{
+        clip: AnimationClip;
+        mappedBoneCount: number;
+        hipsScale: number;
+        preservedFingers: boolean;
+        driftReport?: ReturnType<typeof retargetCanonicalHumanoid>['driftReport'];
+        stageTracks?: ReturnType<typeof retargetCanonicalHumanoid>['stageTracks'];
+      }> = [];
+
+      for (const srcClip of chosen) {
+        const res = retargetCanonicalHumanoid(
+          loaded.scene,
+          extracted.skeleton,
+          srcClip,
+          targetRoot,
+          targetSkeleton,
+          {
+            fps,
+            clipName: srcClip.name,
+            keepDigitsNeutral: params.keepDigitsNeutral === true,
+            fingerQuaternions,
+            applySoleClearance: params.applySoleClearance !== false,
+            applyGarmentClearance: params.applyGarmentClearance !== false,
+            trackDrift: true,
+          },
+        );
+        let finalClip = res.clip;
+        if (additiveSpec) {
+          finalClip = applyAdditiveMotionSpec(finalClip, targetSkeleton, additiveSpec, {
+            fps,
+            upperBodyOnly: params.upperBody === true,
+            clipName: finalClip.name,
+          });
+        }
+        if (params.upperBody === true) {
+          finalClip = maskClipToUpperBody(finalClip, { name: finalClip.name });
+        }
+        bakedEntries.push({
+          clip: finalClip,
+          mappedBoneCount: Object.keys(res.mappedBones).length,
+          hipsScale: res.hipsScale,
+          preservedFingers: res.preservedFingers,
+          driftReport: res.driftReport,
+          stageTracks: res.stageTracks,
+        });
+      }
+
+      const outGlb = await withSilentStdout(() =>
+        exportSkeletonOnlyClipsGlb(
+          targetSkeleton!,
+          bakedEntries.map((e) => ({ clip: e.clip })),
+          {
+            rig: rigProfile,
+            fps,
+            keepDigitsNeutral: params.keepDigitsNeutral === true,
+            referenceSkeleton: targetSkeleton,
+            assetExtras: {
+              sourceFile: path.basename(inAbs),
+              sourceFormat,
+              canonicalRetarget: true,
+              ...(params.upperBody === true ? { mask: 'upper_body' } : {}),
+            },
+          },
+        ),
+      );
+
+      const outAbs = path.resolve(outPath);
+      fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+      fs.writeFileSync(outAbs, Buffer.from(outGlb));
+
+      const audit = await withSilentStdout(() =>
+        auditGlbAnimation(outGlb, {
+          targetRig: rigProfile,
+          fps,
+          loop: params.loop === true,
+          referenceGlbBuffer,
+          clipSpeedMps:
+            typeof params.clipSpeedMps === 'number' && params.clipSpeedMps > 0 ? params.clipSpeedMps : undefined,
+        }),
+      );
+
+      // Optional dual Mixamo-22 runtime export + runtime drift checkpoint
+      let dualMixamoOut: string | undefined;
+      let dualMixamoAudit: Awaited<ReturnType<typeof auditGlbAnimation>> | undefined;
+      if (typeof params.dualMixamoOut === 'string' && params.dualMixamoOut.trim()) {
+        const mixGlb = await withSilentStdout(() =>
+          exportSkeletonOnlyClipsGlb(
+            targetSkeleton!,
+            bakedEntries.map((e) => ({ clip: e.clip })),
+            {
+              rig: 'mixamo-22',
+              fps,
+              assetExtras: { sourceFile: path.basename(inAbs), sourceFormat, dualFrom: rigProfile },
+            },
+          ),
+        );
+        dualMixamoOut = path.resolve(params.dualMixamoOut.trim());
+        fs.mkdirSync(path.dirname(dualMixamoOut), { recursive: true });
+        fs.writeFileSync(dualMixamoOut, Buffer.from(mixGlb));
+        dualMixamoAudit = await withSilentStdout(() =>
+          auditGlbAnimation(mixGlb, { targetRig: 'mixamo-22', fps, loop: params.loop === true }),
+        );
+        // Append runtime drift checkpoint if mixamo loaded cleanly
+        const mixLoaded = await withSilentStdout(() => loadGlbAsset(mixGlb, { skipTextures: true }));
+        for (let ci = 0; ci < bakedEntries.length; ci++) {
+          const mc = mixLoaded.animations[ci];
+          const tracks = bakedEntries[ci].stageTracks;
+          if (mc && tracks) {
+            const rt = sampleClipStageTrack('runtime', mixLoaded.scene, mc, fps);
+            bakedEntries[ci].driftReport = computeStageDriftReport([...tracks, rt]);
+          }
+        }
+      }
+
+      // Emit extended motion-marks/1 sidecar on the same [0, duration] clock when requested (or always for SOMA/BVH)
+      let marksOut: string | undefined;
+      if (params.writeMarks === true || sourceFormat !== 'glb' || stationSpec) {
+        marksOut = outAbs.replace(/\.glb$/i, '.marks.json');
+        const markEntries: MotionMarksClipEntry[] = bakedEntries.map((e, idx) =>
+          buildExtendedMotionMarksEntry({
+            id: e.clip.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `clip_${idx}`,
+            name: e.clip.name,
+            duration: e.clip.duration,
+            station: stationSpec,
+            humanoidAudit: audit.clips[idx]?.humanoid,
+            streamFootContacts: idx === 0 ? streamFootContacts : undefined,
+            driftAttribution: e.driftReport,
+            mask: params.upperBody === true ? 'upper_body' : 'full',
+          }),
+        );
+        fs.writeFileSync(marksOut, JSON.stringify(buildMotionMarksDocument(rigProfile, markEntries), null, 2) + '\n', 'utf8');
+      }
+
+      return {
+        ok: audit.ok,
+        inGlb: inAbs,
+        sourceFormat,
+        out: outAbs,
+        marksOut,
+        dualMixamoOut,
+        rig: rigProfile,
+        bytes: outGlb.byteLength,
+        clips: bakedEntries.map((e) => ({
+          name: e.clip.name,
+          duration: Math.round(e.clip.duration * 1000) / 1000,
+          mappedBoneCount: e.mappedBoneCount,
+          hipsScale: e.hipsScale,
+          preservedFingers: e.preservedFingers,
+          driftReport: e.driftReport,
+        })),
+        availableClips: loaded.animations.map((c) => c.name),
+        audit,
+        ...(dualMixamoAudit ? { dualMixamoAudit } : {}),
+      };
+    }
+
     const outGlb = await withSilentStdout(() =>
       exportSkeletonOnlyClipsGlb(
         extracted.skeleton,

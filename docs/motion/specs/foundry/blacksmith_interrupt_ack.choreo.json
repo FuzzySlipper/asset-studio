@@ -1,0 +1,18 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "blacksmith_interrupt_ack",
+  "name": "Blacksmith_Interrupt_Ack",
+  "duration": 2.2,
+  "fps": 30,
+  "loop": false,
+  "stationId": "anvil_work",
+  "prompts": [
+    { "start": 0.0, "end": 0.8, "text": "A blacksmith at an anvil finishes a committed hammer blow, keeping hammer in right hand and tongs in left hand." },
+    { "start": 0.8, "end": 2.2, "text": "Without dropping the tools, the blacksmith looks up and turns torso toward a customer standing to the right, giving a brief attentive nod while resting the hammer head briefly." }
+  ],
+  "marks": { "start": 0.0, "strike": 0.45, "recover": 0.9, "end": 2.2 },
+  "events": [
+    { "time": 0.45, "name": "anvil_commit_strike" },
+    { "time": 0.95, "name": "customer_ack_ready" }
+  ]
+}

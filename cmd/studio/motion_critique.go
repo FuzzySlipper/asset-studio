@@ -31,6 +31,68 @@ Open each one and look at it as a player would, then as a hard-to-please art dir
 Judge only what you can see. Do not read any other files or guess at how the frames were made.
 `
 
+const videoCritiquePrompt = `This is a synchronized 2x2 multi-angle animation clip of a third-person game character on a 25 cm floor grid: %s
+
+Watch the full clip carefully (top-left: 3/4 view, top-right: side, bottom-left: front, bottom-right: top-down) as a player first, then as a senior gameplay animation director.
+
+1. Does the motion feel grounded, weighted, and alive—or floaty, robotic, or awkward?
+2. Watch the feet against the 25 cm floor grid lines: do planted feet stay locked, or do they slide, skate, hover, or clip through the floor? Note exact timestamps.
+3. Watch for loop-seam hitches, sudden pops, trembling joints, or unnatural blend transitions between actions. Note exact timestamps.
+4. Check posture, spine/head life, arm/shoulder clearances, and contact with any shown prop or station blockout.
+5. List everything that looks wrong or weak, worst first, with timestamps and which quadrant shows it most clearly.
+
+Judge only what you can see in the video. Do not read any other files or guess at how the animation was created.
+`
+
+func builtinStationSpecMap(id string) map[string]any {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "anvil_work":
+		return map[string]any{
+			"schema":      "station-spec/1",
+			"id":          "anvil_work",
+			"standOrigin": []float64{0, 0, 0},
+			"workSurface": map[string]any{"center": []float64{0, 0.85, 0.56}, "size": []float64{0.46, 0.04, 0.22}},
+			"proxies": []map[string]any{
+				{"id": "stump", "shape": "cylinder", "center": []float64{0, 0.28, 0.56}, "size": []float64{0.46, 0.56, 0.46}, "color": "#8b5e3c"},
+				{"id": "anvil_body", "shape": "box", "center": []float64{0, 0.71, 0.56}, "size": []float64{0.48, 0.28, 0.22}, "color": "#64748b"},
+				{"id": "workpiece", "shape": "box", "center": []float64{0.02, 0.865, 0.54}, "size": []float64{0.18, 0.03, 0.05}, "color": "#f97316"},
+			},
+		}
+	case "chair_table":
+		return map[string]any{
+			"schema":      "station-spec/1",
+			"id":          "chair_table",
+			"standOrigin": []float64{0, 0, 0.38},
+			"workSurface": map[string]any{"center": []float64{0, 0.45, 0}, "size": []float64{0.46, 0.04, 0.44}},
+			"proxies": []map[string]any{
+				{"id": "seat", "shape": "box", "center": []float64{0, 0.43, 0}, "size": []float64{0.46, 0.05, 0.44}, "color": "#a16207"},
+				{"id": "backrest", "shape": "box", "center": []float64{0, 0.72, -0.20}, "size": []float64{0.46, 0.54, 0.05}, "color": "#854d0e"},
+			},
+		}
+	case "crate_2h":
+		return map[string]any{
+			"schema":      "station-spec/1",
+			"id":          "crate_2h",
+			"standOrigin": []float64{0, 0, 0},
+			"workSurface": map[string]any{"center": []float64{0, 0.36, 0.52}, "size": []float64{0.44, 0.36, 0.38}},
+			"proxies": []map[string]any{
+				{"id": "crate", "shape": "box", "center": []float64{0, 0.18, 0.52}, "size": []float64{0.44, 0.36, 0.38}, "color": "#b45309"},
+			},
+		}
+	case "workbench_standing":
+		return map[string]any{
+			"schema":      "station-spec/1",
+			"id":          "workbench_standing",
+			"standOrigin": []float64{0, 0, 0},
+			"workSurface": map[string]any{"center": []float64{0, 0.90, 0.55}, "size": []float64{1.4, 0.06, 0.65}},
+			"proxies": []map[string]any{
+				{"id": "bench", "shape": "box", "center": []float64{0, 0.45, 0.62}, "size": []float64{1.4, 0.90, 0.65}, "color": "#78716c"},
+			},
+		}
+	}
+	return nil
+}
+
 var attackClipRE = regexp.MustCompile(`(?i)slash|swing|chop|thrust|stab|strike|attack|punch|bash|fire|shoot`)
 
 // critiqueMoments picks the frames that decide whether a clip works.
@@ -48,18 +110,23 @@ func critiqueMoments(name string, duration, strike, recover float64) []float64 {
 }
 
 func runMotionCritique(args []string) error {
-	const usage = `usage: studio motion critique (<clip.glb> --clip NAME | <spec.motion.json>) --out-dir DIR [--times a,b,c] [--size PX] [preview flags: --fps-context, --prop, --weapon-rig, --character-glb, ...]
+	const usage = `usage: studio motion critique (<clip.glb> --clip NAME | <spec.motion.json> | --sequence <seq.json>) --out-dir DIR [--video] [--views quad-2x2] [--loop-cycles N] [--station SPEC|ID] [--diagnostics] [--times a,b,c] [--size PX] [preview flags...]
 
-  Renders a clip's key first-person frames without labels or overlays (frame-01.png, ...) and writes prompt.md
-  for a critic who has not seen the work. Give the prompt to a fresh subagent (Sonnet at medium effort is enough).
-  Do not say what you changed or what to look at: the point is to hear about problems you were not looking for.`
+  Static FPS mode (default): renders key first-person frames without labels or overlays (frame-01.png, ...)
+  and writes prompt.md for a fresh critic subagent.
+
+  Video third-person / sequence mode (--video or --sequence): renders a clean 2x2 multi-angle MP4 (critique.mp4)
+  over a 25 cm floor grid (auto-repeating loops 3x) plus an unprimed video prompt.md. Pass --diagnostics to also
+  write a separate author-only diagnostics.mp4 (jerk trails, contact dots, CoM plumb-line) not linked in prompt.md.`
 	if len(args) == 0 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
 	}
 	var pass []string
-	outDir, times, clip, size, asJSON := "", "", "", "960", false
+	outDir, times, clip, size, viewsOpt, loopCycles, sequenceOpt, videoFPSOpt := "", "", "", "480", "", "", "", "30"
+	asJSON, videoMode, wantDiagnostics := false, false, false
 	input := ""
+	sizeSet := false
 	for i := 0; i < len(args); i++ {
 		name, value, inline := strings.Cut(args[i], "=")
 		take := func() string {
@@ -79,6 +146,21 @@ func runMotionCritique(args []string) error {
 			times = take()
 		case "--size":
 			size = take()
+			sizeSet = true
+		case "--views":
+			viewsOpt = take()
+		case "--loop-cycles":
+			loopCycles = take()
+		case "--video-fps":
+			videoFPSOpt = take()
+		case "--video":
+			videoMode = true
+		case "--diagnostics":
+			wantDiagnostics = true
+		case "--sequence":
+			sequenceOpt = take()
+			videoMode = true
+			pass = append(pass, "--sequence", sequenceOpt)
 		case "--json":
 			asJSON = true
 		case "--clip":
@@ -95,18 +177,11 @@ func runMotionCritique(args []string) error {
 			}
 		}
 	}
-	if outDir == "" || input == "" {
-		return fmt.Errorf("motion critique: a clip or spec and --out-dir are required\n\n%s", usage)
+	if !sizeSet && !videoMode {
+		size = "960"
 	}
-	var moments []float64
-	var err error
-	if times != "" {
-		moments, err = parseFloatList(times)
-	} else {
-		moments, err = critiqueMomentsFor(input, clip)
-	}
-	if err != nil {
-		return err
+	if outDir == "" || (input == "" && sequenceOpt == "") {
+		return fmt.Errorf("motion critique: a clip, spec, or --sequence and --out-dir are required\n\n%s", usage)
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
@@ -116,6 +191,88 @@ func runMotionCritique(args []string) error {
 		return err
 	}
 	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+
+	// Third-person / stitched-sequence blind video critique mode (`--video` or `--sequence`)
+	if videoMode {
+		if viewsOpt == "" {
+			viewsOpt = "quad-2x2"
+		}
+		if loopCycles == "" && sequenceOpt == "" {
+			// Default to 3x loop concatenation for likely looping clips so seam hitches jump out
+			if strings.Contains(strings.ToLower(clip+" "+input), "loop") ||
+				strings.Contains(strings.ToLower(clip+" "+input), "walk") ||
+				strings.Contains(strings.ToLower(clip+" "+input), "idle") ||
+				strings.Contains(strings.ToLower(clip+" "+input), "run") {
+				loopCycles = "3"
+			} else {
+				loopCycles = "1"
+			}
+		}
+		videoPath := filepath.Join(absDir, "critique.mp4")
+		cmdArgs := append([]string{"motion", "preview"}, pass...)
+		cmdArgs = append(cmdArgs,
+			"--video", "--video-fps", videoFPSOpt,
+			"--views", viewsOpt,
+			"--clean", "--floor-grid", "--quiet",
+			"--size", size,
+			"--out", videoPath,
+		)
+		if loopCycles != "" && loopCycles != "1" {
+			cmdArgs = append(cmdArgs, "--loop-cycles", loopCycles)
+		}
+		if out, err := exec.Command(self, cmdArgs...).CombinedOutput(); err != nil {
+			return fmt.Errorf("motion critique --video: %w\n%s", err, out)
+		}
+		_ = os.Remove(strings.TrimSuffix(videoPath, ".mp4") + ".json")
+
+		diagPath := ""
+		if wantDiagnostics {
+			diagPath = filepath.Join(absDir, "diagnostics.mp4")
+			diagArgs := append([]string{"motion", "preview"}, pass...)
+			diagArgs = append(diagArgs,
+				"--video", "--video-fps", videoFPSOpt,
+				"--views", viewsOpt,
+				"--diagnostics", "--quiet",
+				"--size", size,
+				"--out", diagPath,
+			)
+			if loopCycles != "" && loopCycles != "1" {
+				diagArgs = append(diagArgs, "--loop-cycles", loopCycles)
+			}
+			if out, err := exec.Command(self, diagArgs...).CombinedOutput(); err != nil {
+				return fmt.Errorf("motion critique --diagnostics: %w\n%s", err, out)
+			}
+		}
+
+		promptPath := filepath.Join(absDir, "prompt.md")
+		prompt := fmt.Sprintf(videoCritiquePrompt, videoPath)
+		if err := os.WriteFile(promptPath, []byte(prompt), 0o644); err != nil {
+			return err
+		}
+		if asJSON {
+			res := map[string]any{"ok": true, "mode": "video", "video": videoPath, "views": viewsOpt, "prompt": promptPath}
+			if diagPath != "" {
+				res["diagnosticsVideo"] = diagPath
+			}
+			return writeJSON(res)
+		}
+		fmt.Printf("OK  video critique (%s) -> %s\n", viewsOpt, videoPath)
+		if diagPath != "" {
+			fmt.Printf("    author diagnostics -> %s (not referenced in prompt.md)\n", diagPath)
+		}
+		fmt.Printf("  Give %s to a fresh video-capable subagent. Do not tell it what changed.\n", promptPath)
+		return nil
+	}
+
+	var moments []float64
+	if times != "" {
+		moments, err = parseFloatList(times)
+	} else {
+		moments, err = critiqueMomentsFor(input, clip)
+	}
 	if err != nil {
 		return err
 	}

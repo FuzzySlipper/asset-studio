@@ -11,13 +11,21 @@ import {
   ArrowHelper,
   Bone,
   Box3,
+  BoxGeometry,
+  BufferGeometry,
   Color,
   CylinderGeometry,
   DirectionalLight,
+  EdgesGeometry,
+  Float32BufferAttribute,
   GridHelper,
   Group,
   HemisphereLight,
+  Line,
+  LineBasicMaterial,
+  LineSegments,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
   PerspectiveCamera,
   Quaternion,
@@ -31,6 +39,7 @@ import {
   type Material,
   type Object3D,
 } from 'three';
+import type { StationSpec } from './foundry-schemas.js';
 import { createCollisionChecker } from './collision.js';
 import {
   computeFpsEyePosition,
@@ -114,6 +123,8 @@ export const PREVIEW_VIEWS: Record<string, { azimuth: number; elevation: number;
 export const PREVIEW_VIEW_SETS: Record<string, string[]> = {
   turnaround: ['front', 'right', 'back', 'left'],
   'turnaround-8': ['front', 'three-quarter-right', 'right', 'back', 'left', 'three-quarter-left'],
+  quad: ['three-quarter-right', 'side', 'front', 'top'],
+  'quad-2x2': ['three-quarter-right', 'side', 'front', 'top'],
   'fps+side': ['fps', 'side'],
   'grip-proof': ['hand-eye', 'hand-palm', 'hand-fingers', 'hand-thumb', 'hand-back'],
   '2h-proof': ['fps', 'three-quarter-left', 'three-quarter-right', 'top'],
@@ -955,6 +966,16 @@ export interface GlbMotionPreviewOptions {
   renderer?: WebGLRenderer;
   /** Plain frames for an unprimed viewer: no title, labels, reticle, aim HUD, gizmos or grid. */
   clean?: boolean;
+  /** Keep the 25 cm floor grid visible even in `clean` mode (recommended for third-person video critique). */
+  keepFloorGrid?: boolean;
+  /** Lay 4 views at a single timestamp out in a 2x2 grid instead of a 4x1 strip. */
+  quadGrid?: boolean;
+  /** Optional `station-spec/1` wireframe/translucent proxies & contact rings rendered in the scene. */
+  station?: StationSpec;
+  /** Author-only motion diagnostics (jerk-colored trails, green/red foot contact dots, CoM plumb-line). Never shown when `clean` is true. */
+  diagnosticsOverlay?: boolean;
+  /** Optional pre-computed world bounds locking camera framing identically across all video frames. */
+  fixedBounds?: Box3;
   /** Optional second GLB asset for side-by-side or translucent overlay comparison. */
   reference?: {
     root: Object3D;
@@ -1120,6 +1141,229 @@ function measureObjectBounds(obj: Object3D): Box3 {
   return b;
 }
 
+function attachStationProxies(scene: Scene, station: StationSpec, clean: boolean): () => void {
+  const group = new Group();
+  group.name = '__station_proxies';
+  const geos: BufferGeometry[] = [];
+  const mats: Material[] = [];
+
+  for (const p of station.proxies ?? []) {
+    const geo =
+      p.shape === 'cylinder'
+        ? new CylinderGeometry(p.size[0] * 0.5, p.size[2] * 0.5, p.size[1], 16)
+        : new BoxGeometry(p.size[0], p.size[1], p.size[2]);
+    const color = new Color(p.color ?? '#94a3b8');
+    const fillMat = new MeshStandardMaterial({
+      color,
+      roughness: 0.7,
+      metalness: 0.1,
+      transparent: true,
+      opacity: clean ? 0.42 : 0.34,
+      depthWrite: false,
+    });
+    const mesh = new Mesh(geo, fillMat);
+    mesh.position.set(p.center[0], p.center[1], p.center[2]);
+    group.add(mesh);
+
+    const edgesGeo = new EdgesGeometry(geo);
+    const edgesMat = new LineBasicMaterial({ color, transparent: true, opacity: 0.85 });
+    const wire = new LineSegments(edgesGeo, edgesMat);
+    wire.position.copy(mesh.position);
+    group.add(wire);
+
+    geos.push(geo, edgesGeo);
+    mats.push(fillMat, edgesMat);
+  }
+
+  if (station.workSurface && !clean) {
+    const ws = station.workSurface;
+    const wsGeo = new BoxGeometry(ws.size[0], Math.max(0.01, ws.size[1]), ws.size[2]);
+    const wsEdges = new EdgesGeometry(wsGeo);
+    const wsMat = new LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.9 });
+    const wsWire = new LineSegments(wsEdges, wsMat);
+    wsWire.position.set(ws.center[0], ws.center[1], ws.center[2]);
+    group.add(wsWire);
+    geos.push(wsGeo, wsEdges);
+    mats.push(wsMat);
+  }
+
+  if (!clean && station.objectLocalContacts) {
+    const sGeo = new SphereGeometry(0.025, 10, 8);
+    const sMat = new MeshBasicMaterial({ color: 0x38bdf8, wireframe: true });
+    geos.push(sGeo);
+    mats.push(sMat);
+    for (const c of station.objectLocalContacts) {
+      const m = new Mesh(sGeo, sMat);
+      m.position.set(c.position[0], c.position[1], c.position[2]);
+      group.add(m);
+    }
+  }
+
+  scene.add(group);
+  return () => {
+    scene.remove(group);
+    for (const g of geos) g.dispose();
+    for (const m of mats) m.dispose();
+  };
+}
+
+function attachMotionDiagnosticsOverlay(
+  scene: Scene,
+  root: Object3D,
+  clip: AnimationClip | undefined,
+  evalTime: number,
+  floorY: number,
+): () => void {
+  const group = new Group();
+  group.name = '__motion_diagnostics';
+  const geos: BufferGeometry[] = [];
+  const mats: Material[] = [];
+
+  const findByPattern = (re: RegExp): Object3D | undefined => {
+    let hit: Object3D | undefined;
+    root.traverse((o) => {
+      if (!hit && o.name && re.test(o.name)) hit = o;
+    });
+    return hit;
+  };
+  const pelvis = findByPattern(/^(?:pelvis|mixamorig:?Hips|Hips)$/i);
+  const tracked: Array<{ node: Object3D; isFoot: boolean }> = [];
+  for (const [re, isFoot] of [
+    [/^(?:hand_l|mixamorig:?LeftHand|LeftHand)$/i, false],
+    [/^(?:hand_r|mixamorig:?RightHand|RightHand)$/i, false],
+    [/^(?:ball_l|foot_l|mixamorig:?LeftToeBase|mixamorig:?LeftFoot)$/i, true],
+    [/^(?:ball_r|foot_r|mixamorig:?RightToeBase|mixamorig:?RightFoot)$/i, true],
+  ] as const) {
+    const n = findByPattern(re);
+    if (n) tracked.push({ node: n, isFoot });
+  }
+
+  // CoM plumb-line from pelvis straight to floor
+  if (pelvis) {
+    const pp = pelvis.getWorldPosition(new Vector3());
+    const plumbGeo = new BufferGeometry().setFromPoints([pp, new Vector3(pp.x, floorY + 0.005, pp.z)]);
+    const plumbMat = new LineBasicMaterial({ color: 0xfacc15 });
+    group.add(new Line(plumbGeo, plumbMat));
+    const discGeo = new CylinderGeometry(0.055, 0.055, 0.004, 16);
+    const discMat = new MeshBasicMaterial({ color: 0xfacc15 });
+    const disc = new Mesh(discGeo, discMat);
+    disc.position.set(pp.x, floorY + 0.004, pp.z);
+    group.add(disc);
+    geos.push(plumbGeo, discGeo);
+    mats.push(plumbMat, discMat);
+  }
+
+  // Sample short history window [evalTime - 0.5s .. evalTime] for trails & foot-contact dots
+  if (clip && clip.duration > 1e-4 && tracked.length > 0) {
+    const saved = new Map<Object3D, { p: Vector3; q: Quaternion; s: Vector3 }>();
+    root.traverse((o) => saved.set(o, { p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone() }));
+    const mixer = new AnimationMixer(root);
+    mixer.clipAction(clip).play();
+    const steps = 16;
+    const windowSec = Math.min(0.55, clip.duration);
+    const dt = windowSec / Math.max(1, steps - 1);
+    const trails: Vector3[][] = tracked.map(() => []);
+
+    for (let i = 0; i < steps; i++) {
+      const ts = Math.max(0, evalTime - windowSec + i * dt);
+      mixer.setTime(Math.min(Math.max(0, clip.duration - 1e-5), ts));
+      root.updateMatrixWorld(true);
+      for (let ti = 0; ti < tracked.length; ti++) {
+        trails[ti].push(tracked[ti].node.getWorldPosition(new Vector3()));
+      }
+    }
+    mixer.stopAllAction();
+    for (const [o, st] of saved.entries()) {
+      o.position.copy(st.p);
+      o.quaternion.copy(st.q);
+      o.scale.copy(st.s);
+    }
+    root.updateMatrixWorld(true);
+
+    const dotGeo = new CylinderGeometry(0.045, 0.045, 0.008, 14);
+    geos.push(dotGeo);
+    for (let ti = 0; ti < tracked.length; ti++) {
+      const pts = trails[ti];
+      if (pts.length < 2) continue;
+      // Vertex-colored trail: cyan (smooth) -> amber -> red (high local acceleration)
+      const posArr: number[] = [];
+      const colArr: number[] = [];
+      const c = new Color();
+      for (let i = 0; i < pts.length; i++) {
+        posArr.push(pts[i].x, pts[i].y, pts[i].z);
+        let acc = 0;
+        if (i > 0 && i < pts.length - 1 && dt > 1e-5) {
+          const v1 = pts[i].clone().sub(pts[i - 1]).divideScalar(dt);
+          const v2 = pts[i + 1].clone().sub(pts[i]).divideScalar(dt);
+          acc = v2.sub(v1).length() / dt;
+        }
+        const heat = Math.min(1, acc / 25);
+        c.setRGB(0.15 + 0.85 * heat, 0.88 - 0.65 * heat, 0.92 * (1 - heat));
+        colArr.push(c.r, c.g, c.b);
+      }
+      const tGeo = new BufferGeometry();
+      tGeo.setAttribute('position', new Float32BufferAttribute(posArr, 3));
+      tGeo.setAttribute('color', new Float32BufferAttribute(colArr, 3));
+      const tMat = new LineBasicMaterial({ vertexColors: true });
+      group.add(new Line(tGeo, tMat));
+      geos.push(tGeo);
+      mats.push(tMat);
+
+      if (tracked[ti].isFoot) {
+        const cur = pts[pts.length - 1];
+        const prev = pts[pts.length - 2];
+        const nearFloor = cur.y - floorY <= 0.095;
+        if (nearFloor) {
+          const hSpeed = dt > 1e-5 ? Math.hypot(cur.x - prev.x, cur.z - prev.z) / dt : 0;
+          const sliding = hSpeed > 0.25;
+          const dotMat = new MeshBasicMaterial({ color: sliding ? 0xef4444 : 0x22c55e });
+          const dot = new Mesh(dotGeo, dotMat);
+          dot.position.set(cur.x, floorY + 0.006, cur.z);
+          group.add(dot);
+          mats.push(dotMat);
+        }
+      }
+    }
+  }
+
+  scene.add(group);
+  return () => {
+    scene.remove(group);
+    for (const g of geos) g.dispose();
+    for (const m of mats) m.dispose();
+  };
+}
+
+/**
+ * Computes unified bounding box for a GLB + optional clip across evenly sampled timestamps so
+ * `--video` renders keep a rock-steady locked camera across all frames.
+ */
+export function measureGlbClipBounds(root: Object3D, clip?: AnimationClip, samples = 16): Box3 {
+  const bounds = new Box3();
+  const saved = new Map<Object3D, { p: Vector3; q: Quaternion; s: Vector3 }>();
+  root.traverse((o) => saved.set(o, { p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone() }));
+  const mixer = clip ? new AnimationMixer(root) : null;
+  mixer?.clipAction(clip!).play();
+  const dur = Math.max(0, clip?.duration ?? 0);
+  const n = clip && dur > 1e-4 ? Math.max(2, samples) : 1;
+  for (let i = 0; i < n; i++) {
+    if (mixer && clip) {
+      const t = n > 1 ? (i / (n - 1)) * dur : 0;
+      mixer.setTime(i === n - 1 && dur > 1e-4 ? Math.max(0, dur - 1e-5) : t);
+    }
+    const b = measureObjectBounds(root);
+    if (!b.isEmpty()) bounds.union(b);
+  }
+  mixer?.stopAllAction();
+  for (const [o, st] of saved.entries()) {
+    o.position.copy(st.p);
+    o.quaternion.copy(st.q);
+    o.scale.copy(st.s);
+  }
+  root.updateMatrixWorld(true);
+  return bounds;
+}
+
 /**
  * Renders a zero-server labelled contact sheet for ANY animated or static GLB (Paracritter creature,
  * skeleton-only clip pack, or skinned mesh), with optional `side-by-side` paired exact-camera
@@ -1209,20 +1453,28 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
     }
   };
 
-  // Compute unified bounds across all timestamps so camera framing & scale stay locked 1:1
-  const bounds = new Box3();
-  for (const t of times) {
-    evalClipTime(primaryMixer, clip, t);
-    const b1 = measureObjectBounds(primaryGroup);
-    if (!b1.isEmpty()) bounds.union(b1);
-    if (ref) {
-      evalClipTime(refMixer, ref.clip, t);
-      const b2 = measureObjectBounds(refGroup);
-      if (!b2.isEmpty()) bounds.union(b2);
+  // Compute unified bounds across all timestamps (or use caller-provided fixedBounds for steady video framing)
+  const bounds = options.fixedBounds ? options.fixedBounds.clone() : new Box3();
+  if (bounds.isEmpty()) {
+    for (const t of times) {
+      evalClipTime(primaryMixer, clip, t);
+      const b1 = measureObjectBounds(primaryGroup);
+      if (!b1.isEmpty()) bounds.union(b1);
+      if (ref) {
+        evalClipTime(refMixer, ref.clip, t);
+        const b2 = measureObjectBounds(refGroup);
+        if (!b2.isEmpty()) bounds.union(b2);
+      }
+    }
+  }
+  if (options.station?.proxies) {
+    for (const p of options.station.proxies) {
+      bounds.expandByPoint(new Vector3(p.center[0] - p.size[0] * 0.5, p.center[1] - p.size[1] * 0.5, p.center[2] - p.size[2] * 0.5));
+      bounds.expandByPoint(new Vector3(p.center[0] + p.size[0] * 0.5, p.center[1] + p.size[1] * 0.5, p.center[2] + p.size[2] * 0.5));
     }
   }
   if (bounds.isEmpty()) bounds.set(new Vector3(-0.6, 0, -0.6), new Vector3(0.6, 1.4, 0.6));
-  // Anchor ground grid at exact y = 0 (creature-v1 floor invariant)
+  // Anchor ground grid at exact y = 0 (creature-v1 & humanoid floor invariant)
   const floorY = Math.min(0, bounds.min.y);
   const sphere = bounds.getBoundingSphere(new Sphere());
   const fov = 30;
@@ -1235,10 +1487,13 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
   const facing = new ArrowHelper(new Vector3(0, 0, 1), new Vector3(0, floorY + 0.004, 0), Math.max(0.35, sphere.radius * 0.55), 0xf0b429, 0.09, 0.055);
   scene.add(facing);
   if (options.clean) {
-    grid.visible = false;
+    grid.visible = options.keepFloorGrid === true;
     facing.visible = false;
   }
-  const removeBackdrop = options.clean ? addCleanBackdrop(scene, floorY) : null;
+  const removeBackdrop = options.clean && !options.keepFloorGrid ? addCleanBackdrop(scene, floorY) : null;
+  if (options.station) {
+    cleanups.push(attachStationProxies(scene, options.station, options.clean === true));
+  }
   const aimArrow = attachTemporaryAimArrow(options.mountedPropObject, options.weaponAimFrame);
   let weaponGizmo: WeaponRigGizmoHandle | null = null;
   if (options.showWeaponGizmos && !options.clean && options.mountedPropObject) {
@@ -1281,9 +1536,10 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
   const sheet = document.createElement('canvas');
 
   const isSideBySide = Boolean(ref && refMode === 'side-by-side');
-  const filmstrip = !isSideBySide && views.length === 1 && times.length > 1;
-  const cols = isSideBySide ? views.length * 2 : filmstrip ? Math.min(6, times.length) : views.length;
-  const rows = isSideBySide ? times.length : filmstrip ? Math.ceil(times.length / cols) : times.length;
+  const isQuadGrid = !isSideBySide && options.quadGrid === true && times.length === 1 && views.length === 4;
+  const filmstrip = !isSideBySide && !isQuadGrid && views.length === 1 && times.length > 1;
+  const cols = isSideBySide ? views.length * 2 : isQuadGrid ? 2 : filmstrip ? Math.min(6, times.length) : views.length;
+  const rows = isSideBySide ? times.length : isQuadGrid ? 2 : filmstrip ? Math.ceil(times.length / cols) : times.length;
   const width = cols * cellSize;
   const layout = resolveSheetLayout(options.clean === true, views, cellSize, defaultFpsCameraConfig(options.fpsCamera).aspect);
   const height = layout.header + rows * (layout.cellH + layout.label);
@@ -1508,6 +1764,10 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       weaponGizmo?.update(options.weaponRig, phases);
     }
     primaryGroup.updateMatrixWorld(true);
+    let removeDiag: (() => void) | null = null;
+    if (options.diagnosticsOverlay && !options.clean) {
+      removeDiag = attachMotionDiagnosticsOverlay(scene, root, clip, t, floorY);
+    }
     if (ref) {
       evalClipTime(refMixer, ref.clip, t);
       refGroup.updateMatrixWorld(true);
@@ -1526,11 +1786,12 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       } else {
         primaryGroup.visible = true;
         if (ref) refGroup.visible = true;
-        const row = filmstrip ? Math.floor(timeIdx / cols) : timeIdx;
-        const col = filmstrip ? timeIdx % cols : viewIdx;
+        const row = isQuadGrid ? Math.floor(viewIdx / 2) : filmstrip ? Math.floor(timeIdx / cols) : timeIdx;
+        const col = isQuadGrid ? viewIdx % 2 : filmstrip ? timeIdx % cols : viewIdx;
         renderCell(row, col, t, view, ref ? 'overlay' : 'primary', primaryLabel, '#fbbf24');
       }
     });
+    removeDiag?.();
   });
 
   // Restore scene state & dispose temporary resources

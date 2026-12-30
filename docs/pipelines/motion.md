@@ -3,6 +3,7 @@
 ## Playbook
 
 - **Full First-Person (FPS) & Weapon Rig Authoring Guide (agent handoff):** [`docs/motion/fps-authoring.md`](../motion/fps-authoring.md)
+- **Third-Person Parahuman Motion Foundry (Steps 1–2 — verifier, SOMA/SMPL-X bridge, 2×2 video critique, Kimodo):** [`docs/motion/foundry.md`](../motion/foundry.md)
 - **Base range-limited control spec (`motion-spec/1`):** [`docs/motion/authoring-v1.md`](../motion/authoring-v1.md)
 
 ### Fitted MetaHuman characters
@@ -61,6 +62,7 @@ studio motion bake     <spec.motion.json> --rig mpfb-123 --skeleton-only --refer
 
 ## Dev Log
 
+- 2026-12-29: Landed Motion Foundry Steps 1–2 (`docs/motion/foundry.md`, thread `den-01MB2CE1XDVVH0KKNHCZRZPYRP`): upgraded humanoid `audit-glb` with 8-weight CPU-skinned zoned foot penetration (`heel`/`forefoot`/`toe`), travel-relative stance foot-slip, $C^0/C^1/C^2$ loop velocity-cliff detection, impact-window-aware smoothness/HF diagnostics, and 4-stage drift attribution (reproduced Chaos `Walk` `bodyskin v15333` `-82.4 mm` at `0.367 s` and `ball_l` `3.332 -> 0.821 m/s` seam cliff); added canonical `SOMA-30` (`src/retarget/soma-30.ts`), `SOMA-77` BVH, and `SMPL-X` → `mpfb-123` retargeter with non-destructive additive `motion-spec/1` deltas, upper-body masking, and extended single-clock `motion-marks/1` (`lantern.bvh` retargeted onto Chaos `man.glb` at `1.5°` max spike / `-1.7 mm` skinned foot min; MotionBricks `Chair_0_slow_L.soma.json` at `14.0°` max spike / `-15.5 mm` foot min with parent-relative 4-bone spine splitting eliminating 180° yaw flips); upgraded `studio motion preview`/`critique` with `quad-2x2` MP4, 25 cm floor grid, wireframe `station-spec/1` proxies, `--sequence` / `--loop-cycles`, and author-only `--diagnostics` overlay; added stateless `workers/py/motion_kimodo/` (`gpu-lab` + Colab manifest runner), `studio motion generate` Best-of-$N$ ranker, and Blacksmith + Customer starter specs under `docs/motion/specs/foundry/`.
 - 2026-12-26: Shared the first-person key selection routine with character packing. For the five demo clips sampled at 60 Hz, Balanced had at most 0.83 mm of world joint drift across four actors at both mesh levels. Blink and mouth keys stayed exact. Packed clips retain their original bind and duration.
 - 2026-12-26: The character study now labels its two Game GLB profiles Full body and FPS limbs. The five mesh budgets keep one bind per profile. The comparison pairs the source with the selected budget on a shared clock for testing poses.
 - 2026-12-26: Preserve reference rest transforms on matching MPFB rigs and carry unkeyed palm joints with the wrist. Reopened 76 first-person clips on each of three builds. Worst middle knuckle displacement was 0.47 mm and finger axis error was 0.13 degrees over 39,930 hand samples at 60 Hz. This measures joints only. Weapon contact needs a separate grip test.

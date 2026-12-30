@@ -29,6 +29,11 @@ import {
   type CreatureProofSheetRequest,
 } from './creature-audit.js';
 import {
+  auditHumanoidClip,
+  type HumanoidAuditThresholds,
+  type HumanoidClipAuditMetrics,
+} from './humanoid-audit.js';
+import {
   buildCanonicalMixamo22Skeleton,
   extractSkeletonFromGlbScene,
   MIXAMO_22_BONE_SPECS,
@@ -81,6 +86,8 @@ export interface ClipAuditSummary {
   antipodalFlips: number;
   /** Scale-normalized creature audit metrics (populated when `targetRig` is a `creature-v1` profile). */
   creature?: CreatureClipAuditMetrics;
+  /** Zoned skinned-foot, C1 loop seam, smoothness, and root-motion metrics (populated for humanoid profiles). */
+  humanoid?: HumanoidClipAuditMetrics;
 }
 
 export interface AuditGlbReport {
@@ -152,6 +159,12 @@ export interface AuditGlbOptions {
   boneAliases?: Readonly<Record<string, string>>;
   /** Optional hook receiving deterministic side + 3/4 proof-sheet camera/frame plans per creature clip. */
   proofSheetHook?: (req: CreatureProofSheetRequest) => void | Promise<void>;
+  /** Optional declared impact timestamps (seconds) excluded from humanoid jerk/HF tremor penalties. */
+  impactTimesSec?: number[];
+  /** Optional humanoid audit threshold overrides. */
+  humanoidThresholds?: Partial<HumanoidAuditThresholds>;
+  /** Escalate calibrated humanoid smoothness/HF warnings to errors. */
+  strictHumanoid?: boolean;
 }
 
 interface RawGlbDoc {
@@ -499,8 +512,22 @@ export async function auditGlbAnimation(
       Math.abs(rootEulerDeg[1]) < 10 &&
       Math.abs(rootEulerDeg[2]) < 10;
     const heightBounds = profile.expectedRest.hipsHeightBoundsM;
+    // Check geometric uprightness (head/chest above hips along +Y) in addition to hips quaternion,
+    // because MPFB2 `pelvis` has a non-identity local bind roll even when the character is upright.
+    let spineUpright = hipsWorldRotDeg < 15;
+    if (!spineUpright) {
+      const upperNode =
+        matchedBones.get('head') ??
+        matchedBones.get('mixamorig:Head') ??
+        matchedBones.get('spine_04') ??
+        matchedBones.get('spine_03');
+      if (upperNode) {
+        const upVec = upperNode.getWorldPosition(new Vector3()).sub(hipsWorldPos);
+        if (upVec.lengthSq() > 1e-4 && upVec.normalize().y > 0.85) spineUpright = true;
+      }
+    }
     const hipsUprightWorld =
-      hipsWorldRotDeg < 15 &&
+      spineUpright &&
       (facingDotZ === null || facingDotZ >= 0.5) &&
       (!heightBounds || (hipsRestY >= heightBounds[0] && hipsRestY <= heightBounds[1]));
 
@@ -564,9 +591,10 @@ export async function auditGlbAnimation(
 
   // ── 3. Per-Joint Rest-Pose Orientation Divergence ─────────────────────────────────────────
   let refBones: Bone[] = [];
+  let refLoadedAsset: Awaited<ReturnType<typeof loadGlbAsset>> | undefined;
   if (options.referenceGlbBuffer) {
-    const refLoaded = await loadGlbAsset(options.referenceGlbBuffer, { skipTextures: true });
-    const refExt = extractSkeletonFromGlbScene(refLoaded.scene, refLoaded.skeletons, refLoaded.animations);
+    refLoadedAsset = await loadGlbAsset(options.referenceGlbBuffer, { skipTextures: true });
+    const refExt = extractSkeletonFromGlbScene(refLoadedAsset.scene, refLoadedAsset.skeletons, refLoadedAsset.animations);
     if (refExt) refBones = refExt.skeleton.bones;
   }
   if (refBones.length === 0 && targetRig === 'mixamo-22') {
@@ -1121,6 +1149,7 @@ export async function auditGlbAnimation(
     }
 
     let creatureClipMetrics: CreatureClipAuditMetrics | undefined;
+    let humanoidClipMetrics: HumanoidClipAuditMetrics | undefined;
     if (isCreature && creatureBody) {
       creatureClipMetrics = await auditCreatureClip(
         clip,
@@ -1138,6 +1167,24 @@ export async function auditGlbAnimation(
           thresholds: options.creatureThresholds,
           boneAliases: options.boneAliases,
           proofSheetHook: options.proofSheetHook,
+        },
+        issues,
+      );
+    } else if (!isCreature) {
+      humanoidClipMetrics = auditHumanoidClip(
+        {
+          clip,
+          scene: loaded.scene,
+          skinnedMeshes: loaded.skinnedMeshes,
+          referenceScene: refLoadedAsset?.scene,
+          referenceSkinnedMeshes: refLoadedAsset?.skinnedMeshes,
+          restoreSceneRest,
+          fps,
+          loopChecked,
+          clipSpeedMps: options.clipSpeedMps,
+          impactTimesSec: options.impactTimesSec,
+          thresholds: options.humanoidThresholds,
+          strictHumanoid: options.strictHumanoid,
         },
         issues,
       );
@@ -1163,6 +1210,7 @@ export async function auditGlbAnimation(
       worstSpikeTime,
       antipodalFlips,
       creature: creatureClipMetrics,
+      humanoid: humanoidClipMetrics,
     });
   }
 

@@ -50,8 +50,14 @@ type motionPreviewJob struct {
 	Grip             map[string]any `json:"grip,omitempty"`
 	WeaponRig        map[string]any `json:"weaponRig,omitempty"`
 	ShowWeaponGizmos bool           `json:"showWeaponGizmos,omitempty"`
-	Clean            bool           `json:"clean,omitempty"`
-	Socket           map[string]any `json:"socket,omitempty"`
+	Clean              bool           `json:"clean,omitempty"`
+	KeepFloorGrid      bool           `json:"keepFloorGrid,omitempty"`
+	QuadGrid           bool           `json:"quadGrid,omitempty"`
+	Station            map[string]any `json:"station,omitempty"`
+	DiagnosticsOverlay bool           `json:"diagnosticsOverlay,omitempty"`
+	LoopCycles         int            `json:"loopCycles,omitempty"`
+	Sequence           map[string]any `json:"sequence,omitempty"`
+	Socket             map[string]any `json:"socket,omitempty"`
 	MuzzleAxis       []float64      `json:"muzzleAxis,omitempty"`
 	AnchorDoc        map[string]any `json:"anchorDoc,omitempty"`
 	AnchorAt         *float64       `json:"anchorAt,omitempty"`
@@ -348,6 +354,9 @@ func runMotionPreview(args []string) error {
 		"--ref-clip": true, "-ref-clip": true,
 		"--ref-mode": true, "-ref-mode": true,
 		"--packs": true, "-packs": true,
+		"--station": true, "-station": true,
+		"--sequence": true, "-sequence": true,
+		"--loop-cycles": true, "-loop-cycles": true,
 		"--timeout": true, "-timeout": true,
 		"--video-fps": true, "-video-fps": true,
 	}
@@ -359,6 +368,11 @@ func runMotionPreview(args []string) error {
 	fpsContextFlag := fs.String("fps-context", "", "Optional per-project fps-context/1 JSON (camera, characterGlb/recipeJson, weaponGlb/weaponRig, socket)")
 	clipName := fs.String("clip", "", "Clip name inside --glb (defaults to first animation clip)")
 	clean := fs.Bool("clean", false, "Plain frames for a critic: no title, labels, reticle, aim HUD, gizmos or grid (see `studio motion critique`)")
+	floorGrid := fs.Bool("floor-grid", false, "Keep the 25 cm floor grid visible even with --clean (for third-person video critique)")
+	stationArg := fs.String("station", "", "Optional station-spec/1 JSON path or built-in ID (anvil_work|chair_table|crate_2h|workbench_standing)")
+	sequencePath := fs.String("sequence", "", "Optional motion-sequence/1 JSON file to stitch clips in --video mode")
+	loopCycles := fs.Int("loop-cycles", 1, "Repeat clip N times sequentially in --video mode (e.g. 3 for loop-seam critique)")
+	diagnosticsOverlay := fs.Bool("diagnostics", false, "Author-only overlay: jerk trails, green/red foot contact dots, and CoM plumb-line (never shown in --clean)")
 	showSkeleton := fs.Bool("skeleton", false, "Overlay/force articulated bone-capsule rig visualization in GLB preview mode")
 	labelFlag := fs.String("label", "", "Optional primary label badge in GLB preview mode")
 	refLabelFlag := fs.String("ref-label", "", "Optional reference label badge in GLB preview mode")
@@ -663,35 +677,82 @@ func runMotionPreview(args []string) error {
 		defer func() { _ = os.RemoveAll(framesDir) }()
 	}
 
+	var stationDoc map[string]any
+	if s := strings.TrimSpace(*stationArg); s != "" {
+		if b, err := os.ReadFile(s); err == nil {
+			if err := json.Unmarshal(b, &stationDoc); err != nil {
+				return fmt.Errorf("motion preview --station %s: %w", s, err)
+			}
+		} else if builtin := builtinStationSpecMap(s); builtin != nil {
+			stationDoc = builtin
+		} else {
+			return fmt.Errorf("motion preview --station %q: not a file or built-in station (anvil_work|chair_table|crate_2h|workbench_standing)", s)
+		}
+	}
+	var sequenceDoc map[string]any
+	if s := strings.TrimSpace(*sequencePath); s != "" {
+		b, err := os.ReadFile(s)
+		if err != nil {
+			return fmt.Errorf("motion preview --sequence %s: %w", s, err)
+		}
+		if err := json.Unmarshal(b, &sequenceDoc); err != nil {
+			return fmt.Errorf("motion preview --sequence %s: %w", s, err)
+		}
+		if glbAbs == "" {
+			if seqGlb, ok := sequenceDoc["glb"].(string); ok && strings.TrimSpace(seqGlb) != "" {
+				resolved := seqGlb
+				if !filepath.IsAbs(resolved) {
+					resolved = filepath.Join(filepath.Dir(s), resolved)
+				}
+				if abs, err := filepath.Abs(resolved); err == nil {
+					glbAbs = abs
+				}
+			}
+		}
+	}
+
+	isQuad := false
+	for _, v := range views {
+		if v == "quad" || v == "quad-2x2" {
+			isQuad = true
+		}
+	}
+
 	dataRoot := filepath.Join(repoRoot, "packages", "parahuman-data")
 	job := motionPreviewJob{
-		Spec:             spec,
-		Clip:             strings.TrimSpace(*clipName),
-		ShowSkeleton:     *showSkeleton,
-		Label:            strings.TrimSpace(*labelFlag),
-		RefLabel:         strings.TrimSpace(*refLabelFlag),
-		Recipe:           recipeDoc,
-		Preset:           *preset,
-		Surface:          *surface,
-		Quality:          *quality,
-		Times:            times,
-		Views:            views,
-		CellSize:         *cellSize,
-		Title:            *title,
-		FocusBone:        *focusBone,
-		PropPreset:       propPreset,
-		Grip:             gripDoc,
-		WeaponRig:        weaponRigDoc,
-		ShowWeaponGizmos: *weaponGizmos,
-		Clean:            *clean,
-		Socket:           socketDoc,
-		MuzzleAxis:       muzzleAxisVec,
-		AnchorDoc:        anchorDoc,
-		AnchorAt:         anchorAt,
-		AnchorAtMark:     anchorAtMark,
-		VideoMode:        videoMode,
-		VideoFPS:         *videoFPS,
-		ResultURL:        baseURL + "/result",
+		Spec:               spec,
+		Clip:               strings.TrimSpace(*clipName),
+		ShowSkeleton:       *showSkeleton,
+		Label:              strings.TrimSpace(*labelFlag),
+		RefLabel:           strings.TrimSpace(*refLabelFlag),
+		Recipe:             recipeDoc,
+		Preset:             *preset,
+		Surface:            *surface,
+		Quality:            *quality,
+		Times:              times,
+		Views:              views,
+		CellSize:           *cellSize,
+		Title:              *title,
+		FocusBone:          *focusBone,
+		PropPreset:         propPreset,
+		Grip:               gripDoc,
+		WeaponRig:          weaponRigDoc,
+		ShowWeaponGizmos:   *weaponGizmos,
+		Clean:              *clean,
+		KeepFloorGrid:      *floorGrid,
+		QuadGrid:           isQuad,
+		Station:            stationDoc,
+		DiagnosticsOverlay: *diagnosticsOverlay,
+		LoopCycles:         *loopCycles,
+		Sequence:           sequenceDoc,
+		Socket:             socketDoc,
+		MuzzleAxis:         muzzleAxisVec,
+		AnchorDoc:          anchorDoc,
+		AnchorAt:           anchorAt,
+		AnchorAtMark:       anchorAtMark,
+		VideoMode:          videoMode,
+		VideoFPS:           *videoFPS,
+		ResultURL:          baseURL + "/result",
 	}
 	if videoMode {
 		job.FrameUploadURL = baseURL + "/frame"
@@ -701,9 +762,9 @@ func runMotionPreview(args []string) error {
 	} else {
 		job.PacksURL = baseURL + "/packs/"
 		job.ParahumanDataURL = baseURL + "/parahuman-data/"
-		if characterGlbAbs != "" {
-			job.CharacterGlbURL = baseURL + "/character.glb"
-		}
+	}
+	if characterGlbAbs != "" {
+		job.CharacterGlbURL = baseURL + "/character.glb"
 	}
 	if propAbs != "" {
 		job.PropURL = baseURL + "/prop.glb"

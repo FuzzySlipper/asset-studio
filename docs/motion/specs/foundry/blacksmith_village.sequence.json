@@ -1,0 +1,13 @@
+{
+  "schema": "motion-sequence/1",
+  "name": "Blacksmith_Village_Chain",
+  "stationId": "anvil_work",
+  "fps": 30,
+  "segments": [
+    { "clip": "Blacksmith_Hammer_In", "loops": 1, "blendSec": 0.0, "rootAlign": "chain" },
+    { "clip": "Blacksmith_Hammer_Loop_A", "loops": 2, "blendSec": 0.16, "rootAlign": "in_place" },
+    { "clip": "Blacksmith_Hammer_Loop_B", "loops": 1, "blendSec": 0.18, "rootAlign": "in_place" },
+    { "clip": "Blacksmith_Interrupt_Ack", "loops": 1, "blendSec": 0.16, "rootAlign": "in_place" },
+    { "clip": "Blacksmith_Hammer_Out", "loops": 1, "blendSec": 0.18, "rootAlign": "chain" }
+  ]
+}
