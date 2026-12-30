@@ -48,7 +48,42 @@ node preview.mjs "$PEOPLE" "$OUT/lower" "$OUT/lower.html"
 3. `generate.ts` writes [Foundry](../../../../docs/motion/foundry.md) `soma-motion/1` takes at 30 Hz, with Y-up metres and global xyzw quaternions. Study-specific `marks` in those source files are **frame indices**. They drive the chair fitter. The exported `motion-marks/1` events are **seconds**, and the lean cue precedes a 35 mm fitted pelvis rise.
 4. `fit.ts` and `contacts.ts` adapt each take to the loaded bind. They use fitted arm and leg lengths, foot surfaces, a pelvic support patch, the character's finger closures and Parahuman twist/helper rules. A long planted turn can be split into two supports with a short foot adjustment while the other foot bears weight. The hands are directed toward the thighs. Finger contact and cloth dynamics remain approximate. This fitted chair solve is specific to these bodies. The shared SOMA importer can consume the same source takes independently.
 
-## Measurements and limitations
+## Check turn and landing slip
+
+Measure the whole sequence, including the frames before and after the shoe is fully planted. `verify.ts` skins the actual boot vertices at every sample. Each vertex gets its own horizontal origin when it enters a height band and loses that origin when it leaves. The largest displacement of one continuously low vertex anywhere in the take is the drift for that band. This works independently of the predicted labels and the fitted clip's declared locks. The estimator assumes the stationary floor of this study. It cannot establish contact force.
+
+For a comparison, preserve the original `*.motions.glb` and `*.motions.marks.json` in a separate `BEFORE` directory. Use identical take names and timing. Build the new bank as above. Pass both directories to the player to switch versions at the same time. Choose **Feet** for a 5 cm grid. Watch the right boot of **Man, −55°, slow, R lead** at 2.0–2.4 s. Focus the timeline and use the left and right arrow keys to step by 1/60 s.
+
+```sh
+IDS=man,keeper,maid,woman
+node preview.mjs "$PEOPLE" "$OUT/bank" "$OUT/compare.html" "$IDS" "$BEFORE"
+mkdir -p "$OUT/audit"
+for id in man keeper maid woman; do
+  ../../../../bin/studio motion audit-glb "$OUT/bank/$id.motions.glb" --reference-rig "$PEOPLE/$id.glb" --target-rig mpfb-123 --fps 60 --json > "$OUT/audit/$id.json"
+done
+node "$OUT/verify.mjs" "$PEOPLE" "$OUT/bank" "$IDS" 60 "$OUT/audit"
+mv "$OUT/bank/report.json" "$OUT/report60.json"
+node "$OUT/verify.mjs" "$PEOPLE" "$OUT/bank" "$IDS" 120
+```
+
+The optional audit directory pairs each take with Studio's highest inferred slip speed on the same sample clock. At that instant, `inferred.atPeak` checks how far the patch of vertices within 3 mm of the floor in **both** samples moved together. A null movement means no shared vertices. The CLI also reports `humanoid.foot.contactAtPeakSlide`, including travel-relative RMS speed to catch rotation when opposed movements cancel in the mean. Studio's broader zone estimate and warning thresholds stay intact. A zone can include the raised part of a rolling boot.
+
+### Same 48 takes before and after the rolling contact solve
+
+The inputs are the archived `75fe76b` takes. `swing.ts` estimates the part of each fitted sole bearing on the ground halfway between adjacent poses. It compensates for rotation about that patch, and redistributes remaining horizontal travel and heading change over the airborne portion of the step. It keeps the full support anchors and uses the existing height curve. The following are maxima over all 48 takes at 60 Hz.
+
+| Continuous height band | Original drift | Corrected drift |
+| --- | ---: | ---: |
+| 1 mm | 46.4 mm | 2.6 mm |
+| 3 mm | 68.4 mm | 4.2 mm |
+| 6 mm | 115.4 mm | 6.1 mm |
+| 15 mm | 119.0 mm | 52.1 mm |
+
+The median 3 mm result went from 30.1 to 2.0 mm. At 120 Hz the worst was 68.4 vs 4.3 mm. All 48 improved even in the 1 mm band. At the original peak warning, 41 of 48 takes had at least 3 mm of coherent patch movement in one 60 Hz interval. After correction, at each take's new peak, 44 had under 1.9 mm of coherent movement and four had no shared low vertices. Studio still flagged all 48, with a maximum inferred stance drift of 30.5 mm. Treat that as a request to inspect the roll or landing. The largest main-joint step at 60 Hz rose slightly from 9.99° to 10.39°. Check the motion as well as the floor.
+
+At the revised peaks, the 3 mm patch RMS speed was at or below 45 mm/s in 32 cases, above 45 through 110 mm/s in 11 and above 110 mm/s in one. Four peaks had no shared low material to assess. These are comparisons at the detector's chosen times, not a classification of each entire clip. For example, on the corrected man / +55° slow left-lead turn the detector peaked at 2 s with the lowest point of the suspect shoe 10.8 mm above ground.
+
+## Original measurements and limitations at `75fe76b`
 
 On den-agents, generating and writing 12 takes took 2.2–3.1 s after session and source initialization, using two inference threads. An independent rerun produced identical take files. No GPU or model is required for playback.
 

@@ -80,7 +80,7 @@ export async function actor(file: string, pack: string) {
       hand = bone('hand_' + s);
     const leg = 22 + k * 4,
       shoulder = 10 + k * 6;
-    const soleHeight = sole(mesh, s);
+    const surface = sole(mesh, s);
     const upper = point(thigh).distanceTo(point(calf)),
       lower = point(calf).distanceTo(point(foot));
     return {
@@ -94,7 +94,7 @@ export async function actor(file: string, pack: string) {
       leg,
       shoulder,
       clavicle: bone('clavicle_' + s),
-      soleHeight,
+      surface,
       upper,
       lower,
     };
@@ -206,7 +206,7 @@ export async function actor(file: string, pack: string) {
   }
   function bake(sequence: Sequence, name: string, seatHeight: number) {
     const { frames, marks } = sequence;
-    const paths = sides.map((s) => footPath(frames, s.leg + 2, scale, s.soleHeight));
+    const paths = sides.map((s) => footPath(frames, s.leg + 2, scale, s.surface));
     // Leave room for the haunches behind the hips and for the shins
     // ahead of the seat pan, even on a short-legged fitted body.
     const shift = new V(0, 0, 0.118);

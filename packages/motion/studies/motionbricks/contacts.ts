@@ -1,3 +1,4 @@
+import { rollingStep, rollBetween } from './swing.ts';
 import { Vector3 as V, Quaternion as Q, type SkinnedMesh } from 'three';
 import { flat, yaw, angle, type Pose } from './soma.ts';
 import { SOMA_30_JOINT_NAMES, SOMA_30_USD_REST_GLOBAL_QUATS } from '../../src/retarget/soma-30.ts';
@@ -37,7 +38,7 @@ export function sole(mesh: SkinnedMesh, side: string) {
     if (name === 'foot_' + side) heel.push(new V().fromBufferAttribute(position, i).sub(ankle));
     if (name === 'ball_' + side) toe.push(new V().fromBufferAttribute(position, i).sub(ball));
   }
-  return (foot: Q, tip: Q) => {
+  const height = (foot: Q, tip: Q) => {
     const up = new V(0, 1, 0).applyQuaternion(foot.clone().invert());
     const tipUp = new V(0, 1, 0).applyQuaternion(tip.clone().invert());
     const offset = ball.clone().sub(ankle).dot(up);
@@ -46,9 +47,10 @@ export function sole(mesh: SkinnedMesh, side: string) {
     for (const p of toe) lowest = Math.min(lowest, p.dot(tipUp) + offset);
     return -lowest;
   };
+  return { height, roll: rollingStep(heel, toe, ball.clone().sub(ankle)) };
 }
 
-export function footPath(frames: Pose[], joint: number, scale: number, soleHeight: ReturnType<typeof sole>) {
+export function footPath(frames: Pose[], joint: number, scale: number, surface: ReturnType<typeof sole>) {
   const samples = frames.map((f, i) => {
     const foot = delta(f, joint),
       toe = delta(f, joint + 1);
@@ -87,7 +89,7 @@ export function footPath(frames: Pose[], joint: number, scale: number, soleHeigh
     while (i < samples.length && samples[i].planted) i++;
     if (i - from >= 4) locks.push({ from, to: i - 1 });
   }
-  return { locks, samples, soleHeight, scale };
+  return { locks, samples, soleHeight: surface.height, scale, roll: surface.roll };
 }
 
 type Foot = ReturnType<typeof footPath>;
@@ -185,6 +187,10 @@ export function plant(feet: Foot[], roots: V[]) {
         const mean = flex[i - 1].clone().slerp(flex[i + 1], 0.5);
         shoe.toe.copy(shoe.foot).multiply(flex[i].clone().slerp(mean, 0.55));
       }
+    });
+    rollBetween(aligned, 0, anchors[0].from, foot.roll, true);
+    for (let i = 1; i < anchors.length; i++) rollBetween(aligned, anchors[i - 1].to, anchors[i].from, foot.roll);
+    aligned.forEach(({ at, shoe, lift }) => {
       at.y = soleHeight(shoe.foot, shoe.toe) + lift;
     });
     return { locks, targets: aligned.map((f) => f.at), samples: aligned.map((f) => f.shoe) };

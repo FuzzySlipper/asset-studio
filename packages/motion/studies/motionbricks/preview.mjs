@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 
-const [models, packs, destination, ids = 'man,keeper,maid,woman'] = process.argv.slice(2);
+const [models, packs, destination, ids = 'man,keeper,maid,woman', earlier] = process.argv.slice(2);
 const actors = {};
 const data = (file) => gzipSync(readFileSync(file), { level: 2 }).toString('base64');
 for (const id of ids.split(',')) {
@@ -11,6 +11,7 @@ for (const id of ids.split(',')) {
   actors[id] = {
     body: data(resolve(models, id + '.glb')),
     pack: data(resolve(packs, id + '.motions.glb')),
+    earlier: earlier ? data(resolve(earlier, id + '.motions.glb')) : undefined,
     clips: JSON.parse(readFileSync(resolve(packs, id + '.motions.marks.json'))).clips,
   };
 }

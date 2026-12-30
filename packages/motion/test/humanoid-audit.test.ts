@@ -358,8 +358,48 @@ describe('Step 1 humanoid audit calibration & foundry schemas', () => {
     );
     expect(badMetrics.foot.maxFootSlideMmPerSec).toBeGreaterThan(200);
     expect(badMetrics.foot.maxStanceDriftMm).toBeGreaterThan(100);
+    // The fixture floats 4 mm above the plane. Keep the broad warning,
+    // but never report lack of material evidence as zero measured slip.
+    expect(badMetrics.foot.contactAtPeakSlide).toEqual({
+      heightMm: 3, vertices: 0, meanTranslationMm: null, rmsSpeedMmPerSec: null,
+    });
     expect(badIssues.some((i) => i.code === 'humanoid-foot-slide' && i.severity === 'error')).toBe(true);
     expect(badIssues.some((i) => i.code === 'humanoid-jitter-pop' && i.severity === 'error')).toBe(true);
+  });
+
+  it('compares only persistent low vertices and subtracts treadmill travel at the peak', () => {
+    const { root, mesh } = buildSkinnedHumanoidFixture();
+    // Put both soles 1 mm above ground. The boot moves backwards at
+    // 1 m/s in a clip played with 0.85 m/s of forward travel.
+    const clip = new AnimationClip('walk', 1, [
+      new VectorKeyframeTrack('foot_l.position', [0, 1], [0, -0.383, 0, 0, -0.383, -1]),
+      new VectorKeyframeTrack('foot_r.position', [0, 1], [0, -0.383, 0, 0, -0.383, -1]),
+    ]);
+    const metrics = auditHumanoidClip({
+      clip, scene: root, skinnedMeshes: [mesh], restoreSceneRest: () => {},
+      fps: 30, loopChecked: false, clipSpeedMps: 0.85,
+    }, []);
+    expect(metrics.foot.contactAtPeakSlide?.vertices).toBe(3);
+    expect(metrics.foot.contactAtPeakSlide?.meanTranslationMm).toBeCloseTo(5, 2);
+    expect(metrics.foot.contactAtPeakSlide?.rmsSpeedMmPerSec).toBeCloseTo(150, 1);
+  });
+
+  it('keeps rotation visible even when motion at opposite ends of the sole cancels', () => {
+    const { root, mesh } = buildSkinnedHumanoidFixture();
+    const positions = mesh.geometry.attributes.position;
+    for (let i = 0; i < positions.count; i++) {
+      positions.setY(i, 0.001);
+      positions.setZ(i, (i % 3 - 1) * 0.07);
+    }
+    const clip = new AnimationClip('Pivot', 1, [
+      makeQuatTrack('foot_r', [0, 1], (t) => new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 2 * t)),
+    ]);
+    const { foot } = auditHumanoidClip({
+      clip, scene: root, skinnedMeshes: [mesh], restoreSceneRest: () => {},
+      fps: 30, loopChecked: false,
+    }, []);
+    expect(foot.contactAtPeakSlide?.meanTranslationMm).toBeCloseTo(0, 2);
+    expect(foot.contactAtPeakSlide?.rmsSpeedMmPerSec).toBeGreaterThan(100);
   });
 
   it('tracks separate per-zone drift anchors across heel->forefoot->toe roll without false boot-length drift', () => {

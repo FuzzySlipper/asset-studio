@@ -6,6 +6,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 type Entry = {
   body: string;
   pack: string;
+  earlier?: string;
   clips: {
     name: string;
     duration: number;
@@ -19,6 +20,8 @@ const people = $<HTMLSelectElement>('people'),
   takes = $<HTMLSelectElement>('takes'),
   timeline = $<HTMLInputElement>('time');
 const host = $('stage');
+const version = $<HTMLSelectElement>('version');
+version.hidden = !Object.values(actors).every((actor) => actor.earlier);
 const scene = new T.Scene(),
   camera = new T.PerspectiveCamera(31, 1, 0.05, 70);
 const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -65,6 +68,26 @@ grid.material.transparent = true;
 grid.material.opacity = 0.17;
 grid.position.y = 0.0007;
 scene.add(grid);
+// Square five-centimetre cells, with a heavier line every fifth cell.
+const tile = document.createElement('canvas');
+tile.width = tile.height = 256;
+const tileCtx = tile.getContext('2d')!;
+tileCtx.fillStyle = '#516065';
+tileCtx.fillRect(0, 0, 256, 256);
+tileCtx.fillStyle = '#acc9cb';
+for (let i = 0; i < 5; i++) {
+  tileCtx.fillRect(Math.round((i * 256) / 5), 0, i ? 2 : 4, 256);
+  tileCtx.fillRect(0, Math.round((i * 256) / 5), 256, i ? 2 : 4);
+}
+const texture = new T.CanvasTexture(tile);
+texture.wrapS = texture.wrapT = T.RepeatWrapping;
+// Put the scale on the floor itself so it survives depth precision
+// differences and shadow rendering on the hardware preview.
+texture.colorSpace = T.SRGBColorSpace;
+texture.repeat.set(54 / 0.25, 54 / 0.25);
+const plain = floor.material;
+const ruled = new T.MeshStandardMaterial({ map: texture, roughness: 1 });
+let closeView = false;
 const chair = new T.Group();
 scene.add(chair);
 const seat = Object.values(actors)[0].clips[0].stationAnchors.seatHeightM;
@@ -108,8 +131,13 @@ function followTarget(t: number) {
   // Frame the actor and chair together, even when a diagonal approach
   // starts three metres from the seat. Leave manual orbit and zoom alone.
   const target = fixed ? new T.Vector3(0, 0.9, 0.92) : actor.clone().lerp(fixedTarget, 0.48);
+  // At the chair, keep the floor stationary so camera motion can't hide skating.
+  if (closeView) {
+    const follow = T.MathUtils.smoothstep(actor.distanceTo(fixedTarget), 0.45, 1.1);
+    target.set(0, 0.2, 0.65).lerp(actor.setY(0.2), follow);
+  }
   const distance = Math.max(0, actor.distanceTo(fixedTarget) - 0.4);
-  camera.zoom = fixed ? 0.77 : 1 / (1 + distance * 0.22);
+  camera.zoom = closeView ? 1 : fixed ? 0.77 : 1 / (1 + distance * 0.22);
   camera.updateProjectionMatrix();
   camera.position.add(target.clone().sub(controls.target));
   controls.target.copy(target);
@@ -193,13 +221,21 @@ function playClip() {
   }
   seek(0);
 }
-const cache = new Map<string, [T.Group, T.AnimationClip[]]>();
+const cache = new Map<string, [T.Group, T.AnimationClip[], T.AnimationClip[]?]>();
+function selectVersion(id: string) {
+  const [, current, previous] = cache.get(id)!;
+  clips = current.map((c) => (version.value === 'earlier' ? (previous?.find((p) => p.name === c.name) ?? c) : c));
+}
 async function choose(id: string) {
   const prior = takes.value;
   const entry = actors[id];
   people.value = id;
   if (!cache.has(id)) {
-    const [body, pack] = await Promise.all([decode(entry.body), decode(entry.pack)]);
+    const [body, pack, previous] = await Promise.all([
+      decode(entry.body),
+      decode(entry.pack),
+      entry.earlier && decode(entry.earlier),
+    ]);
     body.scene.traverse((o) => {
       if (o instanceof T.Mesh) {
         o.castShadow = true;
@@ -207,7 +243,7 @@ async function choose(id: string) {
         o.frustumCulled = false;
       }
     });
-    cache.set(id, [body.scene, pack.animations]);
+    cache.set(id, [body.scene, pack.animations, previous ? previous.animations : undefined]);
   }
   if (people.value !== id) return;
   if (character) {
@@ -215,7 +251,8 @@ async function choose(id: string) {
     scene.remove(character);
     idle = undefined;
   }
-  [character, clips] = cache.get(id)!;
+  [character] = cache.get(id)!;
+  selectVersion(id);
   scene.add(character);
   mixer = new T.AnimationMixer(character);
   takes.replaceChildren();
@@ -236,6 +273,23 @@ function pause(stopped: boolean) {
 for (const id in actors) people.add(new Option(id[0].toUpperCase() + id.slice(1), id));
 people.onchange = () => choose(people.value);
 takes.onchange = playClip;
+version.onchange = () => {
+  if (!cache.has(people.value)) return;
+  const time = clock,
+    finish = stopAtEnd;
+  selectVersion(people.value);
+  playClip();
+  stopAtEnd = finish;
+  seek(Math.min(time, clip.duration));
+};
+timeline.onkeydown = (e) => {
+  if (!clip || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  e.preventDefault();
+  pause(true);
+  looping = false;
+  const frame = Math.round(60 * clock) + (e.key === 'ArrowRight' ? 1 : -1);
+  seek(T.MathUtils.clamp(frame / 60, 0, clip.duration));
+};
 timeline.oninput = () => {
   pause(true);
   looping = false;
@@ -258,7 +312,11 @@ $('toggle').onclick = () => {
 $<HTMLSelectElement>('speed').onchange = (e) => (speed = Number((e.target as HTMLSelectElement).value));
 function view(side: string) {
   controls.target.copy(fixedTarget);
-  if (side === 'side') camera.position.set(4.15, 1.38, 0.4);
+  closeView = side === 'feet';
+  grid.visible = !closeView;
+  floor.material = closeView ? ruled : plain;
+  if (closeView) camera.position.copy(fixedTarget).add(new T.Vector3(-0.52, 0.84, 1.56));
+  else if (side === 'side') camera.position.set(4.15, 1.38, 0.4);
   else if (side === 'front') camera.position.set(0, 1.55, 4.6);
   else if (side === 'fixed') camera.position.set(5.45, 2.8, 4.2);
   else camera.position.set(3.32, 2.0, 2.93);

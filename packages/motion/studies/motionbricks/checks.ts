@@ -4,6 +4,8 @@ import { Quaternion as Q, Vector3 as V } from 'three';
 import { correct, encode } from './model.ts';
 import { plant } from './contacts.ts';
 import { heading, joints, place, pose, rotation6d, yaw } from './soma.ts';
+import { surfaceTrace } from './surface.ts';
+import { rollBetween, rollingStep } from './swing.ts';
 
 function frame(z: number) {
   const rest = joints.map(() => new V(0, 0.1, 0));
@@ -48,6 +50,7 @@ test('a planted turn lifts the turning foot only after the other foot supports i
   const feet = [0, 1].map((k) => ({
     scale: 1,
     soleHeight: () => 0.09,
+    roll: () => new V(),
     locks: [{ from: k * 10, to: 74 }],
     samples: roots.map((_, i) => ({
       foot: yaw(k === 0 && i < 18 ? 1.2 : 0),
@@ -74,6 +77,7 @@ test('a short low swivel between distinct supports also clears the floor', () =>
   const feet = [0, 1].map((k) => ({
     scale: 1,
     soleHeight: () => 0.09,
+    roll: () => new V(),
     locks: k
       ? [{ from: 0, to: 74 }]
       : [
@@ -92,4 +96,48 @@ test('a short low swivel between distinct supports also clears the floor', () =>
   assert.ok(left.targets[27].y > 0.13);
   assert.equal(right.targets[27].y, 0.09);
   assert.ok(left.samples[27].foot.angleTo(yaw(0.6)) < 1e-6);
+});
+
+test('same-point displacement distinguishes a slide from a low flyby and a change of support', () => {
+  const trace = surfaceTrace(3);
+  for (let i = 0; i < 4; i++) {
+    // A stays in contact for only the first and last frame. B moves
+    // 9 mm just off the floor, C skates 3 mm per frame on the floor.
+    trace.sample(0, { x: i * 0.1, y: i === 0 || i === 3 ? 0 : 0.05, z: 0 }, i / 60, 'L');
+    trace.sample(1, { x: 0, y: 0.012, z: i * 0.009 }, i / 60, 'L');
+    trace.sample(2, { x: i * 0.003, y: 0.0002, z: 0 }, i / 60, 'L');
+    trace.endFoot(i / 60, 'L');
+  }
+  const peaks = trace.result().drift.map((b) => b.peak?.mm);
+  assert.deepEqual(peaks, [9, 9, 9, 27]);
+  assert.equal(trace.at(0.033, 'L')?.points, 1);
+  assert.equal(trace.at(0.033, 'L')?.movementMm, 3);
+  assert.equal(trace.at(0, 'L')?.movementMm, null);
+});
+
+test('rolling translation cancels the motion of the bearing toe, not the ankle', () => {
+  const ball = new V(0, -0.05, 0.15);
+  const toe = new V(0, -0.02, 0.05);
+  const step = rollingStep([new V(0, -0.01, -0.04)], [toe], ball);
+  const a = { foot: new Q(), toe: new Q() };
+  const b = { foot: new Q().setFromAxisAngle(new V(1, 0, 0), 0.21), toe: yaw(0.12) };
+  const p = ball.clone().add(toe);
+  const offset = step(a, b);
+  const after = ball.clone().applyQuaternion(b.foot).add(toe.clone().applyQuaternion(b.toe)).add(offset);
+  assert.ok(offset.length() > 0.001);
+  assert.ok(Math.hypot(p.x - after.x, p.z - after.z) < 1e-7);
+});
+
+test('keeps the anchors and clearance while transferring travel into swing', () => {
+  const keys = [0, 0.001, 0.015, 0.04, 0.033, 0.012, 0.001, 0].map((lift, i) => ({
+    lift,
+    at: new V(i * 0.05, 0, i * 0.012),
+    shoe: { foot: yaw(i * 0.16), toe: yaw(i * 0.16) },
+  }));
+  const original = keys.map((k) => k.at.clone());
+  rollBetween(keys, 0, 7, () => new V());
+  for (const i of [0, 1]) assert.ok(keys[i].at.distanceTo(original[0]) < 1e-7);
+  for (const i of [6, 7]) assert.ok(keys[i].at.distanceTo(original[7]) < 1e-7);
+  assert.equal(keys[3].lift, 0.04);
+  assert.ok(keys[7].shoe.foot.angleTo(yaw(1.12)) < 1e-7);
 });

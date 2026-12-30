@@ -63,13 +63,22 @@ export interface HumanoidFootAuditSummary {
   /** Estimated or explicit ground travel speed used for relative foot-slip calculation (m/s). */
   travelSpeedMps: number;
   travelMode: 'stationary' | 'root_motion' | 'in_place_treadmill' | 'explicit';
-  /** Maximum flat-stance travel-relative horizontal foot slip (mm/s). */
+  /** Largest travel-relative speed of an inferred support zone's centroid (mm/s). */
   maxFootSlideMmPerSec: number;
   /** 95th-percentile flat-stance travel-relative horizontal foot slip (mm/s). */
   p95FootSlideMmPerSec: number;
   worstSlideTimeSec?: number;
   worstSlideSide?: 'L' | 'R';
   worstSlideZone?: FootSupportZone;
+  /** Independent check at the peak interval on the same foot. A rolling
+   * boot can move its zone centroid while the lowest material stays put.
+   * No shared low vertices means unknown movement, never a zero reading. */
+  contactAtPeakSlide?: {
+    heightMm: number;
+    vertices: number;
+    meanTranslationMm: number | null;
+    rmsSpeedMmPerSec: number | null;
+  };
   /** Worst cumulative horizontal drift during any single continuous planted stance (mm). */
   maxStanceDriftMm: number;
   /** Minimum lowest-foot clearance above y=0 across the clip (mm, >0 flags floating). */
@@ -556,6 +565,12 @@ export function auditHumanoidClip(
   restoreEval();
   const { bindings, vertices: footVerts } = resolveSkinBinding(evalRoot, evalMeshes);
   const measurementSource: 'skinned' | 'joints' = footVerts.length > 0 ? 'skinned' : 'joints';
+  // Track the same material on both sides of each interval. Keep only the
+  // previous pose and per-foot sums. Travel is estimated after sampling.
+  const contactHeight = 0.003;
+  const previousFoot = footVerts.map(() => new Vector3(0, Infinity, 0));
+  const emptyPair = () => ({ count: 0, dx: 0, dz: 0, squared: 0 });
+  const pairs = { L: Array.from({ length: frameCount }, emptyPair), R: Array.from({ length: frameCount }, emptyPair) };
 
   // Resolve tracked end-effector nodes on evalRoot
   const eeNodes = new Map<string, Object3D>();
@@ -684,13 +699,25 @@ export function auditHumanoidClip(
         R: { heel: { x: 0, z: 0, count: 0 }, forefoot: { x: 0, z: 0, count: 0 }, toe: { x: 0, z: 0, count: 0 } },
       };
 
-      for (const fv of footVerts) {
+      for (let vi = 0; vi < footVerts.length; vi++) {
+        const fv = footVerts[vi];
         const b = bindings[fv.meshIdx];
         worldV.set(0, 0, 0);
         for (const inf of fv.influences) {
           tmpV.copy(fv.bindPos).applyMatrix4(b.skinMats[inf.boneIndex]);
           worldV.addScaledVector(tmpV, inf.weight);
         }
+        const prior = previousFoot[vi];
+        if (prior.y <= contactHeight && worldV.y <= contactHeight) {
+          const pair = pairs[fv.side][f];
+          const dx = worldV.x - prior.x;
+          const dz = worldV.z - prior.z;
+          pair.count++;
+          pair.dx += dx;
+          pair.dz += dz;
+          pair.squared += dx * dx + dz * dz;
+        }
+        prior.copy(worldV);
         const sum = zoneSum[fv.side][fv.zone];
         sum.x += worldV.x;
         sum.z += worldV.z;
@@ -857,6 +884,7 @@ export function auditHumanoidClip(
   let worstSlideTimeSec: number | undefined;
   let worstSlideSide: 'L' | 'R' | undefined;
   let worstSlideZone: FootSupportZone | undefined;
+  let worstSlideFrame = 0;
   let maxStanceDriftMm = 0;
 
   const footContacts: { left: FootContactInterval[]; right: FootContactInterval[] } = {
@@ -986,6 +1014,7 @@ export function auditHumanoidClip(
               worstSlideTimeSec = r3(times[f]);
               worstSlideSide = side;
               worstSlideZone = slipZone;
+              worstSlideFrame = f;
             }
           }
         }
@@ -1173,13 +1202,33 @@ export function auditHumanoidClip(
     });
   }
 
+  let contactAtPeakSlide: HumanoidFootAuditSummary['contactAtPeakSlide'];
+  let evidence = '';
+  if (measurementSource === 'skinned' && worstSlideSide) {
+    const pair = pairs[worstSlideSide][worstSlideFrame];
+    const heightMm = contactHeight * 1000;
+    const vertices = pair.count;
+    if (vertices) {
+      const dx = pair.dx / vertices, dz = pair.dz / vertices;
+      const movement = Math.hypot(dx + travelVx * dt, dz + travelVz * dt);
+      // Keep rotation about the patch centre visible even when opposite
+      // edges move in different directions and their mean cancels out.
+      const variance = Math.max(0, pair.squared / vertices - dx * dx - dz * dz);
+      const rmsSpeedMmPerSec = r1(Math.sqrt(variance + movement * movement) * 1000 / dt);
+      contactAtPeakSlide = { heightMm, vertices, meanTranslationMm: r3(movement * 1000), rmsSpeedMmPerSec };
+      evidence = `. At that instant ${vertices} vertices stayed within ${heightMm} mm of the floor with RMS speed ${rmsSpeedMmPerSec} mm/s`;
+    } else {
+      contactAtPeakSlide = { heightMm, vertices, meanTranslationMm: null, rmsSpeedMmPerSec: null };
+      evidence = `. No vertex stayed within ${heightMm} mm of the floor across both samples`;
+    }
+  }
   if (maxSlideMmPerSec > thresh.slideFailMmPerSec) {
     issues.push({
       severity: failSev,
       code: 'humanoid-foot-slide',
       clip: clip.name,
       joint: `${worstSlideSide ?? ''}.${worstSlideZone ?? 'foot'}`,
-      message: `Planted foot slides ${r1(maxSlideMmPerSec)} mm/s (p95 ${r1(percentile(slipSamplesMmPerSec, 95))} mm/s, max stance drift ${r1(maxStanceDriftMm)} mm) on ${worstSlideSide}.${worstSlideZone} at t=${worstSlideTimeSec}s`,
+      message: `Inferred support zone moves ${r1(maxSlideMmPerSec)} mm/s (p95 ${r1(percentile(slipSamplesMmPerSec, 95))} mm/s, max stance drift ${r1(maxStanceDriftMm)} mm) on ${worstSlideSide}.${worstSlideZone} at t=${worstSlideTimeSec}s${evidence}`,
     });
   } else if (maxSlideMmPerSec > thresh.slideWarnMmPerSec) {
     issues.push({
@@ -1187,7 +1236,7 @@ export function auditHumanoidClip(
       code: 'humanoid-foot-slide',
       clip: clip.name,
       joint: `${worstSlideSide ?? ''}.${worstSlideZone ?? 'foot'}`,
-      message: `Planted foot slides ${r1(maxSlideMmPerSec)} mm/s on ${worstSlideSide}.${worstSlideZone} at t=${worstSlideTimeSec}s`,
+      message: `Inferred support zone moves ${r1(maxSlideMmPerSec)} mm/s on ${worstSlideSide}.${worstSlideZone} at t=${worstSlideTimeSec}s${evidence}`,
     });
   }
 
@@ -1259,6 +1308,7 @@ export function auditHumanoidClip(
       worstSlideTimeSec,
       worstSlideSide,
       worstSlideZone,
+      contactAtPeakSlide,
       maxStanceDriftMm: r1(maxStanceDriftMm),
       minClearanceMm: Number.isFinite(minClearanceMm) ? r1(minClearanceMm) : 0,
       footContacts,

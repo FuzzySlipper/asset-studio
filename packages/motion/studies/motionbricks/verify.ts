@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { AnimationMixer, LoopOnce, Quaternion, Vector3, type SkinnedMesh } from 'three';
+import { surfaceTrace } from './surface.ts';
 import { loadGlbAsset } from '../../src/pack-loader.ts';
 
 const load = (dir: string, name: string) => loadGlbAsset(new Uint8Array(readFileSync(resolve(dir, name))).buffer);
@@ -58,7 +59,12 @@ async function verify(bodies: string, dir: string, id: string) {
   const sample = skinSampler(body);
   const main = body.skeleton.bones.filter((b) => b.userData.kind === 'main');
   const ankles = ['foot_l', 'foot_r'].map((n) => body.skeleton.getBoneByName(n)!);
+  // Optional: pair the study's direct measurement with the shared audit,
+  // run on this same rig and sample clock.
+  const studio = auditDir ? JSON.parse(readFileSync(resolve(auditDir, id + '.json'), 'utf8')).clips : [];
   return animations.map((clip) => {
+    const surface = surfaceTrace(body.geometry.attributes.position.count);
+    const inferred = studio.find((c: { name: string }) => c.name === clip.name)?.humanoid?.foot;
     const info = meta.find((row) => row.name === clip.name)!;
     const event = (n: string) => info.events.find((e) => e.name === n)!.time;
     const h = info.stationAnchors.seatHeightM;
@@ -83,7 +89,7 @@ async function verify(bodies: string, dir: string, id: string) {
       pan = 0,
       back = 0;
     const gaps: number[] = [];
-    const intervals = Math.round(clip.duration * 60);
+    const intervals = Math.round(clip.duration * rate);
     for (let i = 0; i <= intervals; i++) {
       const t = (clip.duration * i) / intervals;
       mixer.setTime(t);
@@ -103,6 +109,7 @@ async function verify(bodies: string, dir: string, id: string) {
         const span = supports[k].find((s) => s.startSec <= t + 0.0001 && t <= s.endSec + 0.0001);
         for (const v of feet[k]) {
           const p = sample(v);
+          surface.sample(v, p, t, k ? 'R' : 'L');
           y = Math.min(y, p.y);
           if (span && p.y < 0.006) {
             if (!active.has(v)) active.set(v, p.clone());
@@ -110,6 +117,7 @@ async function verify(bodies: string, dir: string, id: string) {
             patch = Math.max(patch, Math.hypot(p.x - start.x, p.z - start.z));
           } else active.delete(v);
         }
+        surface.endFoot(t, k ? 'R' : 'L');
         low = Math.min(low, y);
         if (span) {
           hover = Math.max(hover, y);
@@ -139,6 +147,14 @@ async function verify(bodies: string, dir: string, id: string) {
     mixer.stopAllAction();
     return {
       body: id,
+      sampleRate: rate,
+      surface: surface.result(),
+      inferred: inferred && {
+        maxDriftMm: inferred.maxStanceDriftMm,
+        peakMmPerSec: inferred.maxFootSlideMmPerSec,
+        p95MmPerSec: inferred.p95FootSlideMmPerSec,
+        atPeak: surface.at(inferred.worstSlideTimeSec, inferred.worstSlideSide),
+      },
       clip: clip.name,
       seconds: +clip.duration.toFixed(3),
       minFootMm: mm(low),
@@ -154,11 +170,20 @@ async function verify(bodies: string, dir: string, id: string) {
     };
   });
 }
-const [bodies, dir, ids = 'man,keeper,maid,woman'] = process.argv.slice(2);
+const [bodies, dir, ids = 'man,keeper,maid,woman', hz = '60', auditDir] = process.argv.slice(2);
+const rate = Number(hz);
 const rows = [];
 for (const id of ids.split(',')) {
   const group = await verify(bodies, dir, id);
-  console.table(group);
+  console.table(
+    group.map(({ clip, surface, minFootMm, maxLowPointXZMm, maxStepDeg }) => ({
+      clip,
+      minFootMm,
+      maxLowPointXZMm,
+      wholeClip3mm: surface.drift[1].peak?.mm,
+      maxStepDeg,
+    })),
+  );
   rows.push(...group);
 }
 writeFileSync(resolve(dir, 'report.json'), JSON.stringify(rows, null, 2));
