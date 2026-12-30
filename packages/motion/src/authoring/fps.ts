@@ -374,7 +374,7 @@ export function cameraBearingToModelPoint(
 
 // ---- Held Weapon / Prop Mounting ---------------------------------------------------------------
 
-export type FpsPropPresetId = 'none' | 'sword' | 'pistol' | 'rifle' | 'axe' | 'dagger';
+export type FpsPropPresetId = 'none' | 'sword' | 'pistol' | 'rifle' | 'axe' | 'dagger' | 'hammer' | 'tongs';
 
 export interface FpsPropMountConfig {
   preset: FpsPropPresetId;
@@ -422,6 +422,26 @@ export function defaultFpsPropConfig(preset: FpsPropPresetId = 'sword'): FpsProp
         gripRotationDeg: [18, 0, 0],
         offHandSocket: [0, -0.14, 0],
         tipOffset: [0, 0.56, 0.07],
+      };
+    case 'hammer':
+      return {
+        preset,
+        hand: 'R',
+        lengthM: 0.38,
+        gripOffset: [0, 0, 0],
+        gripRotationDeg: [14, 0, 0],
+        offHandSocket: [0, -0.08, 0],
+        tipOffset: [0, 0.30, 0.064],
+      };
+    case 'tongs':
+      return {
+        preset,
+        hand: 'L',
+        lengthM: 0.44,
+        gripOffset: [0, 0, 0],
+        gripRotationDeg: [12, 0, 0],
+        offHandSocket: [0, 0.06, 0],
+        tipOffset: [0, 0.36, 0],
       };
     case 'dagger':
       return {
@@ -571,6 +591,47 @@ export function buildFpsWeaponProxy(config: FpsPropMountConfig): Group {
     head.name = 'head';
     head.position.set(0, 0.48 * scale, 0.045);
     g.add(haft, head);
+  } else if (config.preset === 'hammer') {
+    const scale = L / 0.38;
+    const haft = new Mesh(new CylinderGeometry(0.014, 0.017, 0.35 * scale, 10), woodMat);
+    haft.name = 'haft';
+    haft.position.set(0, 0.14 * scale, 0);
+    const head = new Mesh(new BoxGeometry(0.044, 0.048, 0.105 * scale), darkMetalMat);
+    head.name = 'head';
+    head.position.set(0, 0.30 * scale, 0.008 * scale);
+    const face = new Mesh(new CylinderGeometry(0.024, 0.024, 0.016 * scale, 12), steelMat);
+    face.name = 'face';
+    face.rotation.x = Math.PI * 0.5;
+    face.position.set(0, 0.30 * scale, 0.062 * scale);
+    const peen = new Mesh(new BoxGeometry(0.042, 0.018, 0.032 * scale), darkMetalMat);
+    peen.name = 'peen';
+    peen.position.set(0, 0.30 * scale, -0.056 * scale);
+    g.add(haft, head, face, peen);
+  } else if (config.preset === 'tongs') {
+    const scale = L / 0.44;
+    const reinA = new Mesh(new CylinderGeometry(0.007, 0.007, 0.30 * scale, 8), steelMat);
+    reinA.name = 'rein_a';
+    reinA.position.set(-0.011, 0.09 * scale, 0);
+    reinA.rotation.z = -0.04;
+    const reinB = new Mesh(new CylinderGeometry(0.007, 0.007, 0.30 * scale, 8), steelMat);
+    reinB.name = 'rein_b';
+    reinB.position.set(0.011, 0.09 * scale, 0);
+    reinB.rotation.z = 0.04;
+    const boss = new Mesh(new CylinderGeometry(0.014, 0.014, 0.018, 10), brassMat);
+    boss.name = 'pivot';
+    boss.rotation.x = Math.PI * 0.5;
+    boss.position.set(0, 0.24 * scale, 0);
+    const jawA = new Mesh(new BoxGeometry(0.010, 0.11 * scale, 0.020), steelMat);
+    jawA.name = 'jaw_a';
+    jawA.position.set(-0.012, 0.305 * scale, 0);
+    const jawB = new Mesh(new BoxGeometry(0.010, 0.11 * scale, 0.020), steelMat);
+    jawB.name = 'jaw_b';
+    jawB.position.set(0.012, 0.305 * scale, 0);
+    const stockMat = new MeshStandardMaterial({ color: 0xea580c, emissive: 0x7c2d12, metalness: 0.45, roughness: 0.45 });
+    const stock = new Mesh(new BoxGeometry(0.016, 0.10 * scale, 0.016), stockMat);
+    stock.name = 'hot_stock';
+    stock.position.set(0, 0.345 * scale, 0);
+    g.add(reinA, reinB, boss, jawA, jawB, stock);
   } else if (config.preset === 'dagger') {
     const scale = L / 0.34;
     const hilt = new Mesh(new CylinderGeometry(0.013, 0.014, 0.11, 10), woodMat);

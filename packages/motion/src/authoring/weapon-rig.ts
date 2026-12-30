@@ -702,6 +702,10 @@ export function defaultWeaponAimFrame(preset: FpsPropPresetId | string = 'rifle'
       return { origin: [0, 0.06, 0], axis: [0, 0, 1], up: [0, 1, 0], muzzle: [0, 0.065, lengthM ?? 0.68] };
     case 'axe':
       return { origin: [0, 0, 0], axis: [0, 1, 0], up: [0, 0, 1], muzzle: [0, lengthM ?? 0.56, 0.07] };
+    case 'hammer':
+      return { origin: [0, 0, 0], axis: [0, 1, 0], up: [0, 0, 1], muzzle: [0, lengthM ?? 0.30, 0.064] };
+    case 'tongs':
+      return { origin: [0, 0, 0], axis: [0, 1, 0], up: [0, 0, 1], muzzle: [0, lengthM ?? 0.36, 0] };
     case 'dagger':
       return { origin: [0, 0, 0], axis: [0, 1, 0], up: [0, 0, 1], muzzle: [0, lengthM ?? 0.26, 0] };
     case 'sword':

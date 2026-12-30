@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|physics|physics-audit|finish|merge|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -60,6 +60,10 @@ func runMotion(args []string) error {
            [--station SPEC|ID] [--finger-rig weapon-rig.json] [--additive-spec tweak.motion.json] [--upper-body]
            [--model kimodo-soma-rp|kimodo-soma-seed] [--seeds 1,2,3,4] [--host gpu-lab|local] [--colab-out DIR] [--ingest-result DIR] [--critique-out DIR] [--json]
       Generate Best-of-N SOMA-77 takes via Kimodo (gpu-lab, local, or Colab manifest), retarget via canonical SOMA -> mpfb-123, rank with Step 1 humanoid audit, and promote the winner.
+  capture (<video.mp4|webm|mov> | --from-smpl-npz FILE | --ingest-result DIR) --out <clip.glb> [--host colab|gpu-lab|local] [--colab-host colab-bake]
+          [--start SEC] [--end SEC] [--fps 30] [--clip-name NAME] [--static-cam] [--smooth-hz 8.0] [--align-facing +Z] [--yaw-offset DEG]
+          [--reference-rig char.glb] [--station ID] [--loop] [--root-offset x,y,z] [--hand-pin SPEC] [--finger-rig R.json] [--finger-rig-l L.json] [--critique-out DIR] [--json]
+      Extract world-grounded SMPL-X motion from monocular video via GVHMR, convert to soma-motion/1, retarget, finish, and optionally render a 2x2 critique MP4.
   physics-audit <clip.glb|.bvh|.npz|.soma.json> [--clip NAME] [--fps 30] [--mass-kg 75] [--station ID] [--impact-times t1,t2] [--out audit.json] [--json]
       Run CPU MuJoCo inverse dynamics (mj_inverse) to diagnose airborne residuals, friction-cone violations, ZMP balance margin, and peak joint torques.
   physics <clip.npz|.bvh|.soma.json|.glb> [--out tracked.glb] [--out-dir DIR] [--mode protomotions|mujoco-pd] [--reference-rig char.glb]
@@ -71,7 +75,7 @@ func runMotion(args []string) error {
       Retarget an existing animated GLB onto Parahuman, measure controls, and simplify to motion-spec/1 (optionally camera-space staged for FPS).
   compare <spec.motion.json> --ref <clip.glb> [--clip NAME] [--fps 30] [--preset P] [--json]
       Compare an authored spec against a reference GLB clip; report end-effector drift (mm) and control diffs.
-  grip [<weapon.glb>] [--prop sword|pistol|rifle|axe|dagger] [--recipe sword|axe|dagger|pistol|pistol-fire|rifle|longarm|shotgun|staff|torch|fist|relaxed|open]
+  grip [<weapon.glb>] [--prop sword|pistol|rifle|axe|dagger|hammer|tongs] [--recipe sword|axe|dagger|pistol|pistol-fire|rifle|longarm|shotgun|staff|torch|fist|relaxed|open]
        [--hand R|L] [--flip] [--flip-edge] [--roll DEG] [--pitch DEG] [--slide M] [--depth M] [--stop guard|butt|mid|trigger]
        [--pick x,y,z] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--weapon-rig in.weapon-rig.json] [--recipe-json parahuman.json] [--rig-glb character.glb]
        [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-weapon-rig weapon-rig.json] [--out-glb grip.glb] [--proof sheet.png] [--weapon-gizmos]
@@ -125,6 +129,9 @@ func runMotion(args []string) error {
 	}
 	if sub == "generate" {
 		return runMotionGenerate(subArgs)
+	}
+	if sub == "capture" {
+		return runMotionCapture(subArgs)
 	}
 	if sub == "physics-audit" {
 		return runMotionPhysicsAudit(subArgs)
@@ -263,7 +270,7 @@ func runMotion(args []string) error {
 		eyeHeight := fs.Float64("eye-height", 0, "Explicit model-space FPS camera eye height in metres")
 		eyeOffsetStr := fs.String("eye-offset", "", "Model-space FPS eye offset in metres: x,y,z")
 		fpsOffsetStr := fs.String("fps-offset", "", "Body-to-camera FPS offset in metres: right,up,forward (e.g. 0,-0.4,-0.28)")
-		propPreset := fs.String("prop", "none", "Optional held weapon proxy (sword|pistol|rifle|axe|dagger) or .glb path (validate --fps)")
+		propPreset := fs.String("prop", "none", "Optional held weapon proxy (sword|pistol|rifle|axe|dagger|hammer|tongs) or .glb path (validate --fps)")
 		weaponRigPath := fs.String("weapon-rig", "", "Optional weapon-rig/1 JSON sidecar (validate --fps)")
 		gripPath := fs.String("grip", "", "Optional grip.json socket file (validate --fps)")
 		socketJSONPath := fs.String("socket-json", "", "Optional game socket JSON file or inline JSON (validate --fps)")
@@ -724,7 +731,7 @@ func runMotion(args []string) error {
 		fs := flag.NewFlagSet("motion weapon-init", flag.ExitOnError)
 		outPath := fs.String("out", "", "Write editable weapon-rig/1 metadata sidecar JSON")
 		outShort := fs.String("o", "", "Alias for --out")
-		propPreset := fs.String("prop", "", "Optional procedural weapon proxy preset (sword|pistol|rifle|axe|dagger)")
+		propPreset := fs.String("prop", "", "Optional procedural weapon proxy preset (sword|pistol|rifle|axe|dagger|hammer|tongs)")
 		recipe := fs.String("recipe", "", "Weapon recipe (axe|sword|dagger|staff|pistol|rifle|longarm|shotgun)")
 		handSide := fs.String("hand", "R", "Primary hand side (R|L)")
 		handleAxisStr := fs.String("handle-axis", "", "Explicit handle axis (+Y|x,y,z)")
@@ -828,7 +835,7 @@ func runMotion(args []string) error {
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion grip", flag.ExitOnError)
-		propPreset := fs.String("prop", "", "Procedural weapon proxy preset (sword|pistol|rifle|axe|dagger)")
+		propPreset := fs.String("prop", "", "Procedural weapon proxy preset (sword|pistol|rifle|axe|dagger|hammer|tongs)")
 		recipe := fs.String("recipe", "", "Grip recipe (sword|axe|dagger|pistol|pistol-fire|rifle|longarm|shotgun|staff|torch|fist|relaxed|open)")
 		recipeJSON := fs.String("recipe-json", "", "Optional parahuman.json character recipe file (solves against character's actual body/hand proportions)")
 		rigGLB := fs.String("rig-glb", "", "Optional exported rigged character .glb (solves directly against its exact hand mesh & skeleton)")
@@ -1324,7 +1331,7 @@ func runMotion(args []string) error {
 		for _, k := range []string{
 			"out", "clip", "rename", "reference-rig", "rig",
 			"loop-blend-sec", "loop-travel", "hub-in", "hub-out", "hub-blend-sec",
-			"hand-pin", "two-hand-lock", "prop-carry", "root-offset", "finger-rig", "station", "marks", "fps",
+			"hand-pin", "two-hand-lock", "prop-carry", "root-offset", "finger-rig", "finger-rig-l", "station", "marks", "fps",
 		} {
 			takes["--"+k], takes["-"+k] = true, true
 		}
@@ -1350,7 +1357,8 @@ func runMotion(args []string) error {
 		twoHandLock := fs.String("two-hand-lock", "", "Lock off-hand relative to primary hand: R:0.72..1.80[|ref=0.80][|blend=0.14]")
 		propCarry := fs.String("prop-carry", "", "Rigid two-hand box carry solver: [box:w,h,d@x,y,z|]grab=0.78|lift=0.94..1.66|carry=0,0.92,0.34[|pad=0.035]")
 		rootOffset := fs.String("root-offset", "", "Optional constant world root translation offset x,y,z in metres (e.g. 0,0,0.16)")
-		fingerRig := fs.String("finger-rig", "", "Optional weapon-rig/1 JSON whose fingerQuaternions stay locked")
+		fingerRig := fs.String("finger-rig", "", "Optional weapon-rig/1 JSON(s) (comma-separated) whose fingerQuaternions stay locked")
+		fingerRigL := fs.String("finger-rig-l", "", "Optional secondary/left-hand weapon-rig/1 JSON whose fingerQuaternions stay locked")
 		station := fs.String("station", "", "Optional station-spec/1 path or built-in ID")
 		marks := fs.String("marks", "", "Optional input motion-marks/1 JSON path")
 		upperBody := fs.Bool("upper-body", false, "Clip is upper-body only (skip foot pinning & pelvis loop closure)")
@@ -1420,11 +1428,28 @@ func runMotion(args []string) error {
 			params["referenceRig"] = abs
 		}
 		if *fingerRig != "" {
-			abs, err := filepath.Abs(*fingerRig)
+			var resolved []string
+			for _, part := range strings.Split(*fingerRig, ",") {
+				p := strings.TrimSpace(part)
+				if p == "" {
+					continue
+				}
+				abs, err := filepath.Abs(p)
+				if err != nil {
+					return err
+				}
+				resolved = append(resolved, abs)
+			}
+			if len(resolved) > 0 {
+				params["fingerRigPath"] = strings.Join(resolved, ",")
+			}
+		}
+		if *fingerRigL != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*fingerRigL))
 			if err != nil {
 				return err
 			}
-			params["fingerRigPath"] = abs
+			params["fingerRigLPath"] = abs
 		}
 		if *station != "" {
 			if _, stErr := os.Stat(*station); stErr == nil {

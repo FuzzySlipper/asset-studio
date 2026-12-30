@@ -324,8 +324,8 @@ export const BUILTIN_STATION_SPECS: Readonly<Record<string, StationSpec>> = {
       },
     ],
     props: {
-      R: { id: 'blacksmith_hammer', preset: 'axe', massKg: 1.6 },
-      L: { id: 'blacksmith_tongs', preset: 'dagger', massKg: 0.7 },
+      R: { id: 'blacksmith_hammer', preset: 'hammer', massKg: 1.6 },
+      L: { id: 'blacksmith_tongs', preset: 'tongs', massKg: 0.7 },
     },
     validExits: [
       { id: 'step_back', hubOut: 'stand_neutral', yawDeg: 0, clearanceM: 0.45 },

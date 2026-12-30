@@ -22,6 +22,16 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/server"
 )
 
+type secondaryPropJob struct {
+	PropPreset string         `json:"propPreset,omitempty"`
+	PropURL    string         `json:"propUrl,omitempty"`
+	Grip       map[string]any `json:"grip,omitempty"`
+	WeaponRig  map[string]any `json:"weaponRig,omitempty"`
+	Socket     map[string]any `json:"socket,omitempty"`
+	MuzzleAxis []float64      `json:"muzzleAxis,omitempty"`
+	Side       string         `json:"side,omitempty"`
+}
+
 type motionPreviewJob struct {
 	Spec             map[string]any `json:"spec,omitempty"`
 	GlbURL           string         `json:"glbUrl,omitempty"`
@@ -45,10 +55,12 @@ type motionPreviewJob struct {
 	CellSize         int            `json:"cellSize,omitempty"`
 	Title            string         `json:"title,omitempty"`
 	FocusBone        string         `json:"focusBone,omitempty"`
-	PropPreset       string         `json:"propPreset,omitempty"`
-	PropURL          string         `json:"propUrl,omitempty"`
-	Grip             map[string]any `json:"grip,omitempty"`
-	WeaponRig        map[string]any `json:"weaponRig,omitempty"`
+	PropPreset       string            `json:"propPreset,omitempty"`
+	PropURL          string            `json:"propUrl,omitempty"`
+	Grip             map[string]any    `json:"grip,omitempty"`
+	WeaponRig        map[string]any    `json:"weaponRig,omitempty"`
+	SecondaryProp    *secondaryPropJob `json:"secondaryProp,omitempty"`
+	StationProps     bool              `json:"stationProps,omitempty"`
 	ShowWeaponGizmos bool           `json:"showWeaponGizmos,omitempty"`
 	Clean              bool           `json:"clean,omitempty"`
 	KeepFloorGrid      bool           `json:"keepFloorGrid,omitempty"`
@@ -350,6 +362,11 @@ func runMotionPreview(args []string) error {
 		"--weapon-rig": true, "-weapon-rig": true,
 		"--socket-json": true, "-socket-json": true,
 		"--muzzle-axis": true, "-muzzle-axis": true,
+		"--prop-l": true, "-prop-l": true,
+		"--grip-l": true, "-grip-l": true,
+		"--weapon-rig-l": true, "-weapon-rig-l": true,
+		"--socket-l": true, "-socket-l": true,
+		"--muzzle-axis-l": true, "-muzzle-axis-l": true,
 		"--ref": true, "-ref": true,
 		"--ref-clip": true, "-ref-clip": true,
 		"--ref-mode": true, "-ref-mode": true,
@@ -395,9 +412,15 @@ func runMotionPreview(args []string) error {
 	cellSize := fs.Int("size", 384, "Cell size in pixels")
 	title := fs.String("title", "", "Optional contact sheet title")
 	focusBone := fs.String("focus", "", "Optional bone name to frame closely (e.g. hand_r, head)")
-	propArg := fs.String("prop", "", "Optional held weapon proxy preset (sword|pistol|rifle|axe|dagger) or .glb path")
+	propArg := fs.String("prop", "", "Optional held weapon proxy preset (sword|pistol|rifle|axe|dagger|hammer|tongs) or .glb path")
 	gripPath := fs.String("grip", "", "Optional grip.json socket file from `studio motion grip`")
 	weaponRigPath := fs.String("weapon-rig", "", "Optional weapon-rig/1 JSON sidecar (socket + aim axis + off-hand socket + parts + movingParts)")
+	propLArg := fs.String("prop-l", "", "Optional secondary/left-hand prop proxy preset (tongs|hammer|dagger|...) or .glb path")
+	gripLPath := fs.String("grip-l", "", "Optional left-hand grip.json socket file")
+	weaponRigLPath := fs.String("weapon-rig-l", "", "Optional left-hand weapon-rig/1 JSON sidecar")
+	socketLPath := fs.String("socket-l", "", "Optional left-hand socket JSON file or inline JSON")
+	muzzleAxisLStr := fs.String("muzzle-axis-l", "", "Optional left-hand prop local axis (+Z|-Z|+Y|-Y|+X|-X|x,y,z)")
+	stationProps := fs.Bool("station-props", false, "Auto-mount both station.props.R and station.props.L proxies when --station is set")
 	weaponGizmos := fs.Bool("weapon-gizmos", false, "Render 3D WeaponRigGizmo overlay (cutting edge, grips, triggers, reload anchors, moving parts) on the mounted weapon")
 	socketJSONPath := fs.String("socket-json", "", "Optional game socket JSON file (Tales {offset,rotation}, assets.json, grip.json, or weapon-rig/1)")
 	muzzleAxisStr := fs.String("muzzle-axis", "", "Optional weapon-local muzzle/barrel axis (+Z|-Z|+Y|-Y|+X|-X|x,y,z)")
@@ -595,6 +618,82 @@ func runMotionPreview(args []string) error {
 		}
 	}
 
+	var propLAbs string
+	propLPreset := ""
+	if p := strings.TrimSpace(*propLArg); p != "" {
+		lower := strings.ToLower(p)
+		if strings.HasSuffix(lower, ".glb") || strings.HasSuffix(lower, ".gltf") {
+			propLAbs, err = filepath.Abs(p)
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(propLAbs); err != nil {
+				return fmt.Errorf("left-hand prop GLB not found at %s: %w", propLAbs, err)
+			}
+		} else {
+			propLPreset = lower
+		}
+	}
+
+	var gripLDoc map[string]any
+	if g := strings.TrimSpace(*gripLPath); g != "" {
+		gAbs, err := filepath.Abs(g)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(gAbs)
+		if err != nil {
+			return fmt.Errorf("read --grip-l %s: %w", gAbs, err)
+		}
+		if err := json.Unmarshal(raw, &gripLDoc); err != nil {
+			return fmt.Errorf("parse --grip-l %s: %w", gAbs, err)
+		}
+	}
+
+	var weaponRigLDoc map[string]any
+	if wr := strings.TrimSpace(*weaponRigLPath); wr != "" {
+		wAbs, err := filepath.Abs(wr)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(wAbs)
+		if err != nil {
+			return fmt.Errorf("read --weapon-rig-l %s: %w", wAbs, err)
+		}
+		if err := json.Unmarshal(raw, &weaponRigLDoc); err != nil {
+			return fmt.Errorf("parse --weapon-rig-l %s: %w", wAbs, err)
+		}
+	}
+
+	var socketLDoc map[string]any
+	if sj := strings.TrimSpace(*socketLPath); sj != "" {
+		if strings.HasPrefix(sj, "{") {
+			if err := json.Unmarshal([]byte(sj), &socketLDoc); err != nil {
+				return fmt.Errorf("parse inline --socket-l: %w", err)
+			}
+		} else {
+			sAbs, err := filepath.Abs(sj)
+			if err != nil {
+				return err
+			}
+			raw, err := os.ReadFile(sAbs)
+			if err != nil {
+				return fmt.Errorf("read --socket-l %s: %w", sAbs, err)
+			}
+			if err := json.Unmarshal(raw, &socketLDoc); err != nil {
+				return fmt.Errorf("parse --socket-l %s: %w", sAbs, err)
+			}
+		}
+	}
+
+	var muzzleAxisLVec []float64
+	if strings.TrimSpace(*muzzleAxisLStr) != "" {
+		muzzleAxisLVec, err = parseAxisShorthandGo(*muzzleAxisLStr)
+		if err != nil {
+			return fmt.Errorf("motion preview --muzzle-axis-l: %w", err)
+		}
+	}
+
 	var socketDoc map[string]any
 	if fpsCtx != nil && fpsCtx.Socket != nil {
 		socketDoc = fpsCtx.Socket
@@ -658,6 +757,9 @@ func runMotionPreview(args []string) error {
 	lowerOut := strings.ToLower(strings.TrimSpace(*outPath))
 	videoMode := *videoFlag || strings.HasSuffix(lowerOut, ".mp4") || strings.HasSuffix(lowerOut, ".webm")
 	if videoMode {
+		if !visited["timeout"] && *timeoutSec < 240 {
+			*timeoutSec = 240
+		}
 		if _, err := exec.LookPath("ffmpeg"); err != nil {
 			return fmt.Errorf("motion preview --video requires ffmpeg on PATH: %w", err)
 		}
@@ -737,6 +839,7 @@ func runMotionPreview(args []string) error {
 		PropPreset:         propPreset,
 		Grip:               gripDoc,
 		WeaponRig:          weaponRigDoc,
+		StationProps:       *stationProps,
 		ShowWeaponGizmos:   *weaponGizmos,
 		Clean:              *clean,
 		KeepFloorGrid:      *floorGrid,
@@ -768,6 +871,20 @@ func runMotionPreview(args []string) error {
 	}
 	if propAbs != "" {
 		job.PropURL = baseURL + "/prop.glb"
+	}
+	if propLAbs != "" || propLPreset != "" || gripLDoc != nil || weaponRigLDoc != nil || socketLDoc != nil {
+		sec := &secondaryPropJob{
+			PropPreset: propLPreset,
+			Grip:       gripLDoc,
+			WeaponRig:  weaponRigLDoc,
+			Socket:     socketLDoc,
+			MuzzleAxis: muzzleAxisLVec,
+			Side:       "L",
+		}
+		if propLAbs != "" {
+			sec.PropURL = baseURL + "/prop-l.glb"
+		}
+		job.SecondaryProp = sec
 	}
 	if visited["headless"] {
 		h := *headless
@@ -880,6 +997,12 @@ func runMotionPreview(args []string) error {
 		mux.HandleFunc("/prop.glb", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "model/gltf-binary")
 			http.ServeFile(w, r, propAbs)
+		})
+	}
+	if propLAbs != "" {
+		mux.HandleFunc("/prop-l.glb", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "model/gltf-binary")
+			http.ServeFile(w, r, propLAbs)
 		})
 	}
 	mux.HandleFunc("/job.json", func(w http.ResponseWriter, r *http.Request) {

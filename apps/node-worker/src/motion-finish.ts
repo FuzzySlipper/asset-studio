@@ -253,14 +253,28 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
   );
   const loop = params.loop === true;
 
-  // Optional finger grip lock (`weapon-rig/1`)
+  // Optional finger grip lock (`weapon-rig/1`): supports comma-separated paths or `fingerRigLPath`
+  // so both right (e.g. hammer) and left (e.g. tongs) hands can be locked simultaneously.
   let fingerQuaternions: Record<string, QuatTuple> | undefined;
   let weaponRigDoc: Record<string, unknown> | undefined;
+  const fingerRigPaths: string[] = [];
   if (typeof params.fingerRigPath === 'string' && params.fingerRigPath.trim()) {
-    weaponRigDoc = JSON.parse(fs.readFileSync(path.resolve(params.fingerRigPath.trim()), 'utf8')) as Record<string, unknown>;
-    const parsedWr = parseSocketDocument(weaponRigDoc);
+    for (const part of params.fingerRigPath.split(',')) {
+      if (part.trim()) fingerRigPaths.push(part.trim());
+    }
+  }
+  if (typeof params.fingerRigLPath === 'string' && params.fingerRigLPath.trim()) {
+    fingerRigPaths.push(params.fingerRigLPath.trim());
+  }
+  for (const fp of fingerRigPaths) {
+    const doc = JSON.parse(fs.readFileSync(path.resolve(fp), 'utf8')) as Record<string, unknown>;
+    if (!weaponRigDoc) weaponRigDoc = doc;
+    const parsedWr = parseSocketDocument(doc);
     if (parsedWr?.fingerQuaternions) {
-      fingerQuaternions = parsedWr.fingerQuaternions as Record<string, QuatTuple>;
+      fingerQuaternions = {
+        ...(fingerQuaternions ?? {}),
+        ...(parsedWr.fingerQuaternions as Record<string, QuatTuple>),
+      };
     }
   }
 

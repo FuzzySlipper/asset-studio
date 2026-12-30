@@ -419,6 +419,7 @@ export function defaultGripRecipeForProp(propPreset?: string): GripRecipeId {
     case 'hammer':
       return 'axe';
     case 'dagger':
+    case 'tongs':
       return 'dagger';
     case 'pistol':
     case 'flintlock':

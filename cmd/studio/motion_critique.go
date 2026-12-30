@@ -57,6 +57,10 @@ func builtinStationSpecMap(id string) map[string]any {
 				{"id": "anvil_body", "shape": "box", "center": []float64{0, 0.71, 0.56}, "size": []float64{0.48, 0.28, 0.22}, "color": "#64748b"},
 				{"id": "workpiece", "shape": "box", "center": []float64{0.02, 0.865, 0.54}, "size": []float64{0.18, 0.03, 0.05}, "color": "#f97316"},
 			},
+			"props": map[string]any{
+				"R": map[string]any{"preset": "hammer"},
+				"L": map[string]any{"preset": "tongs"},
+			},
 		}
 	case "chair_table":
 		return map[string]any{
@@ -124,7 +128,7 @@ func runMotionCritique(args []string) error {
 	}
 	var pass []string
 	outDir, times, clip, size, viewsOpt, loopCycles, sequenceOpt, videoFPSOpt := "", "", "", "480", "", "", "", "30"
-	asJSON, videoMode, wantDiagnostics := false, false, false
+	asJSON, videoMode, wantDiagnostics, quiet := false, false, false, false
 	input := ""
 	sizeSet := false
 	for i := 0; i < len(args); i++ {
@@ -157,12 +161,16 @@ func runMotionCritique(args []string) error {
 			videoMode = true
 		case "--diagnostics":
 			wantDiagnostics = true
+		case "--station-props", "--floor-grid", "--clean", "--skeleton", "--weapon-gizmos", "--headless":
+			pass = append(pass, args[i])
 		case "--sequence":
 			sequenceOpt = take()
 			videoMode = true
 			pass = append(pass, "--sequence", sequenceOpt)
 		case "--json":
 			asJSON = true
+		case "--quiet":
+			quiet = true
 		case "--clip":
 			clip = take()
 			pass = append(pass, "--clip", clip)
@@ -258,6 +266,9 @@ func runMotionCritique(args []string) error {
 				res["diagnosticsVideo"] = diagPath
 			}
 			return writeJSON(res)
+		}
+		if quiet {
+			return nil
 		}
 		fmt.Printf("OK  video critique (%s) -> %s\n", viewsOpt, videoPath)
 		if diagPath != "" {

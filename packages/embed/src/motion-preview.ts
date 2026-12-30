@@ -48,6 +48,16 @@ import {
   type WeaponRigSpec,
 } from '@asset-studio/motion';
 
+export interface SecondaryPropMountJob {
+  propPreset?: string;
+  propUrl?: string;
+  grip?: GripSocketExport;
+  weaponRig?: WeaponRigSpec | WeaponMetadataSpec;
+  socket?: Record<string, unknown>;
+  muzzleAxis?: [number, number, number];
+  side?: Side;
+}
+
 export interface MotionPreviewJob {
   spec?: MotionSpec;
   /** Optional direct animated/creature GLB URL (skips Parahuman packs — zero-server creature preview). */
@@ -82,7 +92,7 @@ export interface MotionPreviewJob {
   cellSize?: number;
   title?: string;
   focusBone?: string;
-  /** Optional procedural weapon proxy preset (`sword|pistol|rifle|axe|dagger`). */
+  /** Optional procedural weapon proxy preset (`sword|pistol|rifle|axe|dagger|hammer|tongs`). */
   propPreset?: string;
   /** Optional custom weapon GLB URL to mount in hand during preview. */
   propUrl?: string;
@@ -90,6 +100,10 @@ export interface MotionPreviewJob {
   grip?: GripSocketExport;
   /** Optional `weapon-rig/1` sidecar (socket + aim axis + off-hand socket + parts + movingParts + fingers). */
   weaponRig?: WeaponRigSpec | WeaponMetadataSpec;
+  /** Optional secondary (typically left-hand) prop mounted simultaneously during preview/critique. */
+  secondaryProp?: SecondaryPropMountJob;
+  /** Auto-mount station `props.R` and `props.L` proxies when explicit props are omitted. */
+  stationProps?: boolean;
   /** Render 3D `WeaponRigGizmo` overlay (cutting edge, grips, triggers, moving parts) on mounted weapon. */
   showWeaponGizmos?: boolean;
   /** Plain frames for an unprimed viewer: no title, labels, reticle, aim HUD, gizmos or grid. */
@@ -172,9 +186,10 @@ function extractGlbEyeAnchor(assetExtras: unknown): [number, number, number] | u
     : undefined;
 }
 
-async function resolveAndMountWeapon(
+async function mountSingleProp(
   sceneRoot: Parameters<typeof mountPropWithGrip>[1],
-  job: MotionPreviewJob,
+  job: SecondaryPropMountJob,
+  defaultSide: Side,
   defaultSocket?: SocketLocalTransform,
 ): Promise<{
   mountedPropObject?: Parameters<typeof mountPropWithGrip>[1];
@@ -188,7 +203,7 @@ async function resolveAndMountWeapon(
 }> {
   const parsedWeaponRig = job.weaponRig ? parseSocketDocument(job.weaponRig) : null;
   const parsedGrip = job.grip ? parseSocketDocument(job.grip) : null;
-  const baseSide: Side = parsedWeaponRig?.side ?? parsedGrip?.side ?? 'R';
+  const baseSide: Side = job.side ?? parsedWeaponRig?.side ?? parsedGrip?.side ?? defaultSide;
   const parsedSocket = job.socket ? parseSocketDocument(job.socket, baseSide) : null;
 
   const side: Side = parsedSocket?.side ?? baseSide;
@@ -196,13 +211,24 @@ async function resolveAndMountWeapon(
   const recipe = parsedWeaponRig?.recipe ?? parsedGrip?.recipe;
   const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
   const offHandGrip = parsedWeaponRig?.offHandGrip ?? parsedGrip?.offHandGrip;
+  const fallbackPresetSocket: SocketLocalTransform | undefined =
+    job.propPreset === 'hammer'
+      ? side === 'L'
+        ? { position: [0.07, 0.055, -0.035], quaternion: [-0.2873, 0.7119, -0.5410, -0.3435] }
+        : { position: [-0.07, 0.055, -0.035], quaternion: [0.2873, 0.7119, 0.5410, -0.3435] }
+      : job.propPreset === 'tongs'
+        ? side === 'L'
+          ? { position: [0.013, 0.049, -0.021], quaternion: [0.1625, 0.5466, 0.5901, 0.5715] }
+          : { position: [-0.013, 0.049, -0.021], quaternion: [-0.1625, 0.5466, -0.5901, 0.5715] }
+        : undefined;
   const resolvedSocket: SocketLocalTransform =
     parsedSocket?.socket ??
     parsedWeaponRig?.socket ??
     parsedGrip?.socket ??
+    fallbackPresetSocket ??
     defaultSocket ?? {
-      position: [0, 0.06, 0.03],
-      quaternion: [0, 0, 0, 1],
+      position: [0, 0.08, 0.025],
+      quaternion: side === 'L' ? [0, 0, 0.7071, 0.7071] : [0, 0, -0.7071, 0.7071],
     };
 
   if (!job.propUrl && (!job.propPreset || job.propPreset === 'none')) {
@@ -262,6 +288,55 @@ async function resolveAndMountWeapon(
     fingerQuaternions,
     side,
     recipe,
+  };
+}
+
+async function resolveAndMountWeapon(
+  sceneRoot: Parameters<typeof mountPropWithGrip>[1],
+  job: MotionPreviewJob,
+  defaultSocket?: SocketLocalTransform,
+  defaultSecondarySocket?: SocketLocalTransform,
+): Promise<{
+  mountedPropObject?: Parameters<typeof mountPropWithGrip>[1];
+  mountedSecondaryPropObject?: Parameters<typeof mountPropWithGrip>[1];
+  weaponAimFrame?: WeaponAimFrame;
+  socket?: SocketLocalTransform;
+  offHandSocket?: [number, number, number];
+  offHandGrip?: WeaponOffHandGrip;
+  fingerQuaternions?: Record<string, [number, number, number, number]>;
+  side: Side;
+  recipe?: GripSocketExport['recipe'];
+}> {
+  const stationR = job.stationProps ? job.station?.props?.R : undefined;
+  const stationL = job.stationProps ? job.station?.props?.L : undefined;
+  const primaryCfg: SecondaryPropMountJob = {
+    propUrl: job.propUrl,
+    propPreset: job.propPreset || (!job.propUrl ? stationR?.preset : undefined),
+    grip: job.grip,
+    weaponRig: job.weaponRig,
+    socket: job.socket,
+    muzzleAxis: job.muzzleAxis,
+  };
+  const primary = await mountSingleProp(sceneRoot, primaryCfg, 'R', defaultSocket);
+
+  const secSide: Side = job.secondaryProp?.side ?? (primary.side === 'L' ? 'R' : 'L');
+  const stationSec = secSide === 'L' ? stationL : stationR;
+  const secCfg: SecondaryPropMountJob | undefined =
+    job.secondaryProp?.propUrl || job.secondaryProp?.propPreset
+      ? { ...job.secondaryProp, side: secSide }
+      : stationSec?.preset
+        ? { ...(job.secondaryProp ?? {}), propPreset: stationSec.preset, side: secSide }
+        : undefined;
+
+  let secondaryMounted: Parameters<typeof mountPropWithGrip>[1] | undefined;
+  if (secCfg) {
+    const sec = await mountSingleProp(sceneRoot, secCfg, secSide, defaultSecondarySocket);
+    secondaryMounted = sec.mountedPropObject;
+  }
+
+  return {
+    ...primary,
+    mountedSecondaryPropObject: secondaryMounted,
   };
 }
 
@@ -412,9 +487,17 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
     const dataBase = job.parahumanDataUrl?.replace(/\/+$/, '');
     const headless = job.headless ?? (hasFpsView ? true : Boolean(job.recipe?.headless));
 
-    // Attach optional finger pose from weaponRig / grip onto spec before baking/posing
+    // Attach optional finger pose from weaponRig / grip (both hands) onto spec before baking/posing
     const preParsed = job.weaponRig ? parseSocketDocument(job.weaponRig) : job.grip ? parseSocketDocument(job.grip) : null;
     let previewSpec: MotionSpec = applyWeaponRigFingerGrip(job.spec, preParsed, false);
+    const preParsedSec = job.secondaryProp?.weaponRig
+      ? parseSocketDocument(job.secondaryProp.weaponRig)
+      : job.secondaryProp?.grip
+        ? parseSocketDocument(job.secondaryProp.grip)
+        : null;
+    if (preParsedSec) {
+      previewSpec = applyWeaponRigFingerGrip(previewSpec, preParsedSec, false);
+    }
 
     // Mode 2: WYSIWYG `.motion.json` spec retargeted directly onto a custom `--character-glb` (e.g. Parabot or exported Parahuman)
     if (job.characterGlbUrl) {
@@ -569,10 +652,19 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
     const anchors = human.getFirstPersonAnchors();
     const defaultSide: Side = preParsed?.side ?? 'R';
     const palm = defaultSide === 'L' ? anchors.palmL : anchors.palmR;
-    const mounted = await resolveAndMountWeapon(human.root, job, {
-      position: [palm.localPosition.x, palm.localPosition.y, palm.localPosition.z],
-      quaternion: [palm.localQuaternion.x, palm.localQuaternion.y, palm.localQuaternion.z, palm.localQuaternion.w],
-    });
+    const otherPalm = defaultSide === 'L' ? anchors.palmR : anchors.palmL;
+    const mounted = await resolveAndMountWeapon(
+      human.root,
+      job,
+      {
+        position: [palm.localPosition.x, palm.localPosition.y, palm.localPosition.z],
+        quaternion: [palm.localQuaternion.x, palm.localQuaternion.y, palm.localQuaternion.z, palm.localQuaternion.w],
+      },
+      {
+        position: [otherPalm.localPosition.x, otherPalm.localPosition.y, otherPalm.localPosition.z],
+        quaternion: [otherPalm.localQuaternion.x, otherPalm.localQuaternion.y, otherPalm.localQuaternion.z, otherPalm.localQuaternion.w],
+      },
+    );
 
     const rig = createParahumanControlRig(human);
     if (job.anchorDoc) {
