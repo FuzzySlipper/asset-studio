@@ -79,8 +79,25 @@ export interface WaistAnchor {
   contour: readonly number[];
 }
 
+export interface NeckAnchor {
+  /** Head bone carrying replacement heads (`head`). */
+  boneName: string;
+  /** Lower neck root height near the collarbones (world metres). */
+  neckBaseY: number;
+  /** Upper neck socket height right at the head/neck border (region 2 top, world metres). */
+  neckTopY: number;
+  /** World-space upper neck center `[0, neckTopY, topMidZ]` where a custom head's neck collar seats. */
+  topCenter: V3;
+  /** Measured upper-neck half-width (X) and half-depth (Z). */
+  rx: number;
+  rz: number;
+  /** Skull size ratio relative to reference head (tracks `frame.headSize` and `frame.height`). */
+  headSizeScale: number;
+}
+
 export interface FantasyAnchors {
   skull: Skull;
+  neck: NeckAnchor;
   canine: CanineAnchor;
   wings: WingAnchor;
   tail: TailAnchor;
@@ -335,8 +352,47 @@ export function measureFantasyAnchors(
     contour,
   };
 
+  // ── 5. Upper neck socket anchor (for non-human replacement heads: dragon, bug, lizard, etc.) ──
+  const neckLm = lm.neck ?? ([0, H * 0.83, 0] as V3);
+  const headLm = lm.head ?? ([0, H * 0.89, 0] as V3);
+  const neckYs: number[] = [];
+  for (let i = 0; i < vc; i++) {
+    if (reg[i] === 2) neckYs.push(sp[i * 3 + 1]!);
+  }
+  neckYs.sort((a, b) => a - b);
+  const neckBaseY = neckYs.length >= 12 ? neckYs[Math.floor(neckYs.length * 0.12)]! : neckLm[1] - 0.02 * hs;
+  const neckTopY =
+    neckYs.length >= 12
+      ? clamp(neckYs[Math.floor(neckYs.length * 0.86)]!, neckLm[1] + 0.015 * hs, face.jawY + 0.045 * hs)
+      : clamp(0.5 * (neckLm[1] + headLm[1]), neckLm[1] + 0.025 * hs, face.jawY + 0.03 * hs);
+  let nMinX = Infinity, nMaxX = -Infinity, nMinZ = Infinity, nMaxZ = -Infinity;
+  const nBand = 0.022 * hs;
+  for (let i = 0; i < vc; i++) {
+    if (reg[i] !== 2) continue;
+    const x = sp[i * 3]!, y = sp[i * 3 + 1]!, z = sp[i * 3 + 2]!;
+    if (Math.abs(y - neckTopY) > nBand) continue;
+    if (x < nMinX) nMinX = x;
+    if (x > nMaxX) nMaxX = x;
+    if (z < nMinZ) nMinZ = z;
+    if (z > nMaxZ) nMaxZ = z;
+  }
+  const neckRx = Number.isFinite(nMaxX) && nMaxX > nMinX ? clamp(0.5 * (nMaxX - nMinX), 0.038 * hs, 0.105 * hs) : 0.056 * hs;
+  const neckRz = Number.isFinite(nMaxZ) && nMaxZ > nMinZ ? clamp(0.5 * (nMaxZ - nMinZ), 0.038 * hs, 0.105 * hs) : 0.058 * hs;
+  const neckMidZ = Number.isFinite(nMinZ) ? 0.5 * (nMinZ + nMaxZ) : neckLm[2];
+
+  const neckAnchor: NeckAnchor = {
+    boneName: 'head',
+    neckBaseY,
+    neckTopY,
+    topCenter: [0, neckTopY, neckMidZ],
+    rx: neckRx,
+    rz: neckRz,
+    headSizeScale: skull.size,
+  };
+
   return {
     skull,
+    neck: neckAnchor,
     canine,
     wings,
     tail,

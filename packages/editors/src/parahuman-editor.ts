@@ -197,6 +197,7 @@ const SLOT_LABELS: Record<string, string> = {
   pauldrons: 'Pauldrons (L/R)',
   bracers: 'Bracers (L/R)',
   belt: 'Belt',
+  head: 'Head (Custom)',
   helmet: 'Helmet',
   hat: 'Hat (Keep Hair)',
   horns: 'Horns',

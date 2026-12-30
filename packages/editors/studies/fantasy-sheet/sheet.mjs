@@ -45,7 +45,47 @@ const LOWER_VIEWS = [
 
 function buildRows(bases) {
   const rows = [];
-  if (opt.mode === 'lower') {
+  if (opt.mode === 'head-replace') {
+    for (const basis of bases) {
+      rows.push({
+        label: `${basis}: Dragonborn Head (Neck-Anchored + Skin-Matched + Jaw Morph)`,
+        quality: opt.quality,
+        paint: opt.paint,
+        camera: 'head',
+        customHead: 'dragon',
+        openMouthOnLast: true,
+        params: {
+          'frame.basis': basis,
+          'body.gender': 1,
+          'body.bruteBulk': 0.55,
+          'fantasy.wings': 'bat',
+          'fantasy.wingSpan': 0.72,
+          'fantasy.skinMatch': 'skin',
+          'style.skinTone': '#8a3228',
+          'outfit.top': 'none',
+          'outfit.shoulderGuards': 'plated',
+          'outfit.guardFinish': 'metal',
+        },
+      });
+      rows.push({
+        label: `${basis}: Mantis Insectoid Head (Region-1 Cut + Rigged Mandibles & Antennae)`,
+        quality: opt.quality,
+        paint: opt.paint,
+        camera: 'head',
+        customHead: 'mantis',
+        openMouthOnLast: true,
+        params: {
+          'frame.basis': basis,
+          'body.gender': 0,
+          'style.skinTone': '#486b4a',
+          'outfit.top': 'jerkin',
+          'outfit.topColor': '#2b332e',
+          'outfit.shoulderGuards': 'smooth',
+          'outfit.guardColor': '#344c36',
+        },
+      });
+    }
+  } else if (opt.mode === 'lower') {
     for (const basis of bases) {
       rows.push({
         label: `${basis}: Naga / Serpent (Waist Collar + S-Coil + Slither)`,

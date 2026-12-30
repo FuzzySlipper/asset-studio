@@ -208,6 +208,144 @@ describe('Fantasy wardrobe skin tint parity (#11975) & wing/tail secondary motio
         human.dispose();
       }
     }
+  }, 60_000);
+
+  it('replaces human head (region 1 only, keeping neck) with isotropic neck-anchored non-human heads + morph & bone passthrough across GNM, MetaHuman, and MPFB', () => {
+    const bases = ['mpfb', ...(hasGnm ? ['gnm'] : []), ...(hasMetaHuman ? ['metahuman'] : [])];
+
+    for (const basis of bases) {
+      const human = createHuman({
+        params: {
+          ...DEFAULT_PARAMS,
+          'frame.basis': basis,
+          'style.skinTone': '#80342a',
+          'style.hairStyle': 'short',
+          'head.tusks': 0.8,
+          'fantasy.horns': 'devil',
+          'outfit.top': 'none',
+          'outfit.bottom': 'none',
+          'outfit.shoes': 'barefoot',
+        },
+        quality: 'low',
+        surfaceMode: 'styled',
+      });
+
+      // 1. Long-snouted dragon head (Z/X aspect = 2.25) with synthesized jaw hinge (`jawPivotFrac`)
+      const dragonGeom = new THREE.BoxGeometry(0.16, 0.22, 0.36, 4, 4, 6);
+      dragonGeom.translate(0, 0.11, 0.08); // min.y = 0, snout projects +Z
+      const dragonPiece: LoadedWardrobePiece = {
+        slot: 'head',
+        id: 'test-dragon-head',
+        meta: {
+          id: 'test-dragon-head',
+          slot: 'head',
+          tintable: true,
+          attach: { mode: 'head-replace', jawPivotFrac: 0.36 },
+        },
+        parts: [{ geometry: dragonGeom, material: new THREE.MeshStandardMaterial({ color: 0xffffff }) }],
+      };
+
+      const mountedDragon = mountWardrobeOnHuman(human, { head: dragonPiece });
+      try {
+        expect(human.headReplaced, `${basis} headReplaced active`).toBe(true);
+        expect(human.meshes['fantasy.horns']!.visible, `${basis} horns hidden by replacement head`).toBe(false);
+        expect(human.meshes['head.tusks']!.visible, `${basis} tusks hidden by replacement head`).toBe(false);
+
+        // Verify human head above neckTopY was stripped while the neck column remains intact across all bases!
+        const morph = human.kernel.evaluateMorph(human.params);
+        const anchors = measureFantasyAnchors(morph);
+        const skinGeom = human.meshes['body.skin']!.geometry;
+        const skinPos = skinGeom.getAttribute('position') as THREE.BufferAttribute;
+        const idx = skinGeom.getIndex()!;
+        let aboveNeckTris = 0;
+        let neckColTris = 0;
+        for (let t = 0; t + 2 < idx.count; t += 3) {
+          const a = idx.getX(t), b = idx.getX(t + 1), c = idx.getX(t + 2);
+          const cy = (skinPos.getY(a) + skinPos.getY(b) + skinPos.getY(c)) / 3;
+          if (cy > anchors.neck.neckTopY + 0.03) aboveNeckTris++;
+          else if (cy >= anchors.neck.neckBaseY - 0.01 && cy <= anchors.neck.neckTopY + 0.02) neckColTris++;
+        }
+        expect(aboveNeckTris, `${basis} human head stripped above neck`).toBe(0);
+        expect(neckColTris, `${basis} neck column preserved`).toBeGreaterThan(20);
+
+        // Verify isotropic scaling preserved the 2.25 Z/X dragon snout ratio on rest vertices (never squashed into a human skull box!)
+        const headGroup = mountedDragon.attachedNodes.find((a) => a.node.name.startsWith('wardrobe.head.'))!.node;
+        let mesh: THREE.Mesh | null = null;
+        headGroup.traverse((o) => { if ((o as THREE.Mesh).isMesh) mesh = o as THREE.Mesh; });
+        expect(mesh).toBeTruthy();
+        const restBox = new THREE.Box3().setFromBufferAttribute(mesh!.geometry.getAttribute('position') as THREE.BufferAttribute);
+        const size = restBox.getSize(new THREE.Vector3());
+        expect(size.z / size.x, `${basis} dragon snout Z/X aspect preserved`).toBeCloseTo(0.36 / 0.16, 2);
+
+        // Verify skinTone inheritance + synthesized mouth_open morph passthrough
+        expect((mesh!.material as THREE.MeshStandardMaterial).color.getHexString()).toBe('80342a');
+        expect(mesh!.morphTargetDictionary?.mouth_open).toBeDefined();
+        human.setExpression('mouth_open', 0.85);
+        expect(mesh!.morphTargetInfluences![mesh!.morphTargetDictionary!.mouth_open!]).toBeCloseTo(0.85, 3);
+
+        // Verify FPS headless hides the custom head, and turning FPS headless off restores it (not the human head)
+        human.setHeadless(true);
+        expect(headGroup.visible).toBe(false);
+        human.setHeadless(false);
+        expect(headGroup.visible).toBe(true);
+      } finally {
+        unmountWardrobe(mountedDragon);
+      }
+
+      // Unmounting must restore the original human head completely
+      expect(human.headReplaced, `${basis} restored after unmount`).toBe(false);
+      human.setExpression('mouth_open', 0);
+
+      // 2. Pre-skinned insectoid head with mandible_l/r expression bones + antenna_l/r secondary-motion bones
+      const bugGeom = new THREE.ConeGeometry(0.08, 0.22, 8, 4);
+      bugGeom.translate(0, 0.11, 0);
+      const nV = bugGeom.getAttribute('position').count;
+      const si = new Uint16Array(nV * 4);
+      const sw = new Float32Array(nV * 4);
+      for (let i = 0; i < nV; i++) {
+        si[i * 4] = i % 3 === 0 ? 1 : i % 3 === 1 ? 2 : 3;
+        sw[i * 4] = 1;
+      }
+      bugGeom.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+      bugGeom.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+      const bRoot = new THREE.Bone(); bRoot.name = 'head_root';
+      const bMandL = new THREE.Bone(); bMandL.name = 'mandible_l';
+      const bMandR = new THREE.Bone(); bMandR.name = 'mandible_r';
+      const bAntL = new THREE.Bone(); bAntL.name = 'antenna_l';
+      const bugPiece: LoadedWardrobePiece = {
+        slot: 'head',
+        id: 'test-mantis-head',
+        meta: { id: 'test-mantis-head', slot: 'head', attach: { mode: 'head-replace' } },
+        parts: [{
+          geometry: bugGeom,
+          material: new THREE.MeshStandardMaterial({ color: 0x3b5239 }),
+          sourceBones: [bRoot, bMandL, bMandR, bAntL],
+          sourceBoneParents: [-1, 0, 0, 0],
+          sourceBoneWorldPos: [[0, 0.05, 0], [0.03, 0.04, 0.07], [-0.03, 0.04, 0.07], [0.02, 0.20, 0.02]],
+        }],
+      };
+
+      const mountedBug = mountWardrobeOnHuman(human, { head: bugPiece });
+      try {
+        const bugGroup = mountedBug.attachedNodes.find((a) => a.node.name.startsWith('wardrobe.head.'))!.node;
+        const mandL = bugGroup.getObjectByName('mandible_l') as THREE.Bone;
+        const antL = bugGroup.getObjectByName('antenna_l') as THREE.Bone;
+        expect(mandL).toBeTruthy();
+        expect(antL).toBeTruthy();
+        const restMand = mandL.quaternion.clone();
+        const restAnt = antL.quaternion.clone();
+
+        human.setExpression('mouth_open', 0.9);
+        expect(mandL.quaternion.angleTo(restMand), `${basis} mandible driven by mouth_open`).toBeGreaterThan(0.15);
+
+        updateWardrobeSecondaryMotion(mountedBug, 0.35, 0.7);
+        expect(antL.quaternion.angleTo(restAnt), `${basis} antenna driven by secondary motion`).toBeGreaterThan(0.03);
+      } finally {
+        unmountWardrobe(mountedBug);
+        human.dispose();
+      }
+    }
+
     unregisterBodyKernel('gnm');
     unregisterBodyKernel('metahuman');
   }, 60_000);

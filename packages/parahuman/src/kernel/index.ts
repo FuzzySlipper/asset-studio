@@ -266,6 +266,7 @@ export {
   resolveUpperBackBoneName,
   type CanineAnchor,
   type FantasyAnchors,
+  type NeckAnchor,
   type TailAnchor,
   type WaistAnchor,
   type WingAnchor,

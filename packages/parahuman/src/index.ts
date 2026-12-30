@@ -3,6 +3,7 @@ export {
   MPFB_RIG_PROFILE,
   type FirstPersonAnchors,
   type HandGripFrame,
+  type HeadReplacementOptions,
   type HumanModel,
   type HumanOptions,
   type LandmarkInfo,

@@ -21,6 +21,7 @@ export const WARDROBE_SLOTS = [
   'pauldrons',
   'bracers',
   'belt',
+  'head',
   'helmet',
   'hat',
   'horns',
@@ -69,7 +70,7 @@ export interface WardrobeSecondaryMotionSpec {
 
 export interface WardrobeAttachSpec {
   /** Fitting mode; defaults to `'bone-box'` for frontier & custom product slots. */
-  mode?: 'bone-box' | 'head' | 'neck' | 'back-pack' | 'satchel' | 'bandolier' | 'horns' | 'tusks' | 'wings' | 'tail';
+  mode?: 'bone-box' | 'head' | 'head-replace' | 'neck' | 'back-pack' | 'satchel' | 'bandolier' | 'horns' | 'tusks' | 'wings' | 'tail';
   /** Skeleton bone to parent this piece to (e.g. `'head'`, `'neck'`, `'chest'`, `'spine'`, `'hips'`, `'upperarm.L'`). */
   bone?: BoneId;
   /** Target bounding box min in metres relative to the anchor bone at 1.68 m height. */
@@ -88,6 +89,18 @@ export interface WardrobeAttachSpec {
   tuckCrownScale?: number;
   /** Optional procedural secondary-motion controller (auto-enabled on `wings` and `tail` unless `mode: 'none'`). */
   motion?: WardrobeSecondaryMotionSpec;
+  /** For `slot: 'head'` replacement meshes: also strip human neck (`region 2`) if the GLB includes its own full neck (default `false`). */
+  cutNeck?: boolean;
+  /** For `slot: 'head'` replacement meshes: keep procedural `fantasy.horns` visible (default `false`). */
+  keepHorns?: boolean;
+  /** For `slot: 'head'` replacement meshes: keep procedural hair visible (default `false`). */
+  keepHair?: boolean;
+  /** For `slot: 'head'` replacement meshes: keep procedural `head.tusks` visible (default `false`). */
+  keepTusks?: boolean;
+  /** For `slot: 'head'` replacement meshes: lower height fraction (`0..1`, default `0.18`) used to locate the piece's neck collar centroid. */
+  neckBandFrac?: number;
+  /** For rigid `slot: 'head'` meshes without `mouth_open` morphs: normalized height fraction (`0..1`) of a synthesized jaw hinge. */
+  jawPivotFrac?: number;
 }
 
 export interface WardrobeIndexEntry {
@@ -162,8 +175,12 @@ export interface WardrobePieceMeta {
 export interface LoadedWardrobePart {
   geometry: THREE.BufferGeometry;
   material: THREE.Material;
-  /** Optional source bone hierarchy when the wardrobe GLB itself is pre-skinned (e.g. multi-bone wings/tail). */
+  /** Optional source bone hierarchy when the wardrobe GLB itself is pre-skinned (e.g. multi-bone wings/tail/creature heads). */
   sourceBones?: THREE.Bone[];
+  /** Parent indices parallel to `sourceBones` (`-1` for root bones). */
+  sourceBoneParents?: number[];
+  /** Rest world positions parallel to `sourceBones` in the same space as `geometry`. */
+  sourceBoneWorldPos?: [number, number, number][];
 }
 
 export interface LoadedWardrobePiece {
@@ -239,6 +256,8 @@ export interface MountedWardrobeState {
   /** Hair as it was before a hat pressed it flat. */
   restoredShapes: Array<{ geometry: THREE.BufferGeometry; position: THREE.BufferAttribute; normal: THREE.BufferAttribute }>;
   restoredIndices: Array<{ geometry: THREE.BufferGeometry; prevIndex: THREE.BufferAttribute | null }>;
+  /** Restores human head visibility if a `slot: 'head'` replacement mesh was mounted. */
+  restoredHeadReplace?: { human: HumanModel; prevReplaced: boolean };
   disposables: Array<{ dispose(): void }>;
   debugSlots: FittedSlotDebugInfo[];
   /** Active secondary-motion controllers (wings flapping, tail swaying, pendulums). */
@@ -258,6 +277,49 @@ function makeEulerMatrix(rotDeg: [number, number, number]): THREE.Matrix4 {
   const rz = THREE.MathUtils.degToRad(rotDeg[2] || 0);
   // Matches fit_wardrobe.py: rot_z(rz) @ rot_y(ry) @ rot_x(rx) -> Euler XYZ
   return new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz, 'XYZ'));
+}
+
+/**
+ * Apply an affine transform matrix to `geometry` AND all of its `morphAttributes.position`
+ * (using the linear 3x3 submatrix when `morphTargetsRelative` is true, or the full affine
+ * matrix when absolute) so fitted custom heads preserve exact glTF facial morphs.
+ */
+function transformGeometryWithMorphs(src: THREE.BufferGeometry, mat: THREE.Matrix4): THREE.BufferGeometry {
+  const g = src.clone();
+  g.applyMatrix4(mat);
+  const morphPos = g.morphAttributes.position;
+  if (morphPos && morphPos.length > 0) {
+    const relative = Boolean(g.morphTargetsRelative);
+    const v = new THREE.Vector3();
+    const linMat = relative ? new THREE.Matrix4().extractRotation(mat) : null;
+    const scaleVec = new THREE.Vector3();
+    if (relative) {
+      const dummyPos = new THREE.Vector3();
+      const dummyQuat = new THREE.Quaternion();
+      mat.decompose(dummyPos, dummyQuat, scaleVec);
+      linMat!.scale(scaleVec);
+    }
+    const nextMorphs: THREE.BufferAttribute[] = [];
+    for (const attr of morphPos) {
+      const arr = new Float32Array(attr.array.length);
+      for (let i = 0; i < attr.count; i++) {
+        v.fromBufferAttribute(attr, i);
+        if (relative && linMat) v.applyMatrix4(linMat);
+        else v.applyMatrix4(mat);
+        arr[i * 3] = v.x;
+        arr[i * 3 + 1] = v.y;
+        arr[i * 3 + 2] = v.z;
+      }
+      const cloned = new THREE.BufferAttribute(arr, 3);
+      cloned.name = (attr as THREE.BufferAttribute).name;
+      nextMorphs.push(cloned);
+    }
+    g.morphAttributes.position = nextMorphs;
+  }
+  g.computeVertexNormals();
+  g.computeBoundingBox();
+  g.computeBoundingSphere();
+  return g;
 }
 
 function mirrorGeometryX(src: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -409,16 +471,32 @@ export async function loadWardrobePiece(
   gltf.scene.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
-    const g = mesh.geometry.clone();
-    g.applyMatrix4(mesh.matrixWorld);
-    g.computeVertexNormals();
-    g.computeBoundingBox();
+    const g = transformGeometryWithMorphs(mesh.geometry, mesh.matrixWorld);
+    if (mesh.morphTargetDictionary && Object.keys(mesh.morphTargetDictionary).length > 0) {
+      const names: string[] = [];
+      for (const [k, idx] of Object.entries(mesh.morphTargetDictionary)) names[idx] = k;
+      (g.userData as { expressionNames?: string[] }).expressionNames = names;
+    }
     const matSrc = textureMaterial && g.hasAttribute('uv') ? textureMaterial
       : Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const mat = matSrc ? matSrc.clone() : new THREE.MeshStandardMaterial({ color: 0x8b6b4a, roughness: 0.65 });
     const sm = mesh as THREE.SkinnedMesh;
-    const sourceBones = sm.isSkinnedMesh && sm.skeleton?.bones?.length ? sm.skeleton.bones.map((b) => b.clone(false)) : undefined;
-    parts.push({ geometry: g, material: mat, sourceBones });
+    let sourceBones: THREE.Bone[] | undefined;
+    let sourceBoneParents: number[] | undefined;
+    let sourceBoneWorldPos: [number, number, number][] | undefined;
+    if (sm.isSkinnedMesh && sm.skeleton?.bones?.length) {
+      const orig = sm.skeleton.bones;
+      const boneIdx = new Map(orig.map((b, i) => [b, i]));
+      sourceBones = orig.map((b) => b.clone(false));
+      sourceBoneParents = orig.map((b) => (b.parent && boneIdx.has(b.parent as THREE.Bone) ? boneIdx.get(b.parent as THREE.Bone)! : -1));
+      const tmp = new THREE.Vector3();
+      sourceBoneWorldPos = orig.map((b) => {
+        b.updateWorldMatrix(true, false);
+        tmp.setFromMatrixPosition(b.matrixWorld);
+        return [tmp.x, tmp.y, tmp.z];
+      });
+    }
+    parts.push({ geometry: g, material: mat, sourceBones, sourceBoneParents, sourceBoneWorldPos });
   });
   if (parts.length === 0) {
     throw new Error(`No mesh geometry found in ${slot}/${id}.glb`);
@@ -440,6 +518,9 @@ export function unmountWardrobe(mounted: MountedWardrobeState | null): void {
   }
   for (const { geometry, prevIndex } of mounted.restoredIndices) {
     geometry.setIndex(prevIndex);
+  }
+  if (mounted.restoredHeadReplace) {
+    mounted.restoredHeadReplace.human.setHeadReplaced(mounted.restoredHeadReplace.prevReplaced);
   }
   for (const d of mounted.disposables) {
     d.dispose();
@@ -929,6 +1010,13 @@ interface ResolvedBoneBoxPreset {
 }
 
 const DEFAULT_SLOT_ATTACH_PRESETS: Record<string, ResolvedBoneBoxPreset> = {
+  head: {
+    bone: 'head',
+    boxMinM: [-0.14, 0.0, -0.14],
+    boxMaxM: [0.14, 0.26, 0.16],
+    defaultHairPolicy: 'hide',
+    defaultTintFrom: 'skinTone',
+  },
   hat: {
     bone: 'head',
     boxMinM: [-0.145, 0.075, -0.155],
@@ -1718,6 +1806,146 @@ function buildFittedEyewearGeoms(
   return { left: clones, targetBox };
 }
 
+/**
+ * Fit a custom non-human replacement head GLB (`slot: 'head'`) isotropically onto the
+ * measured upper-neck socket (`neckTopWorld`) so long snouts, insect mandibles, crests,
+ * and antennae keep their exact authored proportions without squashing into a human skull box.
+ */
+function buildFittedHeadReplacementGeoms(
+  piece: LoadedWardrobePiece,
+  neckTopWorld: THREE.Vector3,
+  headSizeScale: number,
+  tweak?: WardrobeLiveTweak,
+): { left: THREE.BufferGeometry[]; fitMatrix: THREE.Matrix4; targetBox: THREE.Box3 } {
+  const fit = piece.meta.fit ?? {};
+  const attach = piece.meta.attach ?? {};
+  const rotDeg: [number, number, number] = [
+    fit.rotDeg?.[0] ?? 0,
+    (fit.rotDeg?.[1] ?? 0) + (tweak?.rotY ?? 0),
+    (fit.rotDeg?.[2] ?? 0) + (tweak?.rotZ ?? 0),
+  ];
+  const rotM = makeEulerMatrix(rotDeg);
+  const preFlip = (fit.sourceSide === 'R') !== Boolean(tweak?.swapLR);
+  const flipM = preFlip ? new THREE.Matrix4().makeScale(-1, 1, 1) : new THREE.Matrix4();
+  const preM = new THREE.Matrix4().multiplyMatrices(flipM, rotM);
+
+  const preGeoms = piece.parts.map((p) => {
+    const g = transformGeometryWithMorphs(p.geometry, preM);
+    if (preFlip) {
+      const idx = g.getIndex();
+      if (idx) {
+        for (let i = 0; i + 2 < idx.count; i += 3) {
+          const b = idx.getX(i + 1);
+          idx.setX(i + 1, idx.getX(i + 2));
+          idx.setX(i + 2, b);
+        }
+        idx.needsUpdate = true;
+      }
+      g.computeVertexNormals();
+    }
+    return g;
+  });
+
+  const pBox = computeCombinedBounds(preGeoms);
+  const pExt = new THREE.Vector3();
+  const pCenter = new THREE.Vector3();
+  pBox.getSize(pExt);
+  pBox.getCenter(pCenter);
+
+  // Locate the piece's actual neck socket centroid in its lower vertical band (so protruding snouts never offset the neck!)
+  const neckBandFrac = Math.max(0.05, Math.min(0.40, attach.neckBandFrac ?? 0.18));
+  const yCut = pBox.min.y + pExt.y * neckBandFrac;
+  let sx = 0, sz = 0, nCnt = 0;
+  for (const g of preGeoms) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getY(i) <= yCut) {
+        sx += pos.getX(i);
+        sz += pos.getZ(i);
+        nCnt++;
+      }
+    }
+  }
+  const neckLocalX = nCnt >= 4 ? sx / nCnt : pCenter.x;
+  const neckLocalY = pBox.min.y;
+  const neckLocalZ = nCnt >= 4 ? sz / nCnt : pCenter.z;
+
+  // Isotropic scale by default (respecting explicit per-axis `scaleMult` when authored)
+  const sMult = tweak?.scale ?? 1.0;
+  const sm = fit.scaleMult ?? [1, 1, 1];
+  const targetH = (fit.targetHeightM ?? 0.255) * headSizeScale * sMult;
+  const iso = targetH / Math.max(pExt.y, 1e-4);
+  const scaleX = iso * sm[0];
+  const scaleY = iso * sm[1];
+  const scaleZ = iso * sm[2];
+
+  const ox = ((fit.offsetM?.[0] ?? 0) + (tweak?.offsetX ?? 0)) * headSizeScale;
+  const oy = ((fit.offsetM?.[1] ?? 0) + (tweak?.offsetY ?? 0)) * headSizeScale;
+  const oz = ((fit.offsetM?.[2] ?? 0) + (tweak?.offsetZ ?? 0)) * headSizeScale;
+  // Seat collar 32 mm down over the upper neck column so there is zero floating gap across GNM, MetaHuman, and MPFB2
+  const neckSeatOverlap = 0.032 * headSizeScale;
+
+  const scaleM = new THREE.Matrix4().makeScale(scaleX, scaleY, scaleZ);
+  const transM = new THREE.Matrix4().makeTranslation(
+    neckTopWorld.x - neckLocalX * scaleX + ox,
+    neckTopWorld.y - neckSeatOverlap - neckLocalY * scaleY + oy,
+    neckTopWorld.z - neckLocalZ * scaleZ + oz,
+  );
+  const postM = new THREE.Matrix4().multiplyMatrices(transM, scaleM);
+  const fitMatrix = new THREE.Matrix4().multiplyMatrices(postM, preM);
+
+  const left = preGeoms.map((g) => {
+    const fitted = transformGeometryWithMorphs(g, postM);
+    g.dispose();
+    return fitted;
+  });
+
+  // Optional synthesized jaw hinge morph for rigid sculpted creature heads that specify `attach.jawPivotFrac`
+  if (typeof attach.jawPivotFrac === 'number' && Number.isFinite(attach.jawPivotFrac)) {
+    const fBox = computeCombinedBounds(left);
+    const fSize = new THREE.Vector3();
+    fBox.getSize(fSize);
+    const jawPivotY = fBox.min.y + fSize.y * Math.max(0.18, Math.min(0.85, attach.jawPivotFrac));
+    const jawPivotZ = neckTopWorld.z + 0.042 * headSizeScale;
+    for (const g of left) {
+      if (g.morphAttributes.position && g.morphAttributes.position.length > 0) continue;
+      const pos = g.getAttribute('position') as THREE.BufferAttribute;
+      const nv = pos.count;
+      const makeJawTarget = (angRad: number): Float32Array => {
+        const out = new Float32Array(nv * 3);
+        const ca = Math.cos(angRad), sa = Math.sin(angRad);
+        for (let i = 0; i < nv; i++) {
+          const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+          // Hinge everything below `jawPivotY` and forward of the neck front (`jawPivotZ`) cleanly downward
+          const w = smoothstep(jawPivotY + 0.010 * headSizeScale, jawPivotY - 0.010 * headSizeScale, y)
+            * smoothstep(jawPivotZ - 0.010 * headSizeScale, jawPivotZ + 0.024 * headSizeScale, z);
+          if (w <= 1e-4) {
+            out[i * 3] = x; out[i * 3 + 1] = y; out[i * 3 + 2] = z;
+          } else {
+            const ry = y - jawPivotY, rz = z - jawPivotZ;
+            const ny = jawPivotY + ry * ca - rz * sa;
+            const nz = jawPivotZ + ry * sa + rz * ca;
+            out[i * 3] = x;
+            out[i * 3 + 1] = y + (ny - y) * w;
+            out[i * 3 + 2] = z + (nz - z) * w;
+          }
+        }
+        return out;
+      };
+      const openAttr = new THREE.BufferAttribute(makeJawTarget(0.32), 3);
+      openAttr.name = 'mouth_open';
+      const ohAttr = new THREE.BufferAttribute(makeJawTarget(0.20), 3);
+      ohAttr.name = 'mouth_oh';
+      g.morphAttributes.position = [openAttr, ohAttr];
+      g.morphTargetsRelative = false;
+      (g.userData as { expressionNames?: string[] }).expressionNames = ['mouth_open', 'mouth_oh'];
+    }
+  }
+
+  const targetBox = computeCombinedBounds(left);
+  return { left, fitMatrix, targetBox };
+}
+
 function mirrorBoneId(bone: BoneId): BoneId | null {
   if (bone.endsWith('.L')) return `${bone.slice(0, -2)}.R` as BoneId;
   if (bone.endsWith('.R')) return `${bone.slice(0, -2)}.L` as BoneId;
@@ -1770,6 +1998,14 @@ export function mountWardrobeOnHuman(
         activeTuckScale = piece.meta.attach?.tuckCrownScale ?? piece.meta.fit?.tuckCrownScale ?? activeTuckScale;
       }
     }
+  }
+  if (activePieces.head) {
+    const hAttach = activePieces.head.meta.attach;
+    if (!hAttach?.keepHair) suppressedSlots.add('hair');
+    suppressedSlots.add('beard');
+    suppressedSlots.add('eyewear');
+    if (!hAttach?.keepTusks) suppressedSlots.add('tusks');
+    if (!hAttach?.keepHorns) suppressedSlots.add('horns');
   }
   if (activeHairPolicy === 'hide') suppressedSlots.add('hair');
 
@@ -1856,8 +2092,8 @@ export function mountWardrobeOnHuman(
     return defTint ? { hex: defTint, parity } : undefined;
   };
 
-  // Evaluate surface-measured fantasy anchors once when mounting wings/tail/horns/tusks
-  const hasFantasySlot = slots.some((s) => s === 'wings' || s === 'tail' || s === 'horns' || s === 'tusks');
+  // Evaluate surface-measured fantasy anchors once when mounting wings/tail/horns/tusks/head
+  const hasFantasySlot = slots.some((s) => s === 'wings' || s === 'tail' || s === 'horns' || s === 'tusks' || s === 'head');
   const fantasyAnchors = hasFantasySlot
     ? measureFantasyAnchors(
         human.kernel.evaluateMorph(human.params),
@@ -1890,7 +2126,7 @@ export function mountWardrobeOnHuman(
     const preparedMats = geoms.map((_g, idx) => {
       const mat = piece.parts[idx]?.material.clone() ?? new THREE.MeshStandardMaterial({ color: 0x777777 });
       if ('wireframe' in mat) (mat as THREE.MeshStandardMaterial).wireframe = wireframe;
-      if (applyTint && 'color' in mat) {
+      if (applyTint && 'color' in mat && !mat.userData?.noTint) {
         const stdMat = mat as THREE.MeshStandardMaterial;
         const tintedTex = stdMat.map
           ? createShadowPreservingTintedTexture(stdMat.map, tintHex!, { mode: tintParity })
@@ -2076,6 +2312,165 @@ export function mountWardrobeOnHuman(
         targetBox,
         fittedBox: fitBox,
         bones: [anchor],
+      });
+    } else if (slot === 'head' && fantasyAnchors) {
+      const attach = piece.meta.attach ?? {};
+      const { mat: headMat } = resolveRawBoneMatrix('head');
+      const neckTopWorld = new THREE.Vector3(...fantasyAnchors.neck.topCenter).applyMatrix4(headMat);
+      const { left, fitMatrix, targetBox } = buildFittedHeadReplacementGeoms(
+        piece,
+        neckTopWorld,
+        fantasyAnchors.neck.headSizeScale,
+        tw,
+      );
+      const headTint = resolveSlotTint(slot, piece);
+      const prevReplaced = human.headReplaced;
+      human.setHeadReplaced(true, {
+        cutNeck: Boolean(attach.cutNeck),
+        keepHorns: Boolean(attach.keepHorns),
+        keepHair: Boolean(attach.keepHair),
+        keepTusks: Boolean(attach.keepTusks),
+      });
+      state.restoredHeadReplace = { human, prevReplaced };
+
+      // Check if any part brings a pre-skinned creature-head bone hierarchy (jaw, mandibles, antennae)
+      const hasPreSkinned = piece.parts.some(
+        (p, idx) => Boolean(p.sourceBones?.length && left[idx]?.getAttribute('skinIndex')),
+      );
+      if (hasPreSkinned) {
+        const group = new THREE.Group();
+        group.name = `wardrobe.head.${piece.id}`;
+        group.userData.wardrobeSlot = 'head';
+        group.userData.attachBone = 'head';
+        const tintHex = headTint?.hex;
+        const tintParity: DyeTintMode = headTint?.parity ?? 'skin';
+        const applyTint = Boolean(tintHex && tintHex.trim() && tintHex.trim().toLowerCase() !== '#ffffff');
+        const swayBones: THREE.Bone[] = [];
+        const swayRests: THREE.Quaternion[] = [];
+
+        left.forEach((g, idx) => {
+          state.disposables.push(g);
+          const part = piece.parts[idx]!;
+          const mat = part.material.clone();
+          if ('wireframe' in mat) (mat as THREE.MeshStandardMaterial).wireframe = wireframe;
+          if (applyTint && 'color' in mat && !mat.userData?.noTint) {
+            const stdMat = mat as THREE.MeshStandardMaterial;
+            const tintedTex = stdMat.map
+              ? createShadowPreservingTintedTexture(stdMat.map, tintHex!, { mode: tintParity })
+              : null;
+            if (tintedTex) {
+              stdMat.map = tintedTex;
+              stdMat.color.setHex(0xffffff);
+              stdMat.needsUpdate = true;
+              state.disposables.push(tintedTex);
+            } else {
+              stdMat.color.set(tintHex!);
+            }
+          }
+          state.disposables.push(mat);
+
+          if (part.sourceBones?.length && g.getAttribute('skinIndex')) {
+            const worldPositions = (part.sourceBoneWorldPos ?? part.sourceBones.map(() => [0, 0, 0] as [number, number, number])).map(
+              (wp) => new THREE.Vector3(...wp).applyMatrix4(fitMatrix),
+            );
+            const parents = part.sourceBoneParents ?? part.sourceBones.map((_, i) => i - 1);
+            const liveBones = part.sourceBones.map((sb) => {
+              const b = new THREE.Bone();
+              b.name = sb.name;
+              return b;
+            });
+            liveBones.forEach((b, bi) => {
+              const pIdx = parents[bi] ?? -1;
+              if (pIdx >= 0 && pIdx < liveBones.length) {
+                b.position.copy(worldPositions[bi]!).sub(worldPositions[pIdx]!);
+                liveBones[pIdx]!.add(b);
+              } else {
+                b.position.copy(worldPositions[bi]!);
+                group.add(b);
+              }
+            });
+            group.updateMatrixWorld(true);
+            const skel = new THREE.Skeleton(liveBones);
+            skel.boneInverses = liveBones.map((b) => b.matrixWorld.clone().invert());
+            // Wire expression-driven jaw/mandible bones and secondary-motion antenna/frill bones
+            for (const b of liveBones) {
+              const bn = b.name.toLowerCase();
+              if (bn.includes('jaw')) {
+                b.userData.headExprBone = 'jaw';
+                b.userData.headExprRestQuat = b.quaternion.clone();
+              } else if (bn.includes('mandible') && /(_l|\.l|left)/.test(bn)) {
+                b.userData.headExprBone = 'mandible_l';
+                b.userData.headExprRestQuat = b.quaternion.clone();
+              } else if (bn.includes('mandible') && /(_r|\.r|right)/.test(bn)) {
+                b.userData.headExprBone = 'mandible_r';
+                b.userData.headExprRestQuat = b.quaternion.clone();
+              } else if (/antenna|frill|crest|ear|whisker/.test(bn)) {
+                swayBones.push(b);
+                swayRests.push(b.quaternion.clone());
+              }
+            }
+            const sm = new THREE.SkinnedMesh(g, mat);
+            sm.name = `${group.name}.${idx}`;
+            sm.castShadow = true;
+            sm.receiveShadow = true;
+            sm.bind(skel, new THREE.Matrix4());
+            if (g.morphAttributes.position && g.morphAttributes.position.length > 0) {
+              sm.updateMorphTargets();
+              const names = (g.userData as { expressionNames?: string[] }).expressionNames;
+              if (names && sm.morphTargetDictionary) {
+                sm.morphTargetDictionary = {};
+                names.forEach((n, i) => { sm.morphTargetDictionary![n] = i; });
+              }
+            }
+            group.add(sm);
+          } else {
+            const m = new THREE.Mesh(g, mat);
+            m.name = `${group.name}.${idx}`;
+            m.castShadow = true;
+            m.receiveShadow = true;
+            if (g.morphAttributes.position && g.morphAttributes.position.length > 0) {
+              m.updateMorphTargets();
+              const names = (g.userData as { expressionNames?: string[] }).expressionNames;
+              if (names && m.morphTargetDictionary) {
+                m.morphTargetDictionary = {};
+                names.forEach((n, i) => { m.morphTargetDictionary![n] = i; });
+              }
+            }
+            group.add(m);
+          }
+        });
+
+        const headBone = human.skeleton.bones.get('head') ?? human.root;
+        human.root.add(group);
+        group.updateMatrixWorld(true);
+        headBone.attach(group);
+        if (human.headless) {
+          group.visible = false;
+          group.userData.hiddenByHeadless = true;
+        }
+        state.attachedNodes.push({ parent: headBone, node: group });
+        if (swayBones.length > 0) {
+          state.secondaryMotion.push({
+            slot: 'head',
+            pieceId: piece.id,
+            spec: attach.motion ?? { mode: 'pendulum', swayDeg: 9, pitchDeg: 4, freqHz: 0.9 },
+            bones: swayBones,
+            restQuats: swayRests,
+          });
+        }
+      } else {
+        attachGeomsToBone(left, piece, 'head', `wardrobe.head.${piece.id}`, headTint);
+      }
+
+      // Sync any currently active facial expressions onto the newly mounted custom head
+      human.setExpressions(human.getExpressions());
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left),
+        targetBox,
+        fittedBox: computeCombinedBounds(left),
+        bones: ['head'],
       });
     } else if (slot === 'helmet') {
       const head = getBoneWorldPos(human, 'head') ?? new THREE.Vector3(0, 1.52 * heightScale, 0);
@@ -2353,6 +2748,7 @@ export function collectAttachpoints(human: HumanModel): AttachpointDescriptor[] 
     ['attach.knee.L', 'shin.L'],
     ['attach.knee.R', 'shin.R'],
     ['attach.belt', 'hips'],
+    ['attach.head', 'head'],
     ['attach.helmet', 'head'],
     ['attach.hat', 'head'],
     ['attach.horns', 'head'],

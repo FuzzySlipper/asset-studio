@@ -1,5 +1,5 @@
 import { showPreviewWear } from './preview-wear';
-import { AnimationClip, BufferAttribute, Color, Group, Matrix4, Mesh, Object3D, Quaternion, Vector3 } from 'three';
+import { AnimationClip, BufferAttribute, Color, Euler, Group, Matrix4, Mesh, Object3D, Quaternion, Vector3 } from 'three';
 import type { Anatomy } from './anatomy';
 import type { BodySeam, FaceBuild, HumanQuality, SurfaceMode, Surfaces } from './surfaces';
 import { disposeSurfaces } from './surfaces';
@@ -95,6 +95,17 @@ export interface FirstPersonAnchors {
   palmR: HandGripFrame;
 }
 
+export interface HeadReplacementOptions {
+  /** Also strip the neck (`region 2`) when a custom head GLB includes its own full neck down to the shoulders (default `false`). */
+  cutNeck?: boolean;
+  /** Keep procedural `fantasy.horns` visible alongside the replacement head (default `false`). */
+  keepHorns?: boolean;
+  /** Keep procedural hair visible alongside the replacement head (default `false`). */
+  keepHair?: boolean;
+  /** Keep procedural `head.tusks` visible alongside the replacement head (default `false`). */
+  keepTusks?: boolean;
+}
+
 export interface HumanModel {
   readonly root: Group;
   readonly params: HumanParams;
@@ -120,6 +131,9 @@ export interface HumanModel {
   readonly editLineStep: number | null;
   readonly headless: boolean;
   setHeadless(enabled: boolean): void;
+  /** True when the human head (`region 1`, eyes/mouth/hair) is stripped to seat a custom non-human mesh head while keeping the neck intact. */
+  readonly headReplaced: boolean;
+  setHeadReplaced(enabled: boolean, options?: HeadReplacementOptions): void;
   readonly previewWear: boolean;
   setPreviewWear(enabled: boolean): void;
   /** Rest-space eye midpoint relative to root (camera tether offset for FPS headless rigs). */
@@ -182,6 +196,8 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   let outfit = options.outfit && readCapturedOutfit(options.outfit);
   let editLineStep: number | null = options.editLineStep ?? null;
   let headless = Boolean(options.headless), previewWear = Boolean(options.previewWear);
+  let headReplaced = false;
+  let headReplaceOpts: HeadReplacementOptions = {};
 
   const built = buildMpfbHuman(params, mode, settings, {
     maxStep: editLineStep ?? undefined,
@@ -239,6 +255,9 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   ) as Record<ExpressionName, number>;
   let eyeLookState: EyeLookState = { yawDeg: 0, pitchDeg: 0 };
 
+  const _exprEuler = new Euler();
+  const _exprQuat = new Quaternion();
+
   function syncExpressionsToMeshes() {
     const applyTo = (mesh: { morphTargetDictionary?: Record<string, number>; morphTargetInfluences?: number[] } | undefined) => {
       if (!mesh?.morphTargetDictionary || !mesh.morphTargetInfluences) return;
@@ -250,11 +269,23 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
       }
     };
     applyTo(surfaces.meshes['body.skin']);
-    // Also drive morph targets on any attached 3D beard / facial wardrobe meshes under root
+    const jawOpen = Math.max(expressionWeights.mouth_open ?? 0, (expressionWeights.mouth_oh ?? 0) * 0.65);
+    // Also drive morph targets & rigged jaw/mandible bones on attached facial/custom-head wardrobe meshes under root
     root.traverse((obj) => {
       const m = obj as unknown as { isMesh?: boolean; name?: string; morphTargetDictionary?: Record<string, number>; morphTargetInfluences?: number[] };
       if (m.isMesh && m.morphTargetDictionary && m !== surfaces.meshes['body.skin']) {
         applyTo(m);
+      }
+      const ud = obj.userData as { headExprBone?: 'jaw' | 'mandible_l' | 'mandible_r'; headExprRestQuat?: Quaternion } | undefined;
+      if (ud?.headExprBone && ud.headExprRestQuat) {
+        if (ud.headExprBone === 'jaw') {
+          _exprEuler.set(jawOpen * 0.42, 0, 0, 'XYZ');
+        } else {
+          const sign = ud.headExprBone === 'mandible_l' ? 1 : -1;
+          _exprEuler.set(jawOpen * 0.12, sign * jawOpen * 0.36, sign * jawOpen * 0.08, 'XYZ');
+        }
+        _exprQuat.setFromEuler(_exprEuler);
+        obj.quaternion.copy(ud.headExprRestQuat).multiply(_exprQuat);
       }
     });
     eyeLookState = applyEyeLook(surfaces.headDetails, eyeLookState.yawDeg, eyeLookState.pitchDeg);
@@ -267,80 +298,129 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   const stillPortrait = () =>
     Boolean(portrait && sampleLocalPose().every((v, i) => Math.abs(v - portraitSample[i]) < 1e-8));
 
-  const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat', 'horns', 'tusks', 'eyewear']);
+  const HEAD_WARDROBE_SLOTS = new Set(['head', 'hair', 'beard', 'helmet', 'hat', 'horns', 'tusks', 'eyewear']);
 
-  function getHeadNeckBoneIndices(): Set<number> {
+  function getHeadBoneIndices(includeNeck: boolean): Set<number> {
     const out = new Set<number>();
     skeleton.skeleton.bones.forEach((b, idx) => {
       const n = b.name.toLowerCase();
-      if (n === 'head' || n.includes('neck')) out.add(idx);
+      if (n === 'head' || (includeNeck && n.includes('neck'))) out.add(idx);
     });
     return out;
   }
 
-  function applyHeadlessToMesh(mesh: Mesh | undefined, enabled: boolean, headBones: Set<number>) {
+  function applyHeadCutToMesh(mesh: Mesh | undefined, mode: 'none' | 'head-only' | 'head-and-neck') {
     if (!mesh?.geometry) return;
     const geom = mesh.geometry;
     const ud = geom.userData as {
       mpfbRegions?: Uint8Array;
       preHeadlessIndex?: BufferAttribute | null;
-      headlessApplied?: boolean;
+      headCutMode?: 'none' | 'head-only' | 'head-and-neck';
     };
-    if (enabled) {
-      if (ud.headlessApplied) return;
-      const curIdx = geom.getIndex();
-      if (!curIdx) return;
-      ud.preHeadlessIndex = curIdx;
-      const regions = ud.mpfbRegions;
-      const skinIdx = geom.getAttribute('skinIndex') as BufferAttribute | undefined;
-      const kept: number[] = [];
-      for (let t = 0; t + 2 < curIdx.count; t += 3) {
-        const a = curIdx.getX(t);
-        const b = curIdx.getX(t + 1);
-        const c = curIdx.getX(t + 2);
+    const prevMode = ud.headCutMode ?? 'none';
+    if (prevMode === mode) return;
+
+    // Restore original index first if already modified
+    if (prevMode !== 'none' && ud.preHeadlessIndex !== undefined) {
+      geom.setIndex(ud.preHeadlessIndex);
+    }
+    if (mode === 'none') {
+      delete ud.preHeadlessIndex;
+      ud.headCutMode = 'none';
+      return;
+    }
+
+    const curIdx = geom.getIndex();
+    if (!curIdx) return;
+    if (prevMode === 'none') ud.preHeadlessIndex = curIdx;
+    const cutNeck = mode === 'head-and-neck';
+    const headBones = getHeadBoneIndices(cutNeck);
+    const regions = ud.mpfbRegions;
+    const pos = geom.getAttribute('position') as BufferAttribute | undefined;
+    const skinIdx = geom.getAttribute('skinIndex') as BufferAttribute | undefined;
+    const hs = (anatomy.height || 1.78) / 1.78;
+    const neckJointY = anatomy.joints.get('neck')?.y ?? (anatomy.height * 0.83);
+    const headJointY = anatomy.joints.get('head')?.y ?? (neckJointY + 0.08 * hs);
+    const headCutY = Math.max(neckJointY + 0.048 * hs, 0.5 * (neckJointY + headJointY) + 0.022 * hs);
+    let hasNeckRegion = false;
+    if (regions && !cutNeck) {
+      for (let i = 0; i < regions.length; i++) {
+        if (regions[i] === 2) { hasNeckRegion = true; break; }
+      }
+    }
+    const kept: number[] = [];
+    for (let t = 0; t + 2 < curIdx.count; t += 3) {
+      const a = curIdx.getX(t);
+      const b = curIdx.getX(t + 1);
+      const c = curIdx.getX(t + 2);
+      if (cutNeck) {
         if (regions) {
           const ra = regions[a], rb = regions[b], rc = regions[c];
           if (ra === 1 || ra === 2 || rb === 1 || rb === 2 || rc === 1 || rc === 2) continue;
         } else if (skinIdx) {
           if (headBones.has(skinIdx.getX(a)) || headBones.has(skinIdx.getX(b)) || headBones.has(skinIdx.getX(c))) continue;
         }
-        kept.push(a, b, c);
+      } else {
+        const cy = pos ? (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3 : Infinity;
+        if (regions && hasNeckRegion) {
+          // Strip ONLY region 1 (head) while keeping 100% of region 2 (neck) intact up to the natural head/neck border
+          const ra = regions[a], rb = regions[b], rc = regions[c];
+          if (ra === 1 || rb === 1 || rc === 1) continue;
+        } else if (regions) {
+          // Low-proxy fallback where neck vertices share region 1: keep neck column below headCutY
+          const ra = regions[a], rb = regions[b], rc = regions[c];
+          if ((ra === 1 || rb === 1 || rc === 1) && cy >= headCutY) continue;
+        } else if (skinIdx) {
+          if (cy >= headCutY && (headBones.has(skinIdx.getX(a)) || headBones.has(skinIdx.getX(b)) || headBones.has(skinIdx.getX(c)))) continue;
+        }
       }
-      const nextArr = curIdx.array instanceof Uint32Array ? new Uint32Array(kept) : new Uint16Array(kept);
-      geom.setIndex(new BufferAttribute(nextArr, 1));
-      ud.headlessApplied = true;
-    } else if (ud.headlessApplied) {
-      if (ud.preHeadlessIndex !== undefined) {
-        geom.setIndex(ud.preHeadlessIndex);
-      }
-      delete ud.preHeadlessIndex;
-      ud.headlessApplied = false;
+      kept.push(a, b, c);
     }
+    const nextArr = curIdx.array instanceof Uint32Array ? new Uint32Array(kept) : new Uint16Array(kept);
+    geom.setIndex(new BufferAttribute(nextArr, 1));
+    ud.headCutMode = mode;
   }
 
   function syncHeadlessState() {
-    surfaces.headDetails.visible = !headless;
+    const hideHumanHead = headless || headReplaced;
+    const cutMode: 'none' | 'head-only' | 'head-and-neck' = headless
+      ? 'head-and-neck'
+      : headReplaced
+        ? headReplaceOpts.cutNeck
+          ? 'head-and-neck'
+          : 'head-only'
+        : 'none';
+
+    surfaces.headDetails.visible = !hideHumanHead;
     surfaces.body.traverse((obj) => {
       const m = obj as Mesh;
       if (!m.isMesh) return;
-      if (m.userData?.part === 'hair' || (m.userData?.part === 'fantasy' && (m.userData?.fantasySlot === 'tusks' || m.userData?.fantasySlot === 'horns'))) {
-        if (headless) {
-          if (m.visible) {
-            m.userData.hiddenByHeadless = true;
-            m.visible = false;
-          }
-        } else if (m.userData.hiddenByHeadless) {
-          m.visible = true;
-          delete m.userData.hiddenByHeadless;
+      const isHair = m.userData?.part === 'hair';
+      const isTusks = m.userData?.part === 'fantasy' && m.userData?.fantasySlot === 'tusks';
+      const isHorns = m.userData?.part === 'fantasy' && m.userData?.fantasySlot === 'horns';
+      if (!isHair && !isTusks && !isHorns) return;
+      const shouldHide =
+        headless ||
+        (headReplaced &&
+          ((isHair && !headReplaceOpts.keepHair) ||
+            (isTusks && !headReplaceOpts.keepTusks) ||
+            (isHorns && !headReplaceOpts.keepHorns)));
+      if (shouldHide) {
+        if (m.visible) {
+          m.userData.hiddenByHeadless = true;
+          m.visible = false;
         }
+      } else if (m.userData.hiddenByHeadless) {
+        m.visible = true;
+        delete m.userData.hiddenByHeadless;
       }
     });
-    const headBones = getHeadNeckBoneIndices();
-    applyHeadlessToMesh(surfaces.meshes['body.skin'], headless, headBones);
-    applyHeadlessToMesh(surfaces.meshes['mannequin.body'], headless, headBones);
-    applyHeadlessToMesh(surfaces.meshes['mannequin.joints'], headless, headBones);
+    applyHeadCutToMesh(surfaces.meshes['body.skin'], cutMode);
+    applyHeadCutToMesh(surfaces.meshes['mannequin.body'], cutMode);
+    applyHeadCutToMesh(surfaces.meshes['mannequin.joints'], cutMode);
 
-    // Hide/restore any mounted head wardrobe groups attached under head bone (hair, beard, helmet, hat, eyewear, etc.)
+    // Hide/restore any mounted head wardrobe groups attached under head bone.
+    // Note: FPS `headless` hides everything including `wardrobeSlot === 'head'`; `headReplaced` leaves `wardrobeSlot === 'head'` visible!
     skeleton.bones.get('head')?.children.forEach((child) => {
       const slot = (child.userData as { wardrobeSlot?: string } | undefined)?.wardrobeSlot;
       if (!slot && !HEAD_WARDROBE_SLOTS.has(slot ?? '')) return;
@@ -466,6 +546,20 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
       const next = Boolean(enabled);
       if (next === headless) return;
       headless = next;
+      syncHeadlessState();
+    },
+    get headReplaced() { return headReplaced; },
+    setHeadReplaced(enabled, opts) {
+      const next = Boolean(enabled);
+      const nextOpts = next ? { ...(opts ?? {}) } : {};
+      const optsChanged =
+        Boolean(nextOpts.cutNeck) !== Boolean(headReplaceOpts.cutNeck) ||
+        Boolean(nextOpts.keepHorns) !== Boolean(headReplaceOpts.keepHorns) ||
+        Boolean(nextOpts.keepHair) !== Boolean(headReplaceOpts.keepHair) ||
+        Boolean(nextOpts.keepTusks) !== Boolean(headReplaceOpts.keepTusks);
+      if (next === headReplaced && !optsChanged) return;
+      headReplaced = next;
+      headReplaceOpts = nextOpts;
       syncHeadlessState();
     },
     get previewWear() { return previewWear; },
