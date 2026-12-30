@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|extract|compare|grip|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|physics|physics-audit|extract|compare|grip|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -60,6 +60,11 @@ func runMotion(args []string) error {
            [--station SPEC|ID] [--finger-rig weapon-rig.json] [--additive-spec tweak.motion.json] [--upper-body]
            [--model kimodo-soma-rp|kimodo-soma-seed] [--seeds 1,2,3,4] [--host gpu-lab|local] [--colab-out DIR] [--ingest-result DIR] [--critique-out DIR] [--json]
       Generate Best-of-N SOMA-77 takes via Kimodo (gpu-lab, local, or Colab manifest), retarget via canonical SOMA -> mpfb-123, rank with Step 1 humanoid audit, and promote the winner.
+  physics-audit <clip.glb|.bvh|.npz|.soma.json> [--clip NAME] [--fps 30] [--mass-kg 75] [--station ID] [--impact-times t1,t2] [--out audit.json] [--json]
+      Run CPU MuJoCo inverse dynamics (mj_inverse) to diagnose airborne residuals, friction-cone violations, ZMP balance margin, and peak joint torques.
+  physics <clip.npz|.bvh|.soma.json|.glb> [--out tracked.glb] [--out-dir DIR] [--mode protomotions|mujoco-pd] [--reference-rig char.glb]
+          [--station ID] [--impact-times t1,t2] [--ab-report] [--critique-out DIR] [--json]
+      Track a SOMA motion through ProtoMotions' MuJoCo-verified anatomic_soma_bones_fsq RL policy (or pure MuJoCo PD), preserve Kimodo fingers, retarget to Parahuman, and optionally run a BEFORE/AFTER A/B report + 2x2 MP4 proof.
   extract <clip.glb> --out draft.motion.json [--clip NAME] [--name TITLE] [--fps 30] [--fps-stage]
           [--fps-gain 0.65] [--fps-reach 0.44] [--fps-clearance 0.28] [--tolerance 2]
           [--stance relaxed|rest] [--preset P] [--json]
@@ -107,6 +112,12 @@ func runMotion(args []string) error {
 	}
 	if sub == "generate" {
 		return runMotionGenerate(subArgs)
+	}
+	if sub == "physics-audit" {
+		return runMotionPhysicsAudit(subArgs)
+	}
+	if sub == "physics" {
+		return runMotionPhysics(subArgs)
 	}
 
 	repoRoot := findRepoRoot()

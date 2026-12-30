@@ -1,4 +1,4 @@
-# Parahuman Motion Foundry (Steps 1–2)
+# Parahuman Motion Foundry (Steps 1–3)
 
 Playbook and technical reference for the **third-person sandbox & village-life animation foundry** in `@asset-studio/motion` and `studio motion …` (roundtable thread `den-01MB2CE1XDVVH0KKNHCZRZPYRP`).
 
@@ -117,6 +117,56 @@ Starter Blacksmith + Customer vertical-slice specs live in `docs/motion/specs/fo
 
 ---
 
+## Step 3 Commands — Physics Lab (`physics-audit` & Controlled ProtoMotions Tracking)
+
+Step 3 adds a stateless CPU MuJoCo physics worker under `workers/py/motion_physics/` with two CLI entry points:
+
+### One-Time Setup (CPU MuJoCo + Targeted ProtoMotions LFS Pull)
+```bash
+# Installs MuJoCo 3.x + CPU PyTorch + shallow NVlabs/ProtoMotions checkout with targeted LFS
+# pull for ONLY `anatomic_soma_bones_fsq` (~110 MB) + SOMA MJCF assets:
+bash workers/py/motion_physics/setup.sh
+```
+
+### 1. CPU MuJoCo Inverse-Dynamics Diagnostic Audit (`studio motion physics-audit`)
+Runs contact-disabled Newton-Euler inverse dynamics (`mujoco.mj_inverse`) on a Parahuman-matched 23-body anthropometric humanoid (~20 ms per clip on CPU) and decomposes the root wrench into contact-grounded diagnostics:
+- **Airborne residual wrench (`%BW` / `N`)** across sustained flight phases (`>= 3` frames)
+- **Grounded friction-cone excess (`%BW` / `N`)** against Coulomb friction $\mu$
+- **Zero-Moment Point (ZMP) outside foot support hull (`mm`)**
+- **Peak internal joint torque envelope (`N·m`)**
+
+Station profiles (`--station anvil_work|chair_table|crate_2h|workbench_standing`) and `--impact-times` annotate seated pelvis support and strike impulses as station-explained loads instead of false failures.
+
+```bash
+./bin/studio motion physics-audit clip.glb --station chair_table
+./bin/studio motion physics-audit hammer.glb --station anvil_work --impact-times 0.45,1.25 --json
+```
+
+### 2. Controlled Physics Tracking & A/B Comparison (`studio motion physics`)
+Converts Y-up SOMA-77 / SOMA-23 clips via `canonical_soma_poses` + analytical `hinge_seed` into `anatomic_soma` (52 serial hinges), tracks them through NVIDIA's MuJoCo-verified **`anatomic_soma_bones_fsq`** PPO/FSQ policy on CPU MuJoCo, maps simulated body poses back via exact machine-precision inverse, and **re-composes all 48 articulated Kimodo SOMA-77 finger joints** onto `LeftHand` / `RightHand`.
+
+```bash
+# Full controlled BEFORE vs AFTER A/B experiment (skinned audit-glb + MuJoCo physics-audit + 2x2 MP4s):
+./bin/studio motion physics candidate.bvh \
+  --reference-rig man.glb --station anvil_work \
+  --out ./out/candidate_physics.glb \
+  --ab-report --critique-out ./out/ab_videos
+```
+
+### Controlled A/B Experiment Findings (Stock Parahuman `man.glb`, CPU MuJoCo 3.17)
+
+| Real SOMA Clip | Mean Body Track Err | Foot Min Y (B → A) | Foot Slide Max / p95 mm/s (B → A) | Stance Drift mm (B → A) | Joint Torque Max N·m (B → A) | Takeaway |
+|---|---:|---:|---:|---:|---:|---|
+| **`shamble.bvh`** (rough Kimodo walk) | `66.8 mm` | `-22.3 → -14.2 mm` | `3130 / 209 → 354 / 140` (**-89% max**) | `104.3 → 27.6` (**-74%**) | `72.0 → 75.4` | **Major win:** rescues heavy skating & stance drift while preserving 48 fingers |
+| **`output.npz`** (Kimodo dynamic run) | `76.9 mm` | — | — | — | `170.6 → 148.6` (**-13%**) | **Win:** ZMP mean `42.9 → 31.3 mm`, p95 `238.7 → 204.9 mm` |
+| **`lantern.bvh`** (already-clean carry) | `101.6 mm` | `-1.7 → -36.9 mm` | `45.9 / 17.9 → 191 / 39.5` | `9.5 → 26.7` | `22.0 → 153.5` | **Skip on clean clips:** 30 Hz discrete FSQ adds HF buzz (`0.056 → 0.338`) & breaks loop closure |
+| **`hurt.bvh`** (asymmetric limp) | `74.7 mm` | `0.3 → -12.2 mm` | `944 / 307 → 1670 / 633` | `164.8 → 198.4` | `140.3 → 99.0` (**-29%**) | **Mixed:** softens torques, but BONES-SEED prior fights asymmetric limp gait |
+| **`Chair_0_slow_L`** (flat-floor, no chair collider) | `1462 mm` | — | — | — | `101.8 → 428.2` | **Expected limit:** flat-floor tracker cannot sit in mid-air without a station seat collider |
+
+**Operational policy derived from A/B data:** keep `studio motion physics` as a **metric-triggered repair / extra Best-of-$N$ candidate** for clips with severe skating (`> 200 mm/s`), stance drift (`> 60 mm`), or dynamic weight violations—never an unconditional always-on pass over already-clean kinematic clips or collider-free seated stations.
+
+---
+
 ## Schemas Reference
 
 | Schema | File / Owner | Purpose |
@@ -127,3 +177,5 @@ Starter Blacksmith + Customer vertical-slice specs live in `docs/motion/specs/fo
 | `motion-choreo/1` | `packages/motion/src/authoring/foundry-schemas.ts` | Declarative multi-segment prompts, hub pins, root waypoints, station contact pins, additive polish |
 | `motion-job/1` | `workers/py/motion_kimodo/run_job.py`, `cmd/studio/motion_generate.go` | Stateless batch manifest shared identically between `gpu-lab`, local CUDA, and Google Colab |
 | `motion-sequence/1` | `packages/motion/src/authoring/sequence.ts` | Multi-clip village behavior chain with crossfades and chained horizontal root alignment |
+| `physics-audit/1` | `workers/py/motion_physics/inv_dynamics.py`, `cmd/studio/motion_physics.go` | CPU MuJoCo inverse-dynamics diagnostics (airborne wrench, friction cone, ZMP hull margin, peak joint torques, station-explained loads) |
+| `motion-physics/1` / `physics-ab-report/1` | `workers/py/motion_physics/track_physics.py`, `cmd/studio/motion_physics.go` | Closed-loop ProtoMotions MuJoCo tracking result, articulated finger re-composition counts, and BEFORE/AFTER controlled A/B comparison |

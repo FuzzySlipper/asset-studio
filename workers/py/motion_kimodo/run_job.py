@@ -52,10 +52,13 @@ JOINT_TO_SOMA77 = {
 }
 
 MODEL_ALIASES = {
-    "kimodo-soma-rp": "Kimodo-SOMA-RP-v1",
-    "kimodo-soma-rp-v1": "Kimodo-SOMA-RP-v1",
-    "kimodo-soma-seed": "Kimodo-SOMA-SEED-v1",
-    "kimodo-soma-seed-v1": "Kimodo-SOMA-SEED-v1",
+    "kimodo-soma-rp": "Kimodo-SOMA-RP-v1.2",
+    "kimodo-soma-rp-v1.2": "Kimodo-SOMA-RP-v1.2",
+    "kimodo-soma-rp-v1.1": "Kimodo-SOMA-RP-v1.1",
+    "kimodo-soma-rp-v1": "Kimodo-SOMA-RP-v1.2",
+    "kimodo-soma-seed": "Kimodo-SOMA-SEED-v1.1",
+    "kimodo-soma-seed-v1.1": "Kimodo-SOMA-SEED-v1.1",
+    "kimodo-soma-seed-v1": "Kimodo-SOMA-SEED-v1.1",
     "kimodo-smplx-rp": "Kimodo-SMPLX-RP-v1",
 }
 
@@ -208,36 +211,65 @@ def run_kimodo_inference(
             "candidates": candidates,
         }
 
-    # Live NVIDIA Kimodo inference
+    # Live NVIDIA Kimodo inference (matches upstream nv-tlabs/kimodo v1.2 API)
     os.environ["TEXT_ENCODER_DEVICE"] = text_encoder_device
     try:
+        import numpy as np
         import torch
-        from kimodo.model.load_model import load_model
-        from kimodo.constraints import Root2DConstraintSet, EndEffectorConstraintSet
+
+        # PyTorch >= 2.16 removed `torch.jit.script`; shim as eager decorator so Kimodo's
+        # `@torch.jit.script` kinematics helpers run cleanly on Blackwell cu132 / Torch 2.16+.
+        if not hasattr(torch.jit, "script"):
+            def _eager_jit_script(obj=None, *args, **kwargs):
+                if obj is None:
+                    return lambda f: f
+                return obj
+            torch.jit.script = _eager_jit_script  # type: ignore[attr-defined]
+        if not hasattr(torch.jit, "ScriptModule"):
+            torch.jit.ScriptModule = torch.nn.Module  # type: ignore[attr-defined]
+        if not hasattr(torch.jit, "script_method"):
+            torch.jit.script_method = lambda fn: fn  # type: ignore[attr-defined]
+
+        from kimodo import load_model
+        from kimodo.constraints import EndEffectorConstraintSet, Root2DConstraintSet
         from kimodo.exports.bvh import save_motion_bvh
+        from kimodo.exports.motion_io import save_kimodo_npz
+        from kimodo.skeleton import SOMASkeleton30, global_rots_to_local_rots
+        from kimodo.tools import seed_everything
     except Exception as exc:
         raise RuntimeError(
             f"Kimodo Python package not available in current environment ({exc}). "
             "Run `bash workers/py/motion_kimodo/setup.sh` on gpu-lab or Colab first."
         ) from exc
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = load_model(modelname=resolved_model, device=device)
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    model, loaded_model_name = load_model(
+        resolved_model,
+        device=device,
+        default_family="Kimodo",
+        return_resolved_name=True,
+    )
     skeleton = getattr(model, "skeleton", None)
+    model_fps = int(round(float(getattr(model, "fps", fps))))
+    diffusion_steps = int(manifest.get("diffusionSteps") or 50)
 
     candidates: list[dict[str, Any]] = []
     errors: list[str] = []
 
     for item in items:
         item_id = str(item.get("id") or "clip")
-        texts, frame_counts, duration = build_prompt_schedule(item, fps)
-        constraints_info = collect_constraints_summary(item, stations, fps)
+        texts, frame_counts, duration = build_prompt_schedule(item, model_fps)
+        constraints_info = collect_constraints_summary(item, stations, model_fps)
         total_frames = sum(frame_counts)
 
         # Build Kimodo constraint list when waypoints or end-effector pins are supplied
         constraint_lst: list[Any] = []
         if constraints_info["waypoints"] and skeleton is not None:
-            wp_frames = torch.tensor([w["frame"] for w in constraints_info["waypoints"]], dtype=torch.long, device=device)
+            wp_frames = torch.tensor(
+                [min(total_frames - 1, w["frame"]) for w in constraints_info["waypoints"]],
+                dtype=torch.long,
+                device=device,
+            )
             wp_xz = torch.tensor(
                 [[w["x"], w["z"]] for w in constraints_info["waypoints"]],
                 dtype=torch.float32,
@@ -249,60 +281,101 @@ def run_kimodo_inference(
                 errors.append(f"{item_id}: root waypoint constraint skipped ({c_exc})")
 
         if constraints_info["endEffectorPins"] and skeleton is not None:
-            for pin in constraints_info["endEffectorPins"]:
-                try:
-                    p_frame = torch.tensor([min(total_frames - 1, pin["frame"])], dtype=torch.long, device=device)
-                    p_pos = torch.tensor([pin["position"]], dtype=torch.float32, device=device)
-                    constraint_lst.append(EndEffectorConstraintSet(skeleton, pin["joint"], p_frame, p_pos))
-                except Exception as c_exc:
-                    errors.append(f"{item_id}: ee pin {pin['joint']} skipped ({c_exc})")
+            neutral_j = getattr(skeleton, "neutral_joints", None)
+            bone_index = getattr(skeleton, "bone_index", None)
+            if neutral_j is not None and isinstance(bone_index, dict):
+                neutral_t = (
+                    neutral_j.to(device=device, dtype=torch.float32)
+                    if torch.is_tensor(neutral_j)
+                    else torch.tensor(neutral_j, device=device, dtype=torch.float32)
+                )
+                if neutral_t.ndim == 3:
+                    neutral_t = neutral_t[0]
+                num_j = int(neutral_t.shape[0])
+                for pin in constraints_info["endEffectorPins"]:
+                    jname = pin["joint"]
+                    if jname not in bone_index:
+                        continue
+                    try:
+                        p_frame = torch.tensor(
+                            [min(total_frames - 1, pin["frame"])], dtype=torch.long, device=device
+                        )
+                        g_pos = neutral_t.unsqueeze(0).clone()
+                        g_pos[0, bone_index[jname], :] = torch.tensor(
+                            pin["position"], dtype=torch.float32, device=device
+                        )
+                        g_rot = (
+                            torch.eye(3, dtype=torch.float32, device=device)
+                            .view(1, 1, 3, 3)
+                            .repeat(1, num_j, 1, 1)
+                        )
+                        constraint_lst.append(
+                            EndEffectorConstraintSet(
+                                skeleton,
+                                p_frame,
+                                g_pos,
+                                g_rot,
+                                smooth_root_2d=None,
+                                joint_names=[jname],
+                            )
+                        )
+                    except Exception as c_exc:
+                        errors.append(f"{item_id}: ee pin {jname} skipped ({c_exc})")
 
         for seed in seeds:
             t0 = time.perf_counter()
             try:
-                torch.manual_seed(seed)
-                if torch.cuda.is_available():
-                    torch.cuda.manual_seed_all(seed)
-
+                seed_everything(seed)
                 output = model(
-                    prompts=texts,
-                    num_frames=frame_counts if len(frame_counts) > 1 else total_frames,
+                    texts,
+                    frame_counts,
                     constraint_lst=constraint_lst,
+                    num_denoising_steps=diffusion_steps,
                     num_samples=1,
-                    seed=seed,
+                    multi_prompt=True,
+                    num_transition_frames=5,
+                    post_processing=True,
+                    return_numpy=True,
                 )
 
                 dst_bvh = cand_dir / f"{item_id}_seed{seed}.bvh"
                 dst_npz = cand_dir / f"{item_id}_seed{seed}.npz"
 
+                # Save Kimodo NPZ (exact format expected by ProtoMotions convert_soma23_npz_to_proto.py!)
+                n_samples = int(output["posed_joints"].shape[0])
+                single = {
+                    k: (v[0] if hasattr(v, "shape") and len(v.shape) > 0 and v.shape[0] == n_samples else v)
+                    for k, v in output.items()
+                }
+                save_kimodo_npz(str(dst_npz), single)
+
                 # Export SOMA-77 BVH (primary handoff to `@asset-studio/motion` canonical bridge)
-                save_motion_bvh(output, str(dst_bvh), fps=fps)
-
-                # Save compact NPZ sidecar when tensor outputs are present
-                try:
-                    import numpy as np
-
-                    npz_dict = {}
-                    if isinstance(output, dict):
-                        for k, v in output.items():
-                            if hasattr(v, "detach"):
-                                npz_dict[k] = v.detach().cpu().numpy()
-                    if npz_dict:
-                        np.savez_compressed(dst_npz, **npz_dict)
-                except Exception:
-                    dst_npz = None
+                skel_out = skeleton
+                if isinstance(skel_out, SOMASkeleton30):
+                    skel_out = skel_out.somaskel77.to(device)
+                joints_pos = torch.from_numpy(np.asarray(output["posed_joints"][0])).to(device)
+                joints_rot = torch.from_numpy(np.asarray(output["global_rot_mats"][0])).to(device)
+                local_rot_mats = global_rots_to_local_rots(joints_rot, skel_out)
+                root_positions = joints_pos[:, skel_out.root_idx, :]
+                save_motion_bvh(
+                    str(dst_bvh),
+                    local_rot_mats,
+                    root_positions,
+                    skeleton=skel_out,
+                    fps=model_fps,
+                    standard_tpose=True,
+                )
 
                 elapsed = round(time.perf_counter() - t0, 3)
                 cand_entry: dict[str, Any] = {
                     "itemId": item_id,
                     "seed": seed,
                     "bvhPath": str(dst_bvh.relative_to(out_dir)),
-                    "durationSec": round(total_frames / fps, 3),
+                    "npzPath": str(dst_npz.relative_to(out_dir)),
+                    "durationSec": round(total_frames / model_fps, 3),
                     "elapsedSec": elapsed,
-                    "model": resolved_model,
+                    "model": loaded_model_name,
                 }
-                if dst_npz is not None and dst_npz.exists():
-                    cand_entry["npzPath"] = str(dst_npz.relative_to(out_dir))
                 candidates.append(cand_entry)
             except Exception as run_exc:
                 msg = f"{item_id} seed={seed}: {run_exc}"
@@ -313,7 +386,7 @@ def run_kimodo_inference(
                         "seed": seed,
                         "durationSec": duration,
                         "elapsedSec": round(time.perf_counter() - t0, 3),
-                        "model": resolved_model,
+                        "model": loaded_model_name,
                         "error": str(run_exc),
                     }
                 )
@@ -323,7 +396,7 @@ def run_kimodo_inference(
         "schema": "motion-job-result/1",
         "jobId": str(manifest.get("jobId") or "kimodo-job"),
         "backend": "kimodo",
-        "model": resolved_model,
+        "model": loaded_model_name,
         "host": os.uname().nodename,
         "ok": ok,
         "candidates": candidates,

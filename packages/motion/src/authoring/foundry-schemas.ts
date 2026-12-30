@@ -544,7 +544,7 @@ export function buildMotionMarksDocument(rig: string, clips: MotionMarksClipEntr
 
 // ── 4. Canonical `soma-motion/1` Pose-Stream Contract (SOMA-30 / SOMA-77 / SMPL-X) ──────────
 
-export type SomaSkeletonKind = 'soma-30' | 'soma-77' | 'smplx-22';
+export type SomaSkeletonKind = 'soma-23' | 'soma-30' | 'soma-77' | 'smplx-22';
 
 export interface SomaMotionFrame {
   /** Root / Hips world position `[x, y, z]` in Y-up metres. */
@@ -585,8 +585,8 @@ export function validateSomaMotionDocument(raw: unknown): { ok: boolean; errors:
   if (!raw || typeof raw !== 'object') return { ok: false, errors: ['soma-motion/1 must be a JSON object'] };
   const obj = raw as Record<string, unknown>;
   if (obj.schema !== 'soma-motion/1') errors.push(`expected schema "soma-motion/1", got ${JSON.stringify(obj.schema)}`);
-  if (obj.skeleton !== 'soma-30' && obj.skeleton !== 'soma-77' && obj.skeleton !== 'smplx-22') {
-    errors.push(`skeleton must be "soma-30" | "soma-77" | "smplx-22", got ${JSON.stringify(obj.skeleton)}`);
+  if (obj.skeleton !== 'soma-23' && obj.skeleton !== 'soma-30' && obj.skeleton !== 'soma-77' && obj.skeleton !== 'smplx-22') {
+    errors.push(`skeleton must be "soma-23" | "soma-30" | "soma-77" | "smplx-22", got ${JSON.stringify(obj.skeleton)}`);
   }
   if (typeof obj.fps !== 'number' || !Number.isFinite(obj.fps) || obj.fps <= 0) errors.push('fps must be a positive number');
   if (!Array.isArray(obj.jointNames) || obj.jointNames.length === 0 || !obj.jointNames.every((j) => typeof j === 'string')) {
