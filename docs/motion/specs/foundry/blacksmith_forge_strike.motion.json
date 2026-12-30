@@ -1,0 +1,311 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "blacksmith_forge_strike",
+  "name": "Blacksmith_Forge_Strike_Loop",
+  "description": "Rhythmic two-blow blacksmith anvil forging loop: balanced smithing stance, full overhead right-arm wind-up with torso counter-twist, crisp downward forging slam with flat hammer-face impact onto hot iron, immediate elastic steel rebound, brisk follow-up strike, and smooth C0/C1 recovery. Left hand holds tongs safely to the left of the anvil billet.",
+  "fps": 30,
+  "duration": 1.8,
+  "loop": true,
+  "marks": {
+    "start": 0.0,
+    "strike": 0.60,
+    "recover": 0.78,
+    "end": 1.8
+  },
+  "events": [
+    { "time": 0.60, "name": "anvil_heavy_clang" },
+    { "time": 1.32, "name": "anvil_followup_clang" }
+  ],
+  "stance": {
+    "from": "relaxed",
+    "values": {
+      "pelvis.height": -0.018,
+      "pelvis.tilt": 4,
+      "body.turn": -6,
+      "L.leg.out": 8,
+      "L.leg.twist": 8,
+      "L.knee.bend": 10,
+      "R.leg.out": 8,
+      "R.leg.twist": 10,
+      "R.knee.bend": 10,
+      "spine.bend": 11,
+      "spine.lean": 2,
+      "spine.twist": 4,
+      "head.nod": 26,
+      "head.turn": 2,
+      "L.arm.raise": 14,
+      "L.arm.direction": 32,
+      "L.elbow.bend": 42,
+      "L.forearm.turn": -18,
+      "L.wrist.bend": 2,
+      "L.hand.curl": 0.32,
+      "L.hand.spread": -0.45,
+      "R.arm.raise": 42,
+      "R.arm.direction": 96,
+      "R.arm.twist": 8,
+      "R.elbow.bend": 78,
+      "R.forearm.turn": -10,
+      "R.wrist.bend": 0,
+      "R.wrist.tilt": 6,
+      "R.hand.curl": 0.88,
+      "R.hand.spread": -0.45
+    }
+  },
+  "layers": [
+    {
+      "track": "pelvis.height",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, -0.018],
+        [0.36, -0.006],
+        [0.60, -0.058],
+        [0.76, -0.022],
+        [1.08, -0.008],
+        [1.32, -0.054],
+        [1.50, -0.020],
+        [1.80, -0.018]
+      ]
+    },
+    {
+      "track": "L.knee.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 10],
+        [0.36, 5],
+        [0.60, 22],
+        [0.76, 11],
+        [1.08, 6],
+        [1.32, 20],
+        [1.50, 10],
+        [1.80, 10]
+      ]
+    },
+    {
+      "track": "R.knee.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 10],
+        [0.36, 5],
+        [0.60, 22],
+        [0.76, 11],
+        [1.08, 6],
+        [1.32, 20],
+        [1.50, 10],
+        [1.80, 10]
+      ]
+    },
+    {
+      "track": "spine.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 11],
+        [0.36, 4],
+        [0.60, 18],
+        [0.76, 12],
+        [1.08, 5],
+        [1.32, 17],
+        [1.50, 11],
+        [1.80, 11]
+      ]
+    },
+    {
+      "track": "spine.twist",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 4],
+        [0.36, -12],
+        [0.60, 14],
+        [0.76, 3],
+        [1.08, -10],
+        [1.32, 13],
+        [1.50, 4],
+        [1.80, 4]
+      ]
+    },
+    {
+      "track": "head.nod",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 26],
+        [0.36, 30],
+        [0.60, 24],
+        [0.76, 26],
+        [1.08, 29],
+        [1.32, 24],
+        [1.50, 26],
+        [1.80, 26]
+      ]
+    },
+    {
+      "track": "R.shrug",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 2],
+        [0.38, 14],
+        [0.60, 0],
+        [0.76, 4],
+        [1.10, 10],
+        [1.32, 0],
+        [1.50, 2],
+        [1.80, 2]
+      ]
+    },
+    {
+      "track": "R.shoulder.reach",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 2],
+        [0.38, -10],
+        [0.60, 2],
+        [0.76, 2],
+        [1.10, -6],
+        [1.32, 2],
+        [1.50, 2],
+        [1.80, 2]
+      ]
+    },
+    {
+      "track": "R.arm.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 42],
+        [0.36, 124],
+        [0.46, 112],
+        [0.60, 13],
+        [0.76, 62],
+        [1.08, 114],
+        [1.18, 102],
+        [1.32, 13],
+        [1.50, 58],
+        [1.80, 42]
+      ]
+    },
+    {
+      "track": "R.arm.direction",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 96],
+        [0.36, 68],
+        [0.60, 126],
+        [0.76, 98],
+        [1.08, 72],
+        [1.32, 126],
+        [1.50, 96],
+        [1.80, 96]
+      ]
+    },
+    {
+      "track": "R.arm.twist",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 8],
+        [0.36, 26],
+        [0.60, 2],
+        [0.76, 10],
+        [1.08, 22],
+        [1.32, 2],
+        [1.50, 8],
+        [1.80, 8]
+      ]
+    },
+    {
+      "track": "R.elbow.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 78],
+        [0.36, 106],
+        [0.48, 92],
+        [0.60, 68],
+        [0.76, 86],
+        [1.08, 100],
+        [1.20, 88],
+        [1.32, 68],
+        [1.50, 82],
+        [1.80, 78]
+      ]
+    },
+    {
+      "track": "R.forearm.turn",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, -12],
+        [0.38, 4],
+        [0.60, -14],
+        [0.74, -10],
+        [1.10, 0],
+        [1.32, -14],
+        [1.48, -12],
+        [1.80, -12]
+      ]
+    },
+    {
+      "track": "R.wrist.tilt",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 6],
+        [0.36, 18],
+        [0.60, -30],
+        [0.76, 10],
+        [1.08, 16],
+        [1.32, -30],
+        [1.50, 6],
+        [1.80, 6]
+      ]
+    },
+    {
+      "track": "L.arm.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 14],
+        [0.36, 13],
+        [0.60, 15],
+        [0.76, 14],
+        [1.08, 13],
+        [1.32, 15],
+        [1.80, 14]
+      ]
+    },
+    {
+      "track": "L.arm.direction",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 32],
+        [0.36, 24],
+        [0.60, 42],
+        [0.76, 32],
+        [1.08, 25],
+        [1.32, 41],
+        [1.80, 32]
+      ]
+    },
+    {
+      "track": "L.elbow.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [
+        [0.00, 42],
+        [0.60, 46],
+        [0.76, 43],
+        [1.32, 45],
+        [1.80, 42]
+      ]
+    }
+  ]
+}

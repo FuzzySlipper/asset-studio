@@ -318,4 +318,70 @@ describe('Step 4 Shared Clip Finisher (finishHumanoidClip)', () => {
     const spanMm = (Math.max(...dists) - Math.min(...dists)) * 1000;
     expect(spanMm).toBeLessThan(3.0);
   });
+
+  it('solves rigid propCarry box pickup with outside-in clearance and constant box width during lift', () => {
+    const { root, skeleton } = buildMpfbRig();
+    const fps = 30;
+    const N = 46; // 1.5 s
+    const times = Array.from({ length: N }, (_, i) => i / fps);
+
+    const pelP: number[] = [];
+    const idQ: number[] = [];
+    for (let i = 0; i < N; i++) {
+      const u = i / (N - 1);
+      // Simple crouch down at t=0.75s, stand back up to t=1.5s
+      const crouch = Math.sin(Math.PI * u);
+      pelP.push(0, 0.96 - 0.32 * crouch, 0);
+      idQ.push(0, 0, 0, 1);
+    }
+    const rawClip = new AnimationClip('CratePickup', 1.5, [
+      new VectorKeyframeTrack('pelvis.position', times, pelP),
+      new QuaternionKeyframeTrack('pelvis.quaternion', times, idQ),
+    ]);
+
+    const boxW = 0.44;
+    const pad = 0.048;
+    const expectedSpan = boxW + 2 * pad;
+    const res = finishHumanoidClip(root, skeleton, rawClip, {
+      fps,
+      pinFeet: true,
+      propCarry: {
+        boxSize: [boxW, 0.36, 0.38],
+        boxCenter: [0, 1.02, 0.22],
+        carryCenter: [0, 1.18, 0.22],
+        grabSec: 0.7,
+        liftStartSec: 0.85,
+        liftEndSec: 1.4,
+        approachSec: 0.3,
+        sidePadM: pad,
+      },
+    });
+
+    expect(res.summary.propCarryApplied).toBe(true);
+
+    const mixer = new AnimationMixer(root);
+    mixer.clipAction(res.clip).play();
+    const hL = skeleton.getBoneByName('hand_l')!;
+    const hR = skeleton.getBoneByName('hand_r')!;
+    const liftSpans: number[] = [];
+    for (let i = 0; i < N; i++) {
+      const t = times[i];
+      mixer.setTime(t);
+      root.updateMatrixWorld(true);
+      const pL = hL.getWorldPosition(new Vector3());
+      const pR = hR.getWorldPosition(new Vector3());
+      // During approach & grab, hands must stay outside the crate's ±0.22 m X walls!
+      if (t >= 0.55 && t <= 0.85) {
+        expect(pL.x).toBeGreaterThan(boxW * 0.5 + 0.005);
+        expect(pR.x).toBeLessThan(-boxW * 0.5 - 0.005);
+      }
+      if (t >= 0.85 && t <= 1.4) {
+        liftSpans.push(pL.distanceTo(pR));
+      }
+    }
+    mixer.stopAllAction();
+
+    const maxSpanErrMm = Math.max(...liftSpans.map((d) => Math.abs(d - expectedSpan))) * 1000;
+    expect(maxSpanErrMm).toBeLessThan(12.0);
+  });
 });

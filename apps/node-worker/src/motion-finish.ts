@@ -22,6 +22,7 @@ import {
   type HandTargetPin,
   type MotionBakeRigProfile,
   type MotionMarksClipEntry,
+  type PropCarrySpec,
   type QuatTuple,
   type StationSpec,
   type TwoHandPropLock,
@@ -141,6 +142,74 @@ function parseTwoHandLockString(raw: string): TwoHandPropLock {
   return lock;
 }
 
+function parsePropCarryString(raw: string, station?: StationSpec): PropCarrySpec {
+  // Format: "box:0.44,0.36,0.38@0,0.18,0.48|grab=0.78|lift=0.94..1.66|carry=0,0.92,0.34|pad=0.035|in=0.30"
+  // Or omit "box:..." when `--station crate_2h` supplies the proxy box!
+  const parts = raw.split('|').map((s) => s.trim()).filter(Boolean);
+  const firstProxy = station?.proxies?.find((p) => p.shape === 'box');
+  let boxSize: [number, number, number] = firstProxy
+    ? [firstProxy.size[0], firstProxy.size[1], firstProxy.size[2]]
+    : [0.44, 0.36, 0.38];
+  let boxCenter: [number, number, number] = firstProxy
+    ? [firstProxy.center[0], firstProxy.center[1], firstProxy.center[2]]
+    : [0, 0.18, 0.50];
+  let carryCenter: [number, number, number] = [0, 0.92, 0.34];
+  let grabSec = 0.78;
+  let liftStartSec: number | undefined;
+  let liftEndSec: number | undefined;
+  let approachSec: number | undefined;
+  let sidePadM: number | undefined;
+  let gripYOffsetM: number | undefined;
+  let completeStand = true;
+  let orientPalmsInward = true;
+
+  for (const part of parts) {
+    if (part.startsWith('box:')) {
+      const rest = part.slice(4);
+      const [szStr, atStr] = rest.split('@');
+      if (szStr) {
+        const sz = szStr.split(',').map(Number);
+        if (sz.length === 3 && sz.every(Number.isFinite)) boxSize = [sz[0], sz[1], sz[2]];
+      }
+      if (atStr) {
+        const at = atStr.split(',').map(Number);
+        if (at.length === 3 && at.every(Number.isFinite)) boxCenter = [at[0], at[1], at[2]];
+      }
+      continue;
+    }
+    const [k, v] = part.split('=');
+    if (!k || v === undefined) continue;
+    const key = k.trim().toLowerCase();
+    if (key === 'grab') grabSec = Number(v);
+    else if (key === 'lift') {
+      const [a, b] = v.split('..').map((s) => s.trim());
+      if (a) liftStartSec = Number(a);
+      if (b) liftEndSec = Number(b);
+    } else if (key === 'carry') {
+      const c = v.split(',').map(Number);
+      if (c.length === 3 && c.every(Number.isFinite)) carryCenter = [c[0], c[1], c[2]];
+    } else if (key === 'pad') sidePadM = Number(v);
+    else if (key === 'in' || key === 'approach') approachSec = Number(v);
+    else if (key === 'gy' || key === 'yoff') gripYOffsetM = Number(v);
+    else if (key === 'stand') completeStand = v !== 'false' && v !== '0';
+    else if (key === 'palms') orientPalmsInward = v !== 'false' && v !== '0';
+  }
+
+  return {
+    boxSize,
+    boxCenter,
+    carryCenter,
+    grabSec,
+    ...(liftStartSec !== undefined ? { liftStartSec } : {}),
+    ...(liftEndSec !== undefined ? { liftEndSec } : {}),
+    ...(approachSec !== undefined ? { approachSec } : {}),
+    ...(sidePadM !== undefined ? { sidePadM } : {}),
+    ...(gripYOffsetM !== undefined ? { gripYOffsetM } : {}),
+    completeStand,
+    orientPalmsInward,
+  };
+}
+
 export async function runMotionFinishRpc(params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const inGlb = typeof params.inGlb === 'string' ? params.inGlb.trim() : '';
   const outPath = typeof params.out === 'string' ? params.out.trim() : '';
@@ -238,6 +307,12 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
   } else if (params.twoHandLock && typeof params.twoHandLock === 'object') {
     twoHandLock = params.twoHandLock as TwoHandPropLock;
   }
+  let propCarry: PropCarrySpec | undefined;
+  if (typeof params.propCarry === 'string' && params.propCarry.trim()) {
+    propCarry = parsePropCarryString(params.propCarry.trim(), stationSpec);
+  } else if (params.propCarry && typeof params.propCarry === 'object') {
+    propCarry = params.propCarry as PropCarrySpec;
+  }
 
   const beforeAudit = await auditGlbAnimation(inBuf, {
     targetRig: rigProfile,
@@ -275,6 +350,7 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
         : undefined,
       handPins: handPins.length > 0 ? handPins : undefined,
       twoHandLock,
+      propCarry,
       fingerQuaternions,
       upperBodyOnly: params.upperBody === true ? true : undefined,
     };

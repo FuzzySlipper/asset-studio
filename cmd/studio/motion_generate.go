@@ -338,6 +338,16 @@ func runMotionGenerate(args []string) error {
 	if err != nil {
 		return fmt.Errorf("motion generate: %w", err)
 	}
+	specBaseDir := inAbs
+	if fi, stErr := os.Stat(inAbs); stErr == nil && !fi.IsDir() {
+		specBaseDir = filepath.Dir(inAbs)
+	}
+	// Collect external pose seed paths (`startPoseFrom.path`, `endPoseFrom.path`, `poseKeyframes[*].path`)
+	// so they are staged cleanly alongside `job.json` for gpu-lab rsync / Colab bundles.
+	stagedSeeds, err := stageExternalPoseSeeds(manifest, specBaseDir)
+	if err != nil {
+		return fmt.Errorf("motion generate: %w", err)
+	}
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
@@ -358,6 +368,9 @@ func runMotionGenerate(args []string) error {
 			return err
 		}
 		if err := os.WriteFile(filepath.Join(cAbs, "job.json"), manifestBytes, 0o644); err != nil {
+			return err
+		}
+		if err := copyStagedSeeds(stagedSeeds, filepath.Join(cAbs, "seeds")); err != nil {
 			return err
 		}
 		for _, src := range []string{workerScript, colabScript} {
@@ -434,6 +447,13 @@ func runMotionGenerate(args []string) error {
 		if err := os.WriteFile(manPath, manifestBytes, 0o644); err != nil {
 			return err
 		}
+		seedsDir := ""
+		if len(stagedSeeds) > 0 {
+			seedsDir = filepath.Join(resultDir, "seeds")
+			if err := copyStagedSeeds(stagedSeeds, seedsDir); err != nil {
+				return err
+			}
+		}
 
 		if strings.TrimSpace(*demoBvhDir) != "" || strings.EqualFold(strings.TrimSpace(*host), "local") {
 			pyArgs := []string{
@@ -458,7 +478,7 @@ func runMotionGenerate(args []string) error {
 				return fmt.Errorf("kimodo local run failed: %w\n%s", err, string(outBytes))
 			}
 		} else {
-			if err := runKimodoOnRemoteHost(strings.TrimSpace(*host), workerScript, manPath, resultDir, *modelName, *textEncDev, strings.TrimSpace(*cacheDir)); err != nil {
+			if err := runKimodoOnRemoteHost(strings.TrimSpace(*host), workerScript, manPath, seedsDir, resultDir, *modelName, *textEncDev, strings.TrimSpace(*cacheDir)); err != nil {
 				return err
 			}
 		}
@@ -737,7 +757,80 @@ func runMotionGenerate(args []string) error {
 	return nil
 }
 
-func runKimodoOnRemoteHost(host, workerScript, manifestPath, localOutDir, model, textEncDev, cacheDir string) error {
+func stageExternalPoseSeeds(manifest map[string]any, baseDir string) (map[string]string, error) {
+	// Returns map[stagedBasename] = localAbsPath and rewrites item paths to "seeds/<basename>"
+	staged := map[string]string{}
+	items, _ := manifest["items"].([]map[string]any)
+	rewriteRef := func(ref map[string]any) error {
+		raw, _ := ref["path"].(string)
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return nil
+		}
+		var abs string
+		if filepath.IsAbs(raw) {
+			abs = raw
+		} else {
+			cand := filepath.Join(baseDir, raw)
+			if _, err := os.Stat(cand); err == nil {
+				abs, _ = filepath.Abs(cand)
+			} else {
+				abs, _ = filepath.Abs(raw)
+			}
+		}
+		if _, err := os.Stat(abs); err != nil {
+			return fmt.Errorf("pose seed not found: %s (%w)", raw, err)
+		}
+		base := filepath.Base(abs)
+		// Avoid filename collisions across distinct directories
+		if existing, ok := staged[base]; ok && existing != abs {
+			base = fmt.Sprintf("s%d_%s", len(staged)+1, base)
+		}
+		staged[base] = abs
+		ref["path"] = filepath.ToSlash(filepath.Join("seeds", base))
+		return nil
+	}
+	for _, it := range items {
+		for _, field := range []string{"startPoseFrom", "endPoseFrom"} {
+			if m, ok := it[field].(map[string]any); ok {
+				if err := rewriteRef(m); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if arr, ok := it["poseKeyframes"].([]any); ok {
+			for _, el := range arr {
+				if m, ok := el.(map[string]any); ok {
+					if err := rewriteRef(m); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
+	return staged, nil
+}
+
+func copyStagedSeeds(staged map[string]string, dstDir string) error {
+	if len(staged) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	for name, src := range staged {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dstDir, name), data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runKimodoOnRemoteHost(host, workerScript, manifestPath, seedsDir, localOutDir, model, textEncDev, cacheDir string) error {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -775,11 +868,17 @@ func runKimodoOnRemoteHost(host, workerScript, manifestPath, localOutDir, model,
 			if _, err := runSSH(fmt.Sprintf("mkdir -p %s", remoteWork)); err != nil {
 				return fmt.Errorf("gpu-lab mkdir %s failed: %w", remoteWork, err)
 			}
-			// Push manifest + stateless worker script
+			// Push manifest + stateless worker script (+ optional pose seeds directory)
 			for _, f := range []string{manifestPath, workerScript} {
 				rc := exec.Command("rsync", "-az", "-e", sshRsh, f, fmt.Sprintf("target:%s/", remoteWork))
 				if out, err := rc.CombinedOutput(); err != nil {
 					return fmt.Errorf("rsync push %s to gpu-lab failed: %w\n%s", f, err, string(out))
+				}
+			}
+			if seedsDir != "" {
+				rc := exec.Command("rsync", "-az", "-e", sshRsh, seedsDir, fmt.Sprintf("target:%s/", remoteWork))
+				if out, err := rc.CombinedOutput(); err != nil {
+					return fmt.Errorf("rsync push seeds to gpu-lab failed: %w\n%s", err, string(out))
 				}
 			}
 			// Execute run_job.py on gpu-lab
@@ -816,6 +915,11 @@ func runKimodoOnRemoteHost(host, workerScript, manifestPath, localOutDir, model,
 	}
 	if err := runner.SyncTo(ctx, workerScript, remoteWork+"/run_job.py"); err != nil {
 		return err
+	}
+	if seedsDir != "" {
+		if err := runner.SyncTo(ctx, seedsDir, remoteWork+"/"); err != nil {
+			return err
+		}
 	}
 	if _, err := runner.Exec(ctx, fmt.Sprintf("python3 %s/run_job.py --manifest %s/job.json --out-dir %s/out --model %q --text-encoder-device %q",
 		remoteWork, remoteWork, remoteWork, model, textEncDev)); err != nil {

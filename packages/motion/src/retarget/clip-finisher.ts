@@ -78,6 +78,33 @@ export interface TwoHandPropLock {
   blendSec?: number;
 }
 
+export interface PropCarrySpec {
+  /** Rigid box dimensions `[widthX, heightY, depthZ]` in metres (e.g. `[0.44, 0.36, 0.38]`). */
+  boxSize: Vec3Tuple;
+  /** Initial resting box center `[x, y, z]` in character/station world metres (e.g. `[0, 0.18, 0.48]`). */
+  boxCenter: Vec3Tuple;
+  /** Final carried box center `[x, y, z]` at waist/chest carry (e.g. `[0, 0.92, 0.34]`). */
+  carryCenter: Vec3Tuple;
+  /** Time when both palms seat firmly onto the box outer sides (seconds). */
+  grabSec: number;
+  /** Time when box begins lifting off the floor (seconds, default `grabSec + 0.16`). */
+  liftStartSec?: number;
+  /** Time when box arrives at `carryCenter` (seconds, default `clip.duration - 0.10`). */
+  liftEndSec?: number;
+  /** Smooth outside-in approach window before `grabSec` (seconds, default `0.30`). */
+  approachSec?: number;
+  /** Hand half-thickness / wall clearance outside `boxSize[0] / 2` (metres, default `0.032`). */
+  sidePadM?: number;
+  /** Vertical grip offset from box center (metres, default `0.01`). */
+  gripYOffsetM?: number;
+  /** Extra outward lateral clearance arc during approach so hands bypass box top edges (metres, default `0.065`). */
+  approachOutwardArcM?: number;
+  /** Complete upright standing pelvis height during lift without sliding planted feet (default `true`). */
+  completeStand?: boolean;
+  /** Orient palms inward toward box sides during grasp & lift (default `true`). */
+  orientPalmsInward?: boolean;
+}
+
 export interface FinishHumanoidClipOptions {
   /** Target sample rate (default `30`). */
   fps?: number;
@@ -107,6 +134,8 @@ export interface FinishHumanoidClipOptions {
   handPins?: HandTargetPin[];
   /** Lock off-hand at a fixed prop-local offset relative to primary hand over a time window. */
   twoHandLock?: TwoHandPropLock;
+  /** Rigid two-handed box/crate pickup & carry solver (outside-in clearance + rigid box trajectory + inward palms). */
+  propCarry?: PropCarrySpec;
   /** Optional locked finger quaternions re-applied after finishing. */
   fingerQuaternions?: Readonly<Record<string, QuatTuple>>;
   /** Clip contains upper-body tracks only (skips foot pinning & pelvis loop closure). */
@@ -127,6 +156,7 @@ export interface FinishHumanoidClipSummary {
   soleSurfaceSource: 'skinned' | 'canonical';
   handPinsApplied: Array<{ side: 'L' | 'R'; timeSec: number; beforeErrMm: number; afterErrMm: number }>;
   twoHandLockApplied: boolean;
+  propCarryApplied?: boolean;
   notes: string[];
 }
 
@@ -582,13 +612,27 @@ export function solveTwoBoneLimbIk(
   const dist = Math.max(minReach, Math.min(maxReach, rawDist));
   const tDir = toT.clone().divideScalar(rawDist);
 
-  // Determine bend plane normal using current elbow/knee offset (or explicit pole hint)
+  // Determine bend plane normal using current elbow/knee offset, stabilized by optional pole direction
+  // so fast overhead-to-downward swings never cross `tDir` and flip the elbow/knee 180°.
   const vAC = pC.clone().sub(pA);
   let bendHint = vAB.clone().addScaledVector(tDir, -vAB.dot(tDir));
+  if (poleHintWorld && poleHintWorld.lengthSq() > 1e-6) {
+    const poleProj = poleHintWorld.clone().addScaledVector(tDir, -poleHintWorld.dot(tDir));
+    if (poleProj.lengthSq() > 1e-6) {
+      poleProj.normalize();
+      if (bendHint.lengthSq() < 1e-4) {
+        bendHint.copy(poleProj);
+      } else {
+        bendHint.normalize();
+        // If current bend crossed over into the opposite hemisphere of the anatomical pole, blend back cleanly
+        if (bendHint.dot(poleProj) < 0.15) {
+          bendHint.addScaledVector(poleProj, 1.25).normalize();
+        }
+      }
+    }
+  }
   if (bendHint.lengthSq() < 1e-6) {
-    bendHint = poleHintWorld
-      ? poleHintWorld.clone().addScaledVector(tDir, -poleHintWorld.dot(tDir))
-      : new Vector3(0, 0, 1).addScaledVector(tDir, -tDir.z);
+    bendHint = new Vector3(0, 0, 1).addScaledVector(tDir, -tDir.z);
   }
   if (bendHint.lengthSq() < 1e-6) {
     bendHint.set(1, 0, 0).addScaledVector(tDir, -tDir.x);
@@ -869,7 +913,8 @@ export function finishHumanoidClip(
 
   // Ensure IK & twist bones are present in output tracks if we modify them
   const willPinFeet = !upperBodyOnly && options.pinFeet !== false && bonesByName.has('thigh_l') && bonesByName.has('foot_l');
-  const willPinHands = (options.handPins && options.handPins.length > 0) || Boolean(options.twoHandLock);
+  const willPinHands =
+    (options.handPins && options.handPins.length > 0) || Boolean(options.twoHandLock) || Boolean(options.propCarry);
   if (willPinFeet) {
     for (const s of ['l', 'r'] as const) {
       for (const nm of [`thigh_${s}`, `calf_${s}`, `foot_${s}`, `ball_${s}`, `thigh_twist_01_${s}`, `thigh_twist_02_${s}`, `calf_twist_01_${s}`, `calf_twist_02_${s}`]) {
@@ -944,17 +989,21 @@ export function finishHumanoidClip(
     }
   }
 
-  // Helper: apply sampled frame `f` to `targetRoot` and update world matrices
+  // Helper: apply sampled frame `f` to `targetRoot` and update world matrices.
+  // IMPORTANT: apply bone rotations (including any animated `Root` parent!) BEFORE setting
+  // `pelvisBone` world position so `setBoneWorldPosition` converts using the frame's actual
+  // parent world matrix rather than the rest matrix (which would compound drift per pass!).
   const applyFrameToScene = (f: number): void => {
     restoreScene(targetRoot, snap);
-    if (pelvisBone && pelvisWorldPos[f]) {
-      setBoneWorldPosition(pelvisBone, pelvisWorldPos[f]);
-    }
     for (const [nm, qs] of boneQuats.entries()) {
       const b = bonesByName.get(nm);
       if (b && qs[f]) b.quaternion.copy(qs[f]);
     }
     targetRoot.updateMatrixWorld(true);
+    if (pelvisBone && pelvisWorldPos[f]) {
+      setBoneWorldPosition(pelvisBone, pelvisWorldPos[f]);
+      pelvisBone.updateMatrixWorld(true);
+    }
   };
 
   // Helper: capture updated scene pose back into frame `f`
@@ -1319,6 +1368,40 @@ export function finishHumanoidClip(
       targetsBySide[s] = aligned;
     }
 
+    // Apply weighted load-take dip & upright stand completion AFTER foot locks & targets are
+    // computed, so 2-bone leg IK straightens the knees smoothly while keeping boots 100% grounded!
+    if (options.propCarry && !upperBodyOnly && hasPelvisPos && pelvisWorldPos.length === frameCount && frameCount >= 4) {
+      const pc = options.propCarry;
+      const grabT = Math.max(0.05, Math.min(duration - 0.1, pc.grabSec));
+      const liftStartT = Math.max(grabT + 0.04, Math.min(duration - 0.05, pc.liftStartSec ?? grabT + 0.16));
+      const liftEndT = Math.max(liftStartT + 0.1, Math.min(duration, pc.liftEndSec ?? Math.max(liftStartT + 0.25, duration - 0.08)));
+
+      const dipSpan = Math.max(0.08, liftStartT - grabT);
+      for (let f = 0; f < frameCount; f++) {
+        const t = times[f];
+        if (t > grabT - 0.06 && t < liftStartT + 0.08) {
+          const u = clamp01((t - (grabT - 0.06)) / (dipSpan + 0.14));
+          pelvisWorldPos[f].y += -0.014 * Math.sin(Math.PI * u);
+        }
+      }
+
+      if (pc.completeStand !== false) {
+        const carryHub = evaluateCanonicalHubPose(targetRoot, targetSkeleton, 'stand_carry_2h', soleL, soleR);
+        const standY = Math.max(carryHub.pelvisWorldY, pelvisWorldPos[0]?.y ?? carryHub.pelvisWorldY) - 0.008;
+        const curEndY = pelvisWorldPos[frameCount - 1]?.y ?? standY;
+        const neededRise = Math.max(0, Math.min(0.09, standY - curEndY));
+        if (neededRise > 0.004) {
+          for (let f = 0; f < frameCount; f++) {
+            const t = times[f];
+            if (t > liftStartT) {
+              const u = quintic(clamp01((t - liftStartT) / Math.max(0.15, liftEndT - liftStartT)));
+              pelvisWorldPos[f].y += neededRise * u;
+            }
+          }
+        }
+      }
+    }
+
     // Solve 2-bone analytical leg IK per frame for any pinned side
     if (targetsBySide.l || targetsBySide.r) {
       footPinningApplied = true;
@@ -1459,7 +1542,8 @@ export function finishHumanoidClip(
           : targetPos.clone();
         const blendedWristP = curHandP.clone().lerp(desiredWristP, w);
 
-        solveTwoBoneLimbIk(uArm, lArm, hand, blendedWristP, undefined, 0.99);
+        const elbowPole = new Vector3(s === 'l' ? 0.45 : -0.45, -0.25, -0.85);
+        solveTwoBoneLimbIk(uArm, lArm, hand, blendedWristP, elbowPole, 0.985);
         // Preserve natural hand world orientation (position-only IK!)
         setBoneWorldQuaternion(hand, curHandW);
         solveMpfbLimbTwistHelpers(bonesByName, restLocalQ);
@@ -1535,6 +1619,155 @@ export function finishHumanoidClip(
     }
   }
 
+  // ── Stage D.5: Rigid Two-Hand Prop-Path Carry Solver (`--prop-carry`) ─────────────────────
+  // Guarantees outside-in clearance around the box corners on descent, constant rigid-box hand
+  // spacing across the entire lift, and consistent inward-facing palm orientation from grab to carry.
+  let propCarryApplied = false;
+  if (options.propCarry && frameCount >= 4) {
+    const pc = options.propCarry;
+    const uL = bonesByName.get('upperarm_l');
+    const lL = bonesByName.get('lowerarm_l');
+    const hL = bonesByName.get('hand_l');
+    const uR = bonesByName.get('upperarm_r');
+    const lR = bonesByName.get('lowerarm_r');
+    const hR = bonesByName.get('hand_r');
+    if (uL && lL && hL && uR && lR && hR) {
+      const halfW = Math.max(0.06, pc.boxSize[0] * 0.5);
+      const pad = pc.sidePadM ?? 0.048;
+      const gripYOff = pc.gripYOffsetM ?? 0.01;
+      const outwardArc = pc.approachOutwardArcM ?? 0.065;
+      const grabT = Math.max(0.05, Math.min(duration - 0.1, pc.grabSec));
+      const approachSec = Math.max(0.08, pc.approachSec ?? 0.30);
+      const approachStartT = Math.max(0, grabT - approachSec);
+      const liftStartT = Math.max(grabT + 0.04, Math.min(duration - 0.05, pc.liftStartSec ?? grabT + 0.16));
+      const liftEndT = Math.max(liftStartT + 0.1, Math.min(duration, pc.liftEndSec ?? Math.max(liftStartT + 0.25, duration - 0.08)));
+
+      const startBox = new Vector3(pc.boxCenter[0], pc.boxCenter[1], pc.boxCenter[2]);
+      const endBox = new Vector3(pc.carryCenter[0], pc.carryCenter[1], pc.carryCenter[2]);
+
+      // Derive rig-agnostic rest palm basis (palmIn, fingerFwd, thumbUp) for L and R hands
+      restoreScene(targetRoot, snap);
+      const buildHandInwardSolver = (side: 'l' | 'r'): ((pitchRad: number) => Quaternion) | null => {
+        const hand = bonesByName.get(`hand_${side}`);
+        const mid = bonesByName.get(`middle_01_${side}`);
+        const idx = bonesByName.get(`index_01_${side}`);
+        const pnk = bonesByName.get(`pinky_01_${side}`);
+        if (!hand || !mid || !idx || !pnk) return null;
+        const pH = hand.getWorldPosition(new Vector3());
+        const fRest = mid.getWorldPosition(new Vector3()).sub(pH).normalize();
+        const kSpan = idx.getWorldPosition(new Vector3()).sub(pnk.getWorldPosition(new Vector3())).normalize();
+        // Thumb/index edge is `thumbUp`; palm-inward normal is orthogonal to finger & knuckle axes
+        let tRest = kSpan.clone().addScaledVector(fRest, -kSpan.dot(fRest)).normalize();
+        let nRest = new Vector3().crossVectors(fRest, tRest).normalize();
+        // In Parahuman rest A-pose facing +Z, palm faces generally inward toward body centerline (-X for L, +X for R)
+        const expectedInX = side === 'l' ? -1 : 1;
+        if (nRest.x * expectedInX < 0) nRest.negate();
+        // Ensure right-handed orthonormal basis [nRest, tRest, bRest] with bRest = nRest x tRest
+        const bRest = new Vector3().crossVectors(nRest, tRest).normalize();
+        tRest = new Vector3().crossVectors(bRest, nRest).normalize();
+        const mRest = new Matrix4().makeBasis(nRest, tRest, bRest);
+        const qRestBasis = new Quaternion().setFromRotationMatrix(mRest);
+        const qHandRestW = hand.getWorldQuaternion(new Quaternion()).normalize();
+        const qLocalFromBasis = qRestBasis.clone().invert().multiply(qHandRestW).normalize();
+        // Remember whether fRest aligns with +bRest or -bRest
+        const fwdSign = fRest.dot(bRest) >= 0 ? 1 : -1;
+        return (pitchRad: number) => {
+          const nTgt = new Vector3(expectedInX, 0, 0);
+          const fTgt = new Vector3(0, -Math.sin(pitchRad), Math.cos(pitchRad)).normalize();
+          const bTgt = fTgt.clone().multiplyScalar(fwdSign);
+          const tTgt = new Vector3().crossVectors(bTgt, nTgt).normalize();
+          const bOrtho = new Vector3().crossVectors(nTgt, tTgt).normalize();
+          const mTgt = new Matrix4().makeBasis(nTgt, tTgt, bOrtho);
+          const qTgtBasis = new Quaternion().setFromRotationMatrix(mTgt);
+          return qTgtBasis.multiply(qLocalFromBasis).normalize();
+        };
+      };
+
+      const inwardL = pc.orientPalmsInward !== false ? buildHandInwardSolver('l') : null;
+      const inwardR = pc.orientPalmsInward !== false ? buildHandInwardSolver('r') : null;
+
+      for (let f = 0; f < frameCount; f++) {
+        const t = times[f];
+        if (t < approachStartT - 1e-5) continue;
+
+        let wPos = 1;
+        let wRot = 1;
+        let extraOutX = 0;
+        const boxPos = startBox.clone();
+        let handPitchRad = 0.22; // gentle downward angle when gripping ground crate
+
+        if (t < grabT) {
+          const u = clamp01((t - approachStartT) / Math.max(0.04, grabT - approachStartT));
+          wPos = quintic(u);
+          wRot = smoothstep(0.25, 1.0, u);
+          // Sweep hands outside the crate top corners instead of passing through the box top
+          extraOutX = outwardArc * Math.sin(Math.PI * u);
+        } else if (t <= liftStartT) {
+          // Clamped onto outer mid-sides while weight-take pre-load occurs
+          wPos = 1;
+          wRot = 1;
+          handPitchRad = 0.22;
+        } else {
+          // Weighted rigid-box trajectory: keep arms taut under load while legs drive initial rise
+          // (`u^1.85`), route slightly forward to clear knees/thighs, then tuck cleanly to waist carry.
+          const uRaw = clamp01((t - liftStartT) / Math.max(0.1, liftEndT - liftStartT));
+          const uHeavy = Math.pow(quintic(uRaw), 1.85);
+          boxPos.lerpVectors(startBox, endBox, uHeavy);
+          // Clear thighs/knees forward mid-lift instead of jamming crate into legs
+          boxPos.z += 0.045 * Math.sin(Math.PI * uHeavy);
+          handPitchRad = 0.20 * (1 - uHeavy) + 0.04 * uHeavy;
+        }
+
+        const halfSpan = halfW + pad + extraOutX;
+        const tgtL = new Vector3(boxPos.x + halfSpan, boxPos.y + gripYOff, boxPos.z);
+        const tgtR = new Vector3(boxPos.x - halfSpan, boxPos.y + gripYOff, boxPos.z);
+
+        applyFrameToScene(f);
+        const curLP = hL.getWorldPosition(new Vector3());
+        const curLQ = hL.getWorldQuaternion(new Quaternion()).normalize();
+        const curRP = hR.getWorldPosition(new Vector3());
+        const curRQ = hR.getWorldQuaternion(new Quaternion()).normalize();
+
+        // During approach, also enforce a hard lateral clearance outside the crate X walls so raw drift never clips
+        const blendL = curLP.clone().lerp(tgtL, wPos);
+        const blendR = curRP.clone().lerp(tgtR, wPos);
+        if (t >= approachStartT + approachSec * 0.25 && t < grabT) {
+          const minAbsX = halfW + pad * 0.9;
+          if (blendL.x < boxPos.x + minAbsX) blendL.x = boxPos.x + minAbsX;
+          if (blendR.x > boxPos.x - minAbsX) blendR.x = boxPos.x - minAbsX;
+        }
+
+        // Solve 2-bone arm IK with elbows tucked close to ribs and pointing backward-downward (no chicken-wing flare!)
+        const poleL = new Vector3(0.08, -0.45, -0.88);
+        const poleR = new Vector3(-0.08, -0.45, -0.88);
+        solveTwoBoneLimbIk(uL, lL, hL, blendL, poleL, 0.985);
+        solveTwoBoneLimbIk(uR, lR, hR, blendR, poleR, 0.985);
+
+        if (inwardL && wRot > 1e-4) {
+          const qTgtL = inwardL(handPitchRad);
+          if (curLQ.dot(qTgtL) < 0) qTgtL.set(-qTgtL.x, -qTgtL.y, -qTgtL.z, -qTgtL.w);
+          setBoneWorldQuaternion(hL, curLQ.clone().slerp(qTgtL, wRot).normalize());
+        } else {
+          setBoneWorldQuaternion(hL, curLQ);
+        }
+        if (inwardR && wRot > 1e-4) {
+          const qTgtR = inwardR(handPitchRad);
+          if (curRQ.dot(qTgtR) < 0) qTgtR.set(-qTgtR.x, -qTgtR.y, -qTgtR.z, -qTgtR.w);
+          setBoneWorldQuaternion(hR, curRQ.clone().slerp(qTgtR, wRot).normalize());
+        } else {
+          setBoneWorldQuaternion(hR, curRQ);
+        }
+
+        solveMpfbLimbTwistHelpers(bonesByName, restLocalQ);
+        captureFrameFromScene(f);
+      }
+      propCarryApplied = true;
+      notes.push(
+        `propCarry (box ${pc.boxSize.map((v) => v.toFixed(2)).join('x')}m, grab=${grabT.toFixed(2)}s, lift=${liftStartT.toFixed(2)}..${liftEndT.toFixed(2)}s)`,
+      );
+    }
+  }
+
   // ── Stage E: Post-IK Loop Re-Seal + Final Twist Helper & Finger Grip Lock ─────────────────
   // Note: Only re-seal arms after hand-IK; do NOT overwrite pinned legs (Stage C already unifies
   // wrap-around stance anchors on in-place loops, and re-blending legs breaks locked sole contacts).
@@ -1559,13 +1792,21 @@ export function finishHumanoidClip(
     captureFrameFromScene(f);
   }
 
-  // Convert pelvis world positions back to pelvis parent-local positions
+  // Convert pelvis world positions back to pelvis parent-local positions (respecting any animated ancestor e.g. `Root`)
   const pelvisLocalVals: number[] = [];
   if (hasPelvisPos && pelvisBone) {
-    restoreScene(targetRoot, snap);
-    const parentInv = pelvisBone.parent ? pelvisBone.parent.matrixWorld.clone().invert() : new Matrix4();
     const tmp = new Vector3();
+    const parentInv = new Matrix4();
+    const parentBone = pelvisBone.parent;
+    const parentQuats = parentBone ? boneQuats.get(parentBone.name) : undefined;
+    restoreScene(targetRoot, snap);
     for (let f = 0; f < frameCount; f++) {
+      if (parentBone && parentQuats && parentQuats[f]) {
+        parentBone.quaternion.copy(parentQuats[f]);
+        parentBone.updateWorldMatrix(true, false);
+      }
+      if (parentBone) parentInv.copy(parentBone.matrixWorld).invert();
+      else parentInv.identity();
       tmp.copy(pelvisWorldPos[f]).applyMatrix4(parentInv);
       pelvisLocalVals.push(tmp.x, tmp.y, tmp.z);
     }
@@ -1608,6 +1849,7 @@ export function finishHumanoidClip(
       soleSurfaceSource,
       handPinsApplied,
       twoHandLockApplied,
+      ...(propCarryApplied ? { propCarryApplied } : {}),
       notes,
     },
   };
