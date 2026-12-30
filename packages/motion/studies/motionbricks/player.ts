@@ -120,13 +120,18 @@ async function decode(data: string) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
   return loader.parseAsync(await new Response(stream).arrayBuffer(), '');
 }
-let focus: T.Vector3[] = [];
+let focus: T.Vector3[] = [],
+  forward: T.Vector3[] = [];
+const up = new T.Vector3(0, 1, 0);
+let orbitYaw = 0;
 const fixedTarget = new T.Vector3(0, 0.92, 0.28);
 controls.enablePan = false;
 function followTarget(t: number) {
   if (!focus.length) return;
   const index = Math.min(focus.length - 1, t * 30);
-  const fixed = $<HTMLSelectElement>('camera').value === 'fixed';
+  const viewName = $<HTMLSelectElement>('camera').value;
+  const fixed = viewName === 'fixed';
+  const hand = viewName === 'l' || viewName === 'r';
   const actor = focus[Math.floor(index)].clone().lerp(focus[Math.ceil(index)], index % 1);
   // Frame the actor and chair together, even when a diagonal approach
   // starts three metres from the seat. Leave manual orbit and zoom alone.
@@ -136,8 +141,29 @@ function followTarget(t: number) {
     const follow = T.MathUtils.smoothstep(actor.distanceTo(fixedTarget), 0.45, 1.1);
     target.set(0, 0.2, 0.65).lerp(actor.setY(0.2), follow);
   }
+  // A world-fixed close-up looks through the torso during the approach.
+  // Rotate the observer with the smoothed pelvis heading, retaining the
+  // viewer's manual orbit and zoom relative to the moving body.
+  if (hand || viewName === 'lap') {
+    const facing = forward[Math.floor(index)].clone().lerp(forward[Math.ceil(index)], index % 1);
+    const yaw = Math.atan2(facing.x, facing.z);
+    camera.position
+      .sub(controls.target)
+      .applyAxisAngle(up, yaw - orbitYaw)
+      .add(controls.target);
+    orbitYaw = yaw;
+  }
+  if (hand) {
+    const wrist = character.getObjectByName('hand_' + viewName)!;
+    const middle = character.getObjectByName('middle_01_' + viewName)!;
+    target.copy(wrist.getWorldPosition(new T.Vector3())).lerp(middle.getWorldPosition(new T.Vector3()), 0.74);
+  } else if (viewName === 'lap') {
+    const left = character.getObjectByName('middle_01_l')!.getWorldPosition(new T.Vector3());
+    const right = character.getObjectByName('middle_01_r')!.getWorldPosition(new T.Vector3());
+    target.lerpVectors(left, right, 0.5);
+  }
   const distance = Math.max(0, actor.distanceTo(fixedTarget) - 0.4);
-  camera.zoom = closeView ? 1 : fixed ? 0.77 : 1 / (1 + distance * 0.22);
+  camera.zoom = closeView || hand || viewName === 'lap' ? 1 : fixed ? 0.77 : 1 / (1 + distance * 0.22);
   camera.updateProjectionMatrix();
   camera.position.add(target.clone().sub(controls.target));
   controls.target.copy(target);
@@ -171,7 +197,7 @@ function seek(t: number, mix = 0) {
   followTarget(t);
   timeline.value = String(t);
   $('read').textContent = t.toFixed(2) + ' / ' + clip.duration.toFixed(2) + ' s';
-  const events = actors[people.value].clips[takes.selectedIndex].events;
+  const events = actors[people.value].clips[takes.selectedIndex].events.filter((e) => !e.name.startsWith('hand'));
   const phase = events.filter((e) => e.time <= t + 0.0001).at(-1)!.name;
   $('phase').textContent = phase === 'end' ? 'Standing' : phase;
   $('toggle').textContent = playing ? 'Pause' : t >= clip.duration ? 'Replay' : 'Play';
@@ -190,9 +216,19 @@ function playClip() {
   // Follow a smoothed horizontal track to keep the initial approach in
   // frame. Never copy the vertical gait or instantaneous joint rotation.
   const pelvis = character.getObjectByName('pelvis')!;
+  const hips = ['thigh_l', 'thigh_r'].map((name) => character.getObjectByName(name)!);
+  const heading: T.Vector3[] = [];
   const track = Array.from({ length: Math.round(clip.duration * 30) + 1 }, (_, i) => {
     mixer.setTime(i / 30);
+    const across = hips[0].getWorldPosition(new T.Vector3()).sub(hips[1].getWorldPosition(new T.Vector3()));
+    heading.push(across.cross(up).normalize());
     return pelvis.getWorldPosition(new T.Vector3()).setY(0.9);
+  });
+  forward = heading.map((_, i) => {
+    const v = new T.Vector3();
+    for (let j = Math.max(0, i - 5); j <= Math.min(heading.length - 1, i + 5); j++)
+      v.addScaledVector(heading[j], 6 - Math.abs(i - j));
+    return v.normalize();
   });
   focus = track.map((_, i) => {
     const p = new T.Vector3();
@@ -204,7 +240,7 @@ function playClip() {
     }
     return p.divideScalar(total);
   });
-  const events = actors[people.value].clips[takes.selectedIndex].events;
+  const events = actors[people.value].clips[takes.selectedIndex].events.filter((e) => !e.name.startsWith('hand'));
   release = events.find((e) => e.name === 'lean')!.time;
   idle = mixer.clipAction(new T.AnimationClip('seated hold', clip.duration, clip.tracks));
   idle.play().paused = true;
@@ -311,11 +347,15 @@ $('toggle').onclick = () => {
 };
 $<HTMLSelectElement>('speed').onchange = (e) => (speed = Number((e.target as HTMLSelectElement).value));
 function view(side: string) {
+  orbitYaw = 0;
   controls.target.copy(fixedTarget);
   closeView = side === 'feet';
   grid.visible = !closeView;
   floor.material = closeView ? ruled : plain;
   if (closeView) camera.position.copy(fixedTarget).add(new T.Vector3(-0.52, 0.84, 1.56));
+  else if (side === 'l' || side === 'r')
+    camera.position.copy(fixedTarget).add(new T.Vector3(side === 'r' ? -0.5 : 0.5, 0.12, 0.36));
+  else if (side === 'lap') camera.position.copy(fixedTarget).add(new T.Vector3(0.48, 0.48, 1.35));
   else if (side === 'side') camera.position.set(4.15, 1.38, 0.4);
   else if (side === 'front') camera.position.set(0, 1.55, 4.6);
   else if (side === 'fixed') camera.position.set(5.45, 2.8, 4.2);

@@ -1,0 +1,158 @@
+{
+  "schema": "hand-layer/1",
+  "right": {
+    "keys": [
+      {
+        "time": 0,
+        "weight": 0
+      },
+      {
+        "time": 0.22,
+        "weight": 0
+      },
+      {
+        "time": 0.5,
+        "shape": {
+          "curl": {
+            "thumb": 0.12,
+            "index": 0.075,
+            "middle": 0.55,
+            "ring": 0.61,
+            "pinky": 0.64
+          },
+          "spread": -0.52,
+          "opposition": 18
+        }
+      },
+      {
+        "time": 0.76,
+        "shape": {
+          "curl": {
+            "thumb": 0.13,
+            "index": 0.01,
+            "middle": 0.54,
+            "ring": 0.65,
+            "pinky": 0.69
+          },
+          "spread": -0.45,
+          "opposition": 21
+        }
+      },
+      {
+        "time": 1.38,
+        "shape": {
+          "curl": {
+            "thumb": 0.16,
+            "index": 0.015,
+            "middle": 0.58,
+            "ring": 0.67,
+            "pinky": 0.7
+          },
+          "spread": -0.35,
+          "opposition": 22
+        }
+      },
+      {
+        "time": 1.69,
+        "shape": {
+          "curl": {
+            "thumb": 0.05,
+            "index": 0.024,
+            "middle": 0.04,
+            "ring": 0.07,
+            "pinky": 0.11
+          },
+          "spread": 0,
+          "opposition": -3
+        }
+      },
+      {
+        "time": 1.96,
+        "shape": {
+          "curl": {
+            "thumb": 0.09,
+            "index": 0.06,
+            "middle": 0.08,
+            "ring": 0.095,
+            "pinky": 0.17
+          },
+          "spread": -0.16,
+          "opposition": 1
+        }
+      },
+      {
+        "time": 2.19,
+        "shape": {
+          "curl": {
+            "thumb": 0.18,
+            "index": 0.12,
+            "middle": 0.16,
+            "ring": 0.2,
+            "pinky": 0.24
+          },
+          "spread": -0.4,
+          "cup": 0.18,
+          "opposition": 11
+        }
+      },
+      {
+        "time": 2.57,
+        "weight": 0
+      },
+      {
+        "time": 2.78,
+        "weight": 0
+      }
+    ]
+  },
+  "left": {
+    "keys": [
+      {
+        "time": 0,
+        "weight": 0
+      },
+      {
+        "time": 0.14,
+        "weight": 0
+      },
+      {
+        "time": 0.72,
+        "shape": {
+          "tension": 0.72,
+          "spread": -0.61,
+          "cup": 0.5,
+          "opposition": 20
+        },
+        "weight": 0.66
+      },
+      {
+        "time": 1.32,
+        "shape": {
+          "tension": 0.54,
+          "spread": -0.53,
+          "cup": 0.38,
+          "opposition": 19
+        },
+        "weight": 0.74
+      },
+      {
+        "time": 1.99,
+        "shape": {
+          "tension": 0.24,
+          "spread": -0.49,
+          "cup": 0.36,
+          "opposition": 15
+        },
+        "weight": 0.83
+      },
+      {
+        "time": 2.65,
+        "weight": 0
+      },
+      {
+        "time": 2.78,
+        "weight": 0
+      }
+    ]
+  }
+}

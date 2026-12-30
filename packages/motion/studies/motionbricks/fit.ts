@@ -11,6 +11,19 @@ import {
 import { loadGlbAsset } from '../../src/pack-loader.ts';
 import { loadMpfbSkeleton, registerMpfbPack } from '../../../parahuman/src/kernel/pack-reader.ts';
 import { compileRulesForRest, solveTwistAndHelpers } from '../../../parahuman/src/kernel/rules-solver.ts';
+import { bindHandLayer } from '../../src/authoring/hand-layer.ts';
+import { lapSurface } from './lap-surface.ts';
+import {
+  handPose,
+  handPhase,
+  smoothLift,
+  fitRest,
+  supportCost,
+  settleFingers,
+  restAngles,
+  type RestFit,
+  type PriorFrame,
+} from './lap.ts';
 import { delta, smooth, smoothPath, sole, footPath, plant } from './contacts.ts';
 import { flat, fps, type Pose } from './soma.ts';
 import type { Sequence } from './chair.ts';
@@ -22,7 +35,7 @@ const direction = (a: V, b: V) => b.clone().sub(a).normalize();
 
 export async function actor(file: string, pack: string) {
   registerMpfbPack('skeleton', new Uint8Array(readFileSync(pack)));
-  const { skinnedMeshes, animations } = await loadGlbAsset(new Uint8Array(readFileSync(file)).buffer);
+  const { skinnedMeshes, scene } = await loadGlbAsset(new Uint8Array(readFileSync(file)).buffer);
   const mesh = skinnedMeshes[0],
     skeleton = mesh.skeleton,
     bones = skeleton.bones;
@@ -44,17 +57,9 @@ export async function actor(file: string, pack: string) {
   const scale = point(hip).y / 0.998;
   const rules = compileRulesForRest(loadMpfbSkeleton().rules, rest);
   const height = mesh.geometry.boundingBox!.max.y;
-  // The SOMA-30 network has no fingers. Sample this actor's own hand
-  // closures lightly while walking and relax them as the palms land.
-  const fingers = animations
-    .filter((c) => /^hand\.close\./.test(c.name))
-    .flatMap((c) => c.tracks)
-    .filter((t) => t.name.endsWith('.quaternion'))
-    .map((t) => ({
-      joint: bone(t.name.split('.')[0]),
-      open: new Q().fromArray(t.values),
-      closed: new Q().fromArray(t.values, t.values.length - 4),
-    }));
+  const hands = [bindHandLayer(scene, skeleton, 'L'), bindHandLayer(scene, skeleton, 'R')];
+  const contact = lapSurface(mesh);
+  const fingers = hands.flatMap((h) => h.digits.map((d) => d.bone));
   const driven = bones.filter((b) => b.userData.kind === 'helper' || b.userData.kind === 'twist');
   function finishSkin() {
     root.updateMatrixWorld(true);
@@ -171,7 +176,7 @@ export async function actor(file: string, pack: string) {
   }
   // Anchor each relaxed palm just above its own thigh. Fade the task in
   // as the torso settles, and release before leaning forward to stand.
-  function lap(f: Pose, k: number, w: number) {
+  function lap(f: Pose, k: number, w: number, fit: RestFit, clearance: number) {
     if (w <= 0) return;
     const { thigh, calf, arm, elbow, hand, shoulder: j } = sides[k];
     const sign = k === 0 ? 1 : -1;
@@ -182,8 +187,12 @@ export async function actor(file: string, pack: string) {
       v = p.distanceTo(c);
     const wrist = point(thigh)
       .lerp(point(calf), 0.47)
-      .add(new V(0.016 * sign, 0.116 * scale, 0));
+      .add(new V(0.028 * sign + fit.sideOffset, 0.116 * scale + fit.lift, 0));
     const goal = p.lerp(wrist, w);
+    // Arc over the lap before settling and lift before retracting. A
+    // straight sweep can cross a cloth fold between adjacent 30 Hz keys.
+    const arc = 4 * w * (1 - w);
+    goal.y += clearance + 0.025 * scale * arc * arc;
     const n = direction(a, goal);
     const d = Math.min(u + v - 0.002, a.distanceTo(goal));
     const t = (u * u - v * v + d * d) / (2 * d);
@@ -200,11 +209,13 @@ export async function actor(file: string, pack: string) {
       return new Q().setFromRotationMatrix(new Matrix4().makeBasis(up.clone().cross(forward), up, forward));
     }
     const from = palm(axis(hand, middle), axis(index, pinky));
-    const forward = new V(-0.23 * sign, -0.26, 1).normalize();
-    const dest = palm(forward, new V(sign, 0, 0)).multiply(from.invert());
+    const forward = new V(0.16 * sign, -0.16, 1).normalize();
+    const dest = palm(forward, new V(sign, 0, 0))
+      .multiply(from.invert())
+      .premultiply(fit.rotation);
     rotate(hand, delta(f, j + 3).slerp(dest, w));
   }
-  function bake(sequence: Sequence, name: string, seatHeight: number) {
+  function bake(sequence: Sequence, name: string, seatHeight: number, prior?: PriorFrame[]) {
     const { frames, marks } = sequence;
     const paths = sides.map((s) => footPath(frames, s.leg + 2, scale, s.surface));
     // Leave room for the haunches behind the hips and for the shins
@@ -217,12 +228,21 @@ export async function actor(file: string, pack: string) {
     for (let i = 0; i < frames.length; i++) roots[i].z -= depth * seatedBlend(frames[i]);
     const feet = plant(paths, roots);
     for (const foot of feet) for (const v of foot.targets) v.add(shift);
+    const clearance = hands.map(() => frames.map(() => 0));
+    const fits: RestFit[] = hands.map((layer) => ({
+      angles: restAngles(layer),
+      rotation: new Q(),
+      lift: 0,
+      sideOffset: 0,
+    }));
     function poseAt(i: number) {
       torso(frames[i], roots[i]);
       for (let k = 0; k < 2; k++) legPose(frames[i], k, feet[k].targets[i], feet[k].samples[i]);
-      const w = smooth(marks.seated - 22, marks.seated, i) * smooth(marks.rise + 19, marks.rise, i);
-      for (let k = 0; k < 2; k++) lap(frames[i], k, w);
-      for (const { joint, open, closed } of fingers) joint.quaternion.copy(open).slerp(closed, 0.23 - w * 0.175);
+      hands.forEach((layer, k) => {
+        const { reach } = handPhase(i, marks, k);
+        lap(frames[i], k, reach, fits[k], clearance[k][i]);
+        layer.apply(handPose(i, marks, k, fits[k].angles, prior?.[i]));
+      });
       finishSkin();
     }
     // Align to the loaded body, not an assumed fixed offset below the pelvis.
@@ -254,13 +274,84 @@ export async function actor(file: string, pack: string) {
     roots.forEach((p, i) => {
       p.y += Math.min(filtered[i], correction[i]);
     });
+    poseAt(middle);
+    contact.refresh();
+    const candidates = [-0.035, -0.0175, 0, 0.0175, 0.035].map((offset) =>
+      hands.map((layer, k) => fitRest(contact, k, point(sides[k].hand), restAngles(layer), offset)),
+    );
+    const costs = [Infinity, Infinity];
+    const chosen = fits.slice();
+    for (const pair of candidates) {
+      fits.splice(0, 2, ...pair);
+      poseAt(middle);
+      contact.refresh();
+      for (let k = 0; k < 2; k++) settleFingers(hands[k], contact, k, fits[k]);
+      const scores = pair.map((f) => 0.08 * f.sideOffset ** 2 + 0.0003 * f.rotation.angleTo(new Q()) ** 2);
+      for (const i of [marks.seated, middle, marks.rise]) {
+        poseAt(i);
+        contact.refresh();
+        for (let k = 0; k < 2; k++) scores[k] += supportCost(contact, k) / 3;
+      }
+      for (let k = 0; k < 2; k++)
+        if (scores[k] < costs[k]) {
+          chosen[k] = pair[k];
+          costs[k] = scores[k];
+        }
+    }
+    fits.splice(0, 2, ...chosen);
+    // Guard the entry and release against the moving lap, including thumbs.
+    // Preserve the rest of the performance outside the contact interval.
+    const start = Math.max(0, marks.seated - 28),
+      end = Math.min(frames.length - 1, marks.rise + 21);
+    const snapshot = () => bones.map((b) => ({ p: b.position.clone(), q: b.quaternion.clone() }));
+    // After a first lift, recheck the actual deformed skin. Test the
+    // moving hands between frames too, interpolating local transforms
+    // exactly as a linear GLB player does. Clear both ends of a bad span.
+    for (let pass = 0; pass < 2; pass++) {
+      const liftBounds = hands.map(() => frames.map(() => 0));
+      let previous: ReturnType<typeof snapshot> | undefined;
+      for (let i = start; i <= end; i++) {
+        poseAt(i);
+        const moving = i <= marks.seated || i >= marks.rise;
+        const current = pass === 1 && moving ? snapshot() : undefined;
+        const steps = current && previous ? 4 : 1;
+        for (let step = 1; step <= steps; step++) {
+          if (current && previous) {
+            for (let j = 0; j < bones.length; j++) {
+              bones[j].quaternion.slerpQuaternions(previous[j].q, current[j].q, step / steps);
+              bones[j].position.lerpVectors(previous[j].p, current[j].p, step / steps);
+            }
+            root.updateMatrixWorld(true);
+          }
+          contact.refresh();
+          for (let k = 0; k < 2; k++) {
+            const { reach } = handPhase(i - 1 + step / steps, marks, k);
+            if (reach <= 0.05) continue;
+            const gap = contact.minimumGap(k);
+            if (!Number.isFinite(gap)) continue;
+            const dy = 0.002 - gap;
+            const bounds = liftBounds[k];
+            if (pass === 0) bounds[i] = Math.max(-0.02 * smooth(0.88, 1, reach), dy);
+            else {
+              bounds[i] = Math.max(bounds[i], dy);
+              if (step < steps) bounds[i - 1] = Math.max(bounds[i - 1], dy);
+            }
+          }
+        }
+        previous = current;
+      }
+      for (let k = 0; k < 2; k++) {
+        const extra = smoothLift(liftBounds[k]);
+        clearance[k] = clearance[k].map((v, i) => v + extra[i]);
+      }
+    }
     const time = frames.map((_, i) => i / fps);
     const keyed = bones.filter(
       (b) =>
         !b.name.includes('eye.') &&
         (b === hip ||
           driven.includes(b) ||
-          fingers.some((f) => f.joint === b) ||
+          fingers.includes(b) ||
           b.name.match(/^(spine|neck|head|clavicle|upperarm|lowerarm|hand|thigh|calf|foot|ball)/)),
     );
     const data = keyed.map((b) => ({

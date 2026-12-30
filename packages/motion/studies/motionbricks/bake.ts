@@ -4,6 +4,7 @@ import { Vector3 as V, Quaternion as Q } from 'three';
 import { exportSkeletonOnlyClipsGlb } from '../../src/authoring/fps-rig.ts';
 import { type Sequence } from './chair.ts';
 import { pose, fps } from './soma.ts';
+import { handPhase } from './lap.ts';
 import { actor } from './fit.ts';
 
 if (!globalThis.FileReader)
@@ -32,9 +33,10 @@ export function take(file: string): Sequence {
   return { frames, marks: doc.marks, approach: doc.approach };
 }
 
-const [source, bodies, out, rules, actors = 'man,keeper,maid,woman', pattern = '', height = '0.45'] =
+const [source, bodies, out, rules, actors = 'man,keeper,maid,woman', pattern = '', height = '0.45', priorFile] =
   process.argv.slice(2);
 const seatHeight = Number(height);
+const priors = priorFile ? JSON.parse(readFileSync(priorFile, 'utf8')) : {};
 const files = readdirSync(source)
   .filter((f) => f.endsWith('.soma.json') && f.includes(pattern))
   .sort();
@@ -43,7 +45,17 @@ for (const id of actors.split(',')) {
   const target = await actor(resolve(bodies, id + '.glb'), rules);
   const results = files.map((file) => {
     const seq = take(resolve(source, file));
-    const { clip, lift, gap, reach, feet, roots } = target.bake(seq, file.split('.')[0], seatHeight);
+    const name = file.split('.')[0];
+    // Partial predictions would jump back to neutral midway through a step.
+    const prior = priors[name];
+    const synchronized = prior?.length === seq.frames.length;
+    if (priorFile && !synchronized) console.warn(name, 'missing or mismatched prior, using relaxed fingers');
+    const { clip, lift, gap, reach, feet, roots } = target.bake(
+      seq,
+      name,
+      seatHeight,
+      synchronized ? prior : undefined,
+    );
     const { marks } = seq;
     const locks = (side: number) =>
       feet[side].locks.map(({ from, to }) => ({
@@ -60,6 +72,13 @@ for (const id of actors.split(',')) {
       time: frame / fps,
     }));
     if (rise >= 0) events.push({ name: 'rise', time: rise / fps });
+    for (const [k, side] of ['L', 'R'].entries()) {
+      const { landing, release } = handPhase(0, marks, k);
+      events.push(
+        { name: 'handRest' + side, time: landing / fps },
+        { name: 'handRelease' + side, time: release / fps },
+      );
+    }
     events.sort((a, b) => a.time - b.time);
     const meta = {
       id: clip.name,

@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|physics|physics-audit|extract|compare|grip|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|physics|physics-audit|extract|compare|grip|hands|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -83,6 +83,8 @@ func runMotion(args []string) error {
             [--reference-rig ref.glb] [--foot-style digitigrade|unguligrade|plantigrade|graviportal]
             [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
       Audit any humanoid or creature GLB clip for joint coverage, root scale/pivot traps, rest-pose divergence, scale-normalized foot slide, ground penetration (joints + skinned surface), jitter/pops, stance sweep, IK bend, triangle stretch, and loop seams.
+  hands <in.glb> --clip NAME --layer gesture.hand.json --out <out.glb> [--as NEW_NAME] [--json]
+      Apply hand-layer/1 to fingers only. Keep all other channels and clips. Use --as to add a variant.
   retarget <in.glb> --out <out.glb> [--clip NAME | --clips a,b | --all-clips]
            [--rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
            [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
@@ -1235,6 +1237,42 @@ func runMotion(args []string) error {
 		}
 		return nil
 
+	case "hands":
+		takes := map[string]bool{}
+		for _, k := range []string{"clip", "layer", "out", "as"} {
+			takes["--"+k], takes["-"+k] = true, true
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion hands", flag.ExitOnError)
+		clip := fs.String("clip", "", "Source animation name")
+		layer := fs.String("layer", "", "hand-layer/1 JSON")
+		out := fs.String("out", "", "Destination GLB")
+		as := fs.String("as", "", "Add a variant with this name instead of editing the selected clip")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+		// Guessing the clip in a packed character can animate the wrong action.
+		if len(pos) != 1 || *layer == "" || *clip == "" || *out == "" {
+			return fmt.Errorf("usage: studio motion hands in.glb --clip NAME --layer gesture.hand.json --out out.glb [--as NAME]")
+		}
+		params := map[string]any{"clip": *clip, "as": *as}
+		for key, file := range map[string]string{"inGlb": pos[0], "layer": *layer, "out": *out} {
+			abs, err := filepath.Abs(file)
+			if err != nil {
+				return err
+			}
+			params[key] = abs
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		var report map[string]any
+		if err := worker.Call(ctx, "motion.hands", params, &report); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(report)
+		}
+		fmt.Printf("%v  %v finger tracks -> %v\n", report["clip"], report["tracks"], report["out"])
+		return nil
 	case "retarget":
 		takes := map[string]bool{
 			"--out": true, "-out": true,

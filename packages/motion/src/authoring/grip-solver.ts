@@ -1848,7 +1848,7 @@ function resolveHandBoneAndFingers(
   return { handBone, handBoneName, forearmBone, fingerNameFor, hasFingerBones };
 }
 
-function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side, collectSurface = false): HandRigData {
+export function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side, collectSurface = false): HandRigData {
   const boneByName = new Map<string, Bone>(skeleton.bones.map((b) => [b.name, b]));
   const { handBone, handBoneName, forearmBone, fingerNameFor, hasFingerBones } =
     resolveHandBoneAndFingers(boneByName, side);
@@ -2427,7 +2427,7 @@ function buildPropTriSoupInHandSpace(
   return buildTriSpatialHash(out, 0.012);
 }
 
-interface FingerPoseAngles {
+export interface FingerPoseAngles {
   flex: [number, number, number];
   spread: number;
   oppose: number;
@@ -2513,7 +2513,7 @@ function computeThumbSequentialQuats(
   return [q1Local, q2Local, q3Local];
 }
 
-function computeHandBoneMatrices(
+export function computeHandBoneMatrices(
   hand: HandRigData,
   angles: Record<GripFingerName, FingerPoseAngles>,
   recipe?: GripRecipe,

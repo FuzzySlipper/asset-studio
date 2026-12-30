@@ -1,0 +1,26 @@
+{
+  "schema": "hand-layer/1",
+  "right": {
+    "keys": [
+      {
+        "time": 0,
+        "shape": {
+          "curl": {
+            "index": 0.19,
+            "middle": 0.38
+          },
+          "spread": -0.49
+        }
+      },
+      {
+        "time": 0.16,
+        "rig": "blacksmith_hammer.weapon-rig.json"
+      },
+      {
+        "time": 0.4,
+        "rig": "blacksmith_hammer.weapon-rig.json"
+      }
+    ],
+    "digits": ["index", "middle"]
+  }
+}

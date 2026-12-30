@@ -46,7 +46,50 @@ node preview.mjs "$PEOPLE" "$OUT/lower" "$OUT/lower.html"
 1. `chair.ts` reads the example's approach-to-sit, seated and stand targets from [the sitting Smart Primitive](https://github.com/NVlabs/motionbricks/blob/54fc563aeaaf819a753d72cc9fdc6713989cdd43/assets/smart_primitives/soma/sit.smart_primitive.json). The walk-in is sampled from the supplied walk at 0.82× or 1.08×. Lead means the forward foot at the handoff to the model. Approach angles are −55°, 0° and +55°. The target is registered to the chair using the seated hips of each capture.
 2. `model.ts` performs three FP32 CPU inferences per take via the [SOMA ONNX interface](https://github.com/NVlabs/motionbricks/blob/54fc563aeaaf819a753d72cc9fdc6713989cdd43/docs/onnx_inference.md). These generate the turn, descent and stand. The four-frame history is updated at the early transition into the descent. Context and target frames are normalized to +X, with 6D rotation columns. Masked inputs repeat a valid pose because zero axes gave non-finite predictions in the single-target step. Boundary frames are trimmed and local rotations corrected at both ends. The seated motion and final settling come from the example BVHs.
 3. `generate.ts` writes [Foundry](../../../../docs/motion/foundry.md) `soma-motion/1` takes at 30 Hz, with Y-up metres and global xyzw quaternions. Study-specific `marks` in those source files are **frame indices**. They drive the chair fitter. The exported `motion-marks/1` events are **seconds**, and the lean cue precedes a 35 mm fitted pelvis rise.
-4. `fit.ts` and `contacts.ts` adapt each take to the loaded bind. They use fitted arm and leg lengths, foot surfaces, a pelvic support patch, the character's finger closures and Parahuman twist/helper rules. A long planted turn can be split into two supports with a short foot adjustment while the other foot bears weight. The hands are directed toward the thighs. Finger contact and cloth dynamics remain approximate. This fitted chair solve is specific to these bodies. The shared SOMA importer can consume the same source takes independently.
+4. `fit.ts` and `contacts.ts` adapt each take to the loaded bind. They use fitted arm and leg lengths, foot surfaces, a pelvic support patch, the character's finger closures and Parahuman twist/helper rules. A long planted turn can be split into two supports with a short foot adjustment while the other foot bears weight. The arm and finger solve measures the clothed thigh and hand surfaces. Clothing follows the skeleton without cloth simulation. This fitted chair solve is specific to these bodies. The shared SOMA importer can consume the same source takes independently.
+
+## Hands on the lap
+
+The normal bake uses a relaxed free hand. Each fitted hand has a local palm frame, joint axes, a thumb opening measured from its bind, and a separate contact clock. The right hand settles three frames earlier and releases two frames earlier. The marks file includes `handRestL`, `handRestR`, `handReleaseL`, and `handReleaseR` in seconds. These are blend targets. The mesh probe measures the resulting clearance independently.
+
+1. Search five lateral positions and a pitch/roll grid at rest. Settle each digit using its own skin samples, then score the fitted positions over three frames. Keep one orientation and a leg-relative anchor through the hold.
+2. Move the wrist in an arc and solve the elbow. Bound the lift by clipping projected hand edges against the moving lap triangles. A cloth fold can cross an edge even when both end vertices are clear. Smooth the correction subject to the clearance bounds. Recheck entry and release at quarter-frame intervals using the player's local interpolation.
+3. Review `Both hands`, `Left hand` and `Right hand` in the player. These cameras turn with the body. For a matched comparison, pass a previous bank after the body list to `preview.mjs`.
+
+### Optional HandPrior pass
+
+[HandPrior](https://github.com/AIGAnimation/HandPrior/tree/afa946a20f8a375bbc37692cf3085f0007aa9c6b) supplies free-finger variation once per source take. The CPU trial used the TorchScript model, template, metadata and statistics in its `blender_addon/data` folder. Set `DATA` to that folder and `PY` to a Python environment with NumPy, SciPy and CPU PyTorch 2.10.0. On den-agents the trial installation is under `workspace/handprior-cpu` in Studio, with `data` and `venv/bin/python`.
+
+```sh
+node prior-input.ts "$OUT/takes" "$DATA" > "$OUT/bodies.json"
+OPENBLAS_NUM_THREADS=1 "$PY" ../../../../workers/py/handprior/infer.py "$DATA" \
+  < "$OUT/bodies.json" > "$OUT/prior.json"
+node "$OUT/bake.mjs" "$OUT/takes" "$PEOPLE" "$OUT/hands" "$RULES" man,keeper,maid,woman '' 0.45 "$OUT/prior.json"
+"$ESBUILD" verify-hands.ts --bundle --platform=node --format=esm --outfile="$OUT/verify-hands.mjs"
+node "$OUT/verify-hands.mjs" "$PEOPLE" "$OUT/hands" man,keeper,maid,woman 120 > "$OUT/hands.json"
+node preview.mjs "$PEOPLE" "$OUT/hands" "$OUT/hands.html" man,keeper,maid,woman "$OUT/bank"
+```
+
+The adapter maps SOMA-30 to the model's 24-joint T pose in centimetres and masks local wrist rotations. The kernel uses 160-frame windows, a 150-frame stride, ten frames of history and a fixed seed. The chair bake takes 36% of clamped finger bend and 18% for the thumb, fading out before rest. It ignores the predicted wrist and twist. Raw closure looked tight on the approach. Omitting the prior file keeps the mechanical fit and lets the viewer isolate the learned contribution. A missing take or length mismatch falls back to relaxed fingers for the entire take. The [shared hand layer](../../../../docs/motion/hand-layer.md) supports authored gestures and prop overrides separately.
+
+### Measured on the four dressed Chaos bodies
+
+The prior bank for the table is the **pre-hand** chair bake at `517a71a`. The second column of results combines the new mechanical fit with HandPrior. The network is faded out during rest. The table cannot attribute contact improvement to the network.
+
+| Reloaded GLB measurement | Previous | Layered |
+| --- | ---: | ---: |
+| Seated palm crossings, five poses per hand | 480 / 480 | 0 / 480 |
+| Seated digit or mixed-edge crossings | 453 / 480 | 0 / 480 |
+| Palm crossings through entry, hold and release at 120 Hz | 26,181 / 37,344 | 0 / 37,344 |
+| Digit or mixed-edge crossings in the same window | 24,752 / 37,344 | 0 / 37,344 |
+| Nearest fingertip gap, median / p95 | 6.1 / 22.9 mm | 2.2 / 5.1 mm |
+| Peak material-pair drift per hold, median / p95 | 4.4 / 6.3 mm | 2.8 / 4.3 mm |
+| Peak wrist acceleration in the window, 30 Hz differences | 6.71 m/s² | 5.04 m/s² |
+| Largest local wrist / finger step, 30 Hz, entire clip | 7.12° / 1.20° | 6.42° / 7.88° |
+
+The verifier samples from 24 frames before seated to 19 frames after lean at the requested multiple of 30 Hz. It casts deformed hand edges against triangles whose three dominant joints are thigh joints. The strict palm subset requires both endpoints to be hand-weighted. It ignores hits within 0.2 mm of an endpoint. The palm and digit counts can overlap. It also checks both hands against each other for 1.2 s from lean. No mutual crossings were detected in the new takes. Gaps are unsigned distances from the nearest palm or distal finger vertex to a thigh triangle, measured at five poses. A palm vertex and the barycentric material point opposite it are fixed at first seated contact for the drift check. The highest layered palm gap was 8.2 mm. A small gap at one point leaves other fingers free to hover. These are sampled mesh checks with a limited surface mask, without force or full cloth validation.
+
+The separate 60 Hz Rusty Engine comparison covered 18 landmarks including all ten distal finger joints, 429,408 position pairs in total. Peak difference was 0.00122 mm. The test used the four fitted binds with no engine repairs. A blind review found only a slight seated improvement at gameplay distance. The close views make the change easier to see.
 
 ## Check turn and landing slip
 
