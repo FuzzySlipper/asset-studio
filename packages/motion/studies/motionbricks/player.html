@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Parahuman · MotionBricks chair study</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #142127;
+      color: #f0eee6;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      font:
+        15px/1.4 system-ui,
+        sans-serif;
+    }
+    header,
+    footer {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 16px 22px;
+    }
+    header strong {
+      font-size: 18px;
+      font-weight: 550;
+      margin-right: auto;
+    }
+    small {
+      color: #98bbbf;
+      text-transform: uppercase;
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      display: block;
+      margin-bottom: 2px;
+    }
+    #stage {
+      position: relative;
+      min-height: 240px;
+      flex: 1;
+      overflow: hidden;
+    }
+    #stage canvas {
+      display: block;
+    }
+    #phase {
+      pointer-events: none;
+      position: absolute;
+      left: 22px;
+      top: 16px;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      color: #ffce8e;
+    }
+    button,
+    select {
+      background: #24373d;
+      color: inherit;
+      border: 1px solid #425356;
+      font: inherit;
+      border-radius: 7px;
+      padding: 7px 11px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #365157;
+    }
+    #toggle {
+      min-width: 74px;
+    }
+    #stay[aria-pressed='true'] {
+      color: #ffce8e;
+      border-color: #e3b071;
+    }
+    input {
+      flex: 1;
+      accent-color: #e3b071;
+      min-width: 85px;
+    }
+    #read {
+      font-variant-numeric: tabular-nums;
+    }
+    #events {
+      width: 100%;
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    #events button {
+      background: none;
+      color: #9fc6cd;
+      border: 0;
+      padding: 5px 10px;
+      text-transform: capitalize;
+    }
+    #events button:hover {
+      color: white;
+    }
+    @media (max-width: 660px) {
+      header,
+      footer {
+        gap: 6px;
+        padding: 10px;
+      }
+      header strong {
+        width: 100%;
+      }
+      button,
+      select {
+        font-size: 13px;
+      }
+      #events button {
+        padding: 4px;
+      }
+    }
+  </style>
+  <header>
+    <strong><small>Parahuman &nbsp; / &nbsp; MotionBricks</small>Chair study</strong>
+    <select id="people" aria-label="Body"></select>
+    <select id="takes" aria-label="Approach"></select>
+    <select id="camera" aria-label="View">
+      <option value="oblique">Three-quarter</option>
+      <option value="side">Side</option>
+      <option value="front">Front</option>
+      <option value="fixed">Fixed camera</option>
+    </select>
+  </header>
+  <div id="stage"><span id="phase">Loading</span></div>
+  <footer>
+    <button id="toggle">Pause</button>
+    <button id="stay" aria-pressed="false">Stay seated</button>
+    <input id="time" aria-label="Seek in seconds" type="range" min="0" max="1" step="0.001" value="0" />
+    <output id="read"></output>
+    <select id="speed" aria-label="Playback rate">
+      <option value="1">1×</option>
+      <option value=".5">½×</option>
+      <option value=".25">¼×</option>
+    </select>
+    <div id="events"></div>
+  </footer>
+  <script>
+    /*STUDY*/
+  </script>
+</html>

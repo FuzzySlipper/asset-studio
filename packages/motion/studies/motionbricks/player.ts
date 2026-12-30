@@ -1,0 +1,297 @@
+import * as T from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+
+type Entry = {
+  body: string;
+  pack: string;
+  clips: {
+    name: string;
+    duration: number;
+    events: { name: string; time: number }[];
+    stationAnchors: { seatHeightM: number };
+  }[];
+};
+declare const actors: Record<string, Entry>;
+const $ = <A extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as A;
+const people = $<HTMLSelectElement>('people'),
+  takes = $<HTMLSelectElement>('takes'),
+  timeline = $<HTMLInputElement>('time');
+const host = $('stage');
+const scene = new T.Scene(),
+  camera = new T.PerspectiveCamera(31, 1, 0.05, 70);
+const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFShadowMap;
+host.appendChild(renderer.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.94, 0.8);
+camera.position.set(4.25, 2.23, 3.37);
+controls.update();
+scene.background = new T.Color(0x23343c);
+scene.fog = new T.FogExp2(0x23343c, 0.125);
+function resize() {
+  const { clientWidth: w, clientHeight: h } = host;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.fov = 31 * Math.max(1, 1.23 / camera.aspect);
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(host);
+resize();
+scene.add(new T.HemisphereLight(0xfff5e7, 0xb5ced1, 1.78));
+const key = new T.DirectionalLight(0xffe0ba, 2.52);
+key.position.set(3, 6, 4);
+key.castShadow = true;
+Object.assign(key.shadow.camera, { left: -4, right: 4, bottom: -4, top: 4, near: 0.1, far: 17 });
+key.shadow.mapSize.set(1536, 1536);
+key.shadow.bias = -0.00035;
+key.shadow.normalBias = 0.005;
+key.shadow.radius = 3;
+const fill = new T.DirectionalLight(0xbcdcff, 2.6);
+fill.position.set(-1, 2, -4);
+scene.add(key, fill);
+const floor = new T.Mesh(
+  new T.PlaneGeometry(54, 54),
+  new T.MeshStandardMaterial({ color: 0x516065, roughness: 1 }),
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+const grid = new T.GridHelper(24, 48, 0xa3acaa, 0xa3acaa);
+grid.material.transparent = true;
+grid.material.opacity = 0.17;
+grid.position.y = 0.0007;
+scene.add(grid);
+const chair = new T.Group();
+scene.add(chair);
+const seat = Object.values(actors)[0].clips[0].stationAnchors.seatHeightM;
+function box(w: number, h: number, d: number, x: number, y: number, z: number, color: number) {
+  const m = new T.Mesh(
+    new RoundedBoxGeometry(w, h, d, 2, 0.006),
+    new T.MeshStandardMaterial({ color, roughness: 0.84 }),
+  );
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  chair.add(m);
+  return m;
+}
+for (let i = -1; i <= 1; i++) box(0.151, 0.04, 0.44, i * 0.153, seat - 0.02, 0, i === 0 ? 0xb87642 : 0xad6a39);
+for (const sign of [-1, 1]) {
+  for (const back of [false, true]) {
+    const h = seat + (back ? 0.49 : -0.04);
+    box(0.044, h, 0.044, sign * 0.189, h / 2, back ? -0.234 : 0.174, 0x724128);
+  }
+  box(0.335, 0.036, 0.03, 0, 0.17, sign < 0 ? -0.234 : 0.174, 0x784627);
+  box(0.027, 0.075, 0.41, sign * 0.19, seat - 0.076, -0.03, 0x835033);
+}
+box(0.35, 0.086, 0.034, 0, seat + 0.429, -0.231, 0xaa693b);
+box(0.35, 0.055, 0.03, 0, seat + 0.23, -0.231, 0x935332);
+box(0.356, 0.064, 0.026, 0, seat - 0.07, 0.18, 0x875332);
+
+const loader = new GLTFLoader();
+async function decode(data: string) {
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return loader.parseAsync(await new Response(stream).arrayBuffer(), '');
+}
+let focus: T.Vector3[] = [];
+const fixedTarget = new T.Vector3(0, 0.92, 0.28);
+controls.enablePan = false;
+function followTarget(t: number) {
+  if (!focus.length) return;
+  const index = Math.min(focus.length - 1, t * 30);
+  const fixed = $<HTMLSelectElement>('camera').value === 'fixed';
+  const actor = focus[Math.floor(index)].clone().lerp(focus[Math.ceil(index)], index % 1);
+  // Frame the actor and chair together, even when a diagonal approach
+  // starts three metres from the seat. Leave manual orbit and zoom alone.
+  const target = fixed ? new T.Vector3(0, 0.9, 0.92) : actor.clone().lerp(fixedTarget, 0.48);
+  const distance = Math.max(0, actor.distanceTo(fixedTarget) - 0.4);
+  camera.zoom = fixed ? 0.77 : 1 / (1 + distance * 0.22);
+  camera.updateProjectionMatrix();
+  camera.position.add(target.clone().sub(controls.target));
+  controls.target.copy(target);
+  controls.update();
+}
+let mixer: T.AnimationMixer,
+  character: T.Group,
+  clips: T.AnimationClip[],
+  clip: T.AnimationClip,
+  clock = 0,
+  playing = true,
+  speed = 1;
+let staying = false,
+  looping = false,
+  stopAtEnd = false,
+  release = 0;
+let idle: T.AnimationAction | undefined;
+const loopLength = 0.63,
+  blendTime = 0.25;
+function seek(t: number, mix = 0) {
+  clock = t;
+  const action = mixer.clipAction(clip);
+  action.time = t;
+  action.paused = true;
+  action.weight = 1 - mix;
+  if (idle) {
+    idle.time = Math.max(0, t - loopLength);
+    idle.weight = mix;
+  }
+  mixer.update(0);
+  followTarget(t);
+  timeline.value = String(t);
+  $('read').textContent = t.toFixed(2) + ' / ' + clip.duration.toFixed(2) + ' s';
+  const events = actors[people.value].clips[takes.selectedIndex].events;
+  const phase = events.filter((e) => e.time <= t + 0.0001).at(-1)!.name;
+  $('phase').textContent = phase === 'end' ? 'Standing' : phase;
+  $('toggle').textContent = playing ? 'Pause' : t >= clip.duration ? 'Replay' : 'Play';
+  renderer.render(scene, camera);
+}
+function playClip() {
+  mixer.stopAllAction();
+  if (idle) mixer.uncacheClip(idle.getClip());
+  looping = false;
+  stopAtEnd = false;
+  clip = clips[takes.selectedIndex];
+  timeline.max = String(clip.duration);
+  const action = mixer.clipAction(clip);
+  action.reset().setEffectiveWeight(1).play().setLoop(T.LoopOnce, 1);
+  action.clampWhenFinished = true;
+  // Follow a smoothed horizontal track to keep the initial approach in
+  // frame. Never copy the vertical gait or instantaneous joint rotation.
+  const pelvis = character.getObjectByName('pelvis')!;
+  const track = Array.from({ length: Math.round(clip.duration * 30) + 1 }, (_, i) => {
+    mixer.setTime(i / 30);
+    return pelvis.getWorldPosition(new T.Vector3()).setY(0.9);
+  });
+  focus = track.map((_, i) => {
+    const p = new T.Vector3();
+    let total = 0;
+    for (let j = Math.max(0, i - 14); j <= Math.min(track.length - 1, i + 14); j++) {
+      const w = 15 - Math.abs(i - j);
+      p.addScaledVector(track[j], w);
+      total += w;
+    }
+    return p.divideScalar(total);
+  });
+  const events = actors[people.value].clips[takes.selectedIndex].events;
+  release = events.find((e) => e.name === 'lean')!.time;
+  idle = mixer.clipAction(new T.AnimationClip('seated hold', clip.duration, clip.tracks));
+  idle.play().paused = true;
+  $('events').replaceChildren();
+  for (const e of events.slice(0, -1)) {
+    const b = document.createElement('button');
+    b.textContent = e.name;
+    b.onclick = () => {
+      pause(true);
+      looping = false;
+      seek(e.time);
+    };
+    $('events').appendChild(b);
+  }
+  seek(0);
+}
+const cache = new Map<string, [T.Group, T.AnimationClip[]]>();
+async function choose(id: string) {
+  const prior = takes.value;
+  const entry = actors[id];
+  people.value = id;
+  if (!cache.has(id)) {
+    const [body, pack] = await Promise.all([decode(entry.body), decode(entry.pack)]);
+    body.scene.traverse((o) => {
+      if (o instanceof T.Mesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+        o.frustumCulled = false;
+      }
+    });
+    cache.set(id, [body.scene, pack.animations]);
+  }
+  if (people.value !== id) return;
+  if (character) {
+    mixer.stopAllAction();
+    scene.remove(character);
+    idle = undefined;
+  }
+  [character, clips] = cache.get(id)!;
+  scene.add(character);
+  mixer = new T.AnimationMixer(character);
+  takes.replaceChildren();
+  clips.forEach((c) => {
+    const [, deg, pace, foot] = c.name.split('_');
+    takes.add(new Option(deg + '°  ·  ' + pace + '  ·  ' + foot + ' lead', c.name));
+  });
+  takes.value =
+    clips.find((c) => c.name === prior)?.name ??
+    clips.find((c) => c.name === 'Chair_0_slow_L')?.name ??
+    clips[0].name;
+  playClip();
+}
+function pause(stopped: boolean) {
+  playing = !stopped;
+  $('toggle').textContent = playing ? 'Pause' : clock >= clip.duration ? 'Replay' : 'Play';
+}
+for (const id in actors) people.add(new Option(id[0].toUpperCase() + id.slice(1), id));
+people.onchange = () => choose(people.value);
+takes.onchange = playClip;
+timeline.oninput = () => {
+  pause(true);
+  looping = false;
+  seek(timeline.valueAsNumber);
+};
+$('stay').onclick = () => {
+  if (!clip) return;
+  staying = !staying;
+  stopAtEnd = !staying;
+  $('stay').textContent = staying ? 'Stand up' : 'Stay seated';
+  $('stay').setAttribute('aria-pressed', String(staying));
+  if (staying && clock >= release) playClip();
+  pause(false);
+};
+$('toggle').onclick = () => {
+  if (!clip) return;
+  if (clock >= clip.duration) playClip();
+  pause(playing);
+};
+$<HTMLSelectElement>('speed').onchange = (e) => (speed = Number((e.target as HTMLSelectElement).value));
+function view(side: string) {
+  controls.target.copy(fixedTarget);
+  if (side === 'side') camera.position.set(4.15, 1.38, 0.4);
+  else if (side === 'front') camera.position.set(0, 1.55, 4.6);
+  else if (side === 'fixed') camera.position.set(5.45, 2.8, 4.2);
+  else camera.position.set(3.32, 2.0, 2.93);
+  followTarget(clock);
+  controls.update();
+}
+$<HTMLSelectElement>('camera').onchange = (e) => view((e.target as HTMLSelectElement).value);
+controls.addEventListener('change', () => {
+  if (!playing) renderer.render(scene, camera);
+});
+let last = 0;
+function tick(now: number) {
+  if (playing && clip) {
+    let t = clock + Math.min(0.1, (now - last) / 1000) * speed;
+    // Cross-fade the quiet part of the seated take. Once a blend starts,
+    // finish it even if stand-up was requested in the middle of it.
+    if (staying && clock < release && t > release - blendTime) looping = true;
+    if (looping && t >= release) {
+      t -= loopLength;
+      looping = false;
+    }
+    const w = looping ? (t - release + blendTime) / blendTime : 0;
+    if (t >= clip.duration && stopAtEnd) {
+      pause(true);
+      seek(clip.duration);
+    } else if (t >= clip.duration) playClip();
+    else seek(t, w * w * (3 - 2 * w));
+  }
+  last = now;
+  requestAnimationFrame(tick);
+}
+choose(people.value).then(() => {
+  view('oblique');
+  Object.assign(window, { study: { seek, view, choose, playClip, pause } });
+  requestAnimationFrame(tick);
+});

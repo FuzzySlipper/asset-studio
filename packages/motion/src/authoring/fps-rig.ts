@@ -718,7 +718,7 @@ export async function exportCreatureClipsGlb(
 // Reconstructing the local rest from world matrices loses a few float
 // bits. Engine clip packs use the exact bind pose, so retain the source
 // TRS when the entire hierarchy and rest agree to rounding precision.
-function preserveReferenceRest(bones: Bone[], reference: Skeleton): void {
+function preserveReferenceRest(bones: Bone[], reference: Skeleton): Map<string, Matrix4> | undefined {
   if (bones.length !== reference.bones.length) return;
   const named = (b: Object3D): string => b.userData.name ?? b.name;
   const parent = (b: Bone) => (b.parent as Bone | null)?.isBone ? named(b.parent!) : null;
@@ -736,6 +736,7 @@ function preserveReferenceRest(bones: Bone[], reference: Skeleton): void {
     b.quaternion.copy(src.quaternion);
     b.scale.copy(src.scale);
   }
+  return new Map(reference.bones.map((b, i) => [named(b), reference.boneInverses[i]]));
 }
 
 /**
@@ -883,8 +884,9 @@ export async function exportSkeletonOnlyClipsGlb(
   skelRoot.traverse((o) => {
     if ((o as Bone).isBone) skinBones.push(o as Bone);
   });
+  let referenceBinds: Map<string, Matrix4> | undefined;
   if (rig === 'mpfb-123' || rig === 'mpfb-57-fps') {
-    preserveReferenceRest(skinBones, options.referenceSkeleton ?? sourceSkeleton);
+    referenceBinds = preserveReferenceRest(skinBones, options.referenceSkeleton ?? sourceSkeleton);
     skelRoot.updateMatrixWorld(true);
   }
   const skinJointNames = skinBones.map((b) => nodeRenames?.[b.name] ?? b.name);
@@ -892,7 +894,12 @@ export async function exportSkeletonOnlyClipsGlb(
   const invMat = new Matrix4();
   for (let i = 0; i < skinBones.length; i++) {
     invMat.copy(skinBones[i].matrixWorld).invert();
-    skinIbm.set(invMat.elements, i * 16);
+    // Re-inverting a serialized rest can cross Engine's millionth rounding
+    // boundary. Keep the authored inverse by joint name when it agrees with
+    // this rest. A skeleton built before posing may have stale inverses.
+    const bind = referenceBinds?.get(skinBones[i].name);
+    const matches = bind?.elements.every((x, j) => Math.abs(x - invMat.elements[j]) < 1e-6);
+    skinIbm.set(bind && matches ? bind.elements : invMat.elements, i * 16);
   }
 
   const rawGlb = await new Promise<ArrayBuffer>((resolve, reject) => {

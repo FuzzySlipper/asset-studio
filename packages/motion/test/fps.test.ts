@@ -102,6 +102,31 @@ function parseGlbJson(buf: ArrayBuffer): Record<string, any> {
 }
 
 describe('First-person motion authoring & export (Tier 1-3)', () => {
+  it('retains serialized inverse binds by joint name and recomputes stale ones', async () => {
+    const root = new THREE.Bone(), child = new THREE.Bone();
+    root.name = 'pelvis';
+    child.name = 'spine_01';
+    child.position.y = 0.25;
+    root.position.y = 1;
+    root.add(child);
+    root.updateMatrixWorld(true);
+    const src = new THREE.Skeleton([root, child]);
+    const ref = new THREE.Skeleton([child, root]);
+    const authored = Math.fround(-1.2500006);
+    ref.boneInverses[0].elements[13] = authored;
+    ref.boneInverses[1].identity();
+    const clip = new THREE.AnimationClip('step', 1, [
+      new THREE.VectorKeyframeTrack('pelvis.position', [0, 1], [0, 1, 0, 0, 1, 0.5]),
+    ]);
+    const bytes = await exportSkeletonOnlyClipsGlb(src, [{ clip }], { rig: 'mpfb-123', referenceSkeleton: ref });
+    const gltf = parseGlbJson(bytes);
+    const accessor = gltf.accessors[gltf.skins[0].inverseBindMatrices];
+    const bin = 28 + new DataView(bytes).getUint32(12, true);
+    const matrices = new Float32Array(bytes, bin + gltf.bufferViews[accessor.bufferView].byteOffset + (accessor.byteOffset ?? 0), 32);
+    expect(matrices[13]).toBe(-1);
+    expect(matrices[29]).toBe(authored);
+  });
+
   it('preserves exact reference rest after fitting, without substituting a different rig', async () => {
     const makeRig = (height: number, eyeName: string) => {
       const pelvis = new THREE.Bone(), eye = new THREE.Bone();
