@@ -571,4 +571,122 @@ func TestAreaPlacedPieceHeightAndBandValidation(t *testing.T) {
 			t.Fatalf("expected 1 base band overlap warning via tileset->kit chain, got %+v", rep.Warnings)
 		}
 	})
+
+	t.Run("negative_band_offset_uses_exact_interval", func(t *testing.T) {
+		// R13190-3: At ceiling 64, detail 1, a 2-row band at -8 occupies [56, 58).
+		// A 4-row piece at height 60 ([60, 64)) fits cleanly above it with 0 warnings,
+		// while a 4-row piece at height 55 ([55, 59)) overlaps [56, 58) and warns.
+		dir := t.TempDir()
+		bandKit := `[
+			{"type": "surface_set", "id": "s", "surfaces": {"stone": {"color": "#888888"}}},
+			{"type": "voxel_kit", "id": "band_64", "surfaces": "s", "resolution": 64, "pieces": {
+				"stringcourse": {"rows": ["##", "##"], "legend": {"#": [{"from": 0, "to": 1, "surface": "stone"}]}},
+				"plaque":       {"rows": ["##", "##", "##", "##"], "legend": {"#": [{"from": 0, "to": 1, "surface": "stone"}]}}
+			}, "styles": {
+				"street": {"bands": [{"id": "upper_trim", "piece": "stringcourse", "at": -8}]}
+			}}
+		]`
+		cleanArea := `{"type": "area", "id": "a1", "cols": 8, "rows": 8, "voxels": {"kit": "band_64", "style": "street", "resolution": 64, "detail": 1, "ceiling": 64, "pieces": [{"piece": "plaque", "height": 60}]}}`
+		docClean, err := Read(File{Path: filepath.Join(dir, "clean.json"), Text: []byte(cleanArea)}, File{Path: filepath.Join(dir, "k.json"), Text: []byte(bandKit)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep := docClean.Validate(); len(rep.Problems) != 0 || len(rep.Warnings) != 0 {
+			t.Fatalf("expected 4-row plaque at 60 above 2-row band at -8 ([56,58)) to have 0 warnings, got problems=%+v warnings=%+v", rep.Problems, rep.Warnings)
+		}
+
+		hitArea := `{"type": "area", "id": "a2", "cols": 8, "rows": 8, "voxels": {"kit": "band_64", "style": "street", "resolution": 64, "detail": 1, "ceiling": 64, "pieces": [{"piece": "plaque", "height": 55}]}}`
+		docHit, err := Read(File{Path: filepath.Join(dir, "hit.json"), Text: []byte(hitArea)}, File{Path: filepath.Join(dir, "k.json"), Text: []byte(bandKit)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep := docHit.Validate(); len(rep.Problems) != 0 || len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0].Message, "[56..58)") {
+			t.Fatalf("expected overlap warning against [56..58), got problems=%+v warnings=%+v", rep.Problems, rep.Warnings)
+		}
+	})
+}
+
+func TestScaleKitReviewRegressions(t *testing.T) {
+	// R13190-1: 1-voxel island beside a short 3-voxel flush bar (["### #"]) must warn.
+	t.Run("singleton_beside_short_flush_bar", func(t *testing.T) {
+		raw := `[
+			{"type": "surface_set", "id": "s", "surfaces": {"iron": {"color": "#333333"}}},
+			{"type": "voxel_kit", "id": "k", "surfaces": "s", "resolution": 48, "pieces": {
+				"short_bar": {"rows": ["### #"], "legend": {"#": [{"from": 0, "to": 1, "surface": "iron"}]}}
+			}, "styles": {}}
+		]`
+		doc, err := Read(File{Path: filepath.Join(t.TempDir(), "short.json"), Text: []byte(raw)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := doc.Validate()
+		if len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[0].Message, "island") {
+			t.Fatalf("expected isolated 1-voxel island warning on [\"### #\"], got %+v", rep.Warnings)
+		}
+	})
+
+	// R13190-2: Ragged hand-edited row ["##", "#"] returns clean error instead of panicking.
+	t.Run("ragged_row_returns_error_not_panic", func(t *testing.T) {
+		raw := `[
+			{"type": "surface_set", "id": "s", "surfaces": {"iron": {"color": "#333333"}}},
+			{"type": "voxel_kit", "id": "k", "surfaces": "s", "resolution": 48, "pieces": {
+				"ragged": {"rows": ["##", "#"], "legend": {"#": [{"from": 0, "to": 1, "surface": "iron"}]}}
+			}, "styles": {}}
+		]`
+		doc, err := Read(File{Path: filepath.Join(t.TempDir(), "ragged.json"), Text: []byte(raw)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = ScaleKit(doc, doc.Kits[0], ScaleKitOptions{ToResolution: 24, PreserveConnectivity: true})
+		if err == nil || !strings.Contains(err.Error(), `piece "ragged"`) || !strings.Contains(err.Error(), "rows[1]") {
+			t.Fatalf("expected piece-specific ragged-row error, got %v", err)
+		}
+	})
+
+	// R13190-4: Grounded detached singleton after downscaling ["BBBBBBBBAABB", "BBBBBBBBBBBB"] (48 -> 24)
+	// must NOT pick itself as target; repair bridges it back into 1 connected component.
+	t.Run("grounded_detached_bar_bridges_to_other_component", func(t *testing.T) {
+		dir := t.TempDir()
+		raw := `[
+			{"type": "surface_set", "id": "s", "surfaces": {"iron": {"color": "#333333"}}},
+			{"type": "voxel_kit", "id": "k", "surfaces": "s", "resolution": 48, "pieces": {
+				"rail": {
+					"rows": ["BBBBBBBBAABB", "BBBBBBBBBBBB"],
+					"legend": {
+						"B": [{"from": 0, "to": 1, "surface": "iron"}],
+						"A": [{"from": -1, "to": 0}]
+					}
+				}
+			}, "styles": {}}
+		]`
+		doc, err := Read(File{Path: filepath.Join(dir, "rail.json"), Text: []byte(raw)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		scaled, rep, err := ScaleKit(doc, doc.Kits[0], ScaleKitOptions{ToResolution: 24, PreserveConnectivity: true})
+		if err != nil {
+			t.Fatalf("ScaleKit: %v", err)
+		}
+		if rep.BridgedVoxels == 0 {
+			t.Fatalf("expected at least 1 bridged voxel to repair split grounded rail, got %+v", rep)
+		}
+		sb, _ := json.Marshal([]any{scaled})
+		vdoc, err := Read(
+			File{Path: filepath.Join(dir, "rail24.json"), Text: sb},
+			File{Path: filepath.Join(dir, "s.json"), Text: []byte(`{"type": "surface_set", "id": "s", "surfaces": {"iron": {"color": "#333333"}}}`)},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valRep := vdoc.Validate()
+		if len(valRep.Problems) != 0 || len(valRep.Warnings) != 0 {
+			t.Fatalf("repaired rail should validate with 0 problems & 0 warnings, got problems=%+v warnings=%+v", valRep.Problems, valRep.Warnings)
+		}
+		spec := vdoc.Whole(vdoc.Kits[0])["pieces"].(map[string]any)["rail"].(map[string]any)
+		rows, _ := stringList(spec["rows"])
+		conn := AnalyzePieceConnectivity(rows, spec["legend"].(map[string]any))
+		if conn.ComponentCount != 1 || len(conn.SmallIslands) != 0 || len(conn.FloatingComponents) != 0 {
+			t.Fatalf("repaired rail should be 1 connected component, got %+v (rows=%#v)", conn, rows)
+		}
+	})
 }

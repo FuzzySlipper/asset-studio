@@ -350,27 +350,30 @@ func (d *Document) checkAreaPieces(area Area, report *Report) {
 		return 0, false
 	}
 
-	// Determine base and top band heights from companion tileset and/or kit style bands.
-	tsBaseH, tsTopH := 0, 0
-	var tsBasePiece, tsTopPiece string
+	// Compute exact band intervals [low, high) matching dressing.ts (low = at < 0 ? maxHeight + at : at; high = low + piece.height).
+	type bandInterval struct {
+		kind  string
+		piece string
+		low   int
+		high  int
+	}
+	var tsBands []bandInterval
 	if tsWhole != nil {
 		if bp := text(tsWhole["base"]); bp != "" {
-			tsBasePiece = bp
-			if h, ok := pieceHeightOf(bp); ok && h > tsBaseH {
-				tsBaseH = h
+			if h, ok := pieceHeightOf(bp); ok && h > 0 && h <= maxHeight {
+				tsBands = append(tsBands, bandInterval{kind: "base band", piece: bp, low: 0, high: h})
 			}
 		}
 		if tp := text(tsWhole["top"]); tp != "" {
-			tsTopPiece = tp
-			if h, ok := pieceHeightOf(tp); ok && h > tsTopH {
-				tsTopH = h
+			if h, ok := pieceHeightOf(tp); ok && h > 0 && h <= maxHeight {
+				tsBands = append(tsBands, bandInterval{kind: "top band", piece: tp, low: maxHeight - h, high: maxHeight})
 			}
 		}
 	}
-	bandsForStyle := func(styleName string) (baseH, topH int, basePiece, topPiece string) {
-		baseH, topH, basePiece, topPiece = tsBaseH, tsTopH, tsBasePiece, tsTopPiece
+	bandsForStyle := func(styleName string) []bandInterval {
+		out := append([]bandInterval(nil), tsBands...)
 		if kitWhole == nil {
-			return
+			return out
 		}
 		styles, _ := kitWhole["styles"].(map[string]any)
 		if styleName == "" {
@@ -385,21 +388,40 @@ func (d *Document) checkAreaPieces(area Area, report *Report) {
 					band, _ := item.(map[string]any)
 					bp := text(band["piece"])
 					bh, ok := pieceHeightOf(bp)
-					if !ok {
+					if !ok || bh <= 0 {
 						continue
 					}
 					at, _ := intField(band, "at")
-					if at == 0 && bh > baseH {
-						baseH = bh
-						basePiece = bp
-					} else if at < 0 && -at > topH {
-						topH = -at
-						topPiece = bp
+					low := at
+					if at < 0 {
+						low = maxHeight + at
 					}
+					high := low + bh
+					if low < 0 || high > maxHeight {
+						continue
+					}
+					// Skip bands that duplicate an interval already registered from tileset/earlier bands.
+					dup := false
+					for _, prev := range out {
+						if prev.low == low && prev.high == high && prev.piece == bp {
+							dup = true
+							break
+						}
+					}
+					if dup {
+						continue
+					}
+					kind := "band"
+					if at == 0 {
+						kind = "base band"
+					} else if at < 0 {
+						kind = "top band"
+					}
+					out = append(out, bandInterval{kind: kind, piece: bp, low: low, high: high})
 				}
 			}
 		}
-		return
+		return out
 	}
 
 	for i, item := range piecesList {
@@ -460,20 +482,14 @@ func (d *Document) checkAreaPieces(area Area, report *Report) {
 			})
 			continue
 		}
-		baseBandH, topBandH, baseBandPiece, topBandPiece := bandsForStyle(text(entry["style"]))
-		if baseBandH > 0 && hVal < baseBandH && pName != baseBandPiece {
-			report.Warnings = append(report.Warnings, Problem{
-				File:    filePath,
-				Path:    entryPath + ".height",
-				Message: fmt.Sprintf("Placed piece '%s' at height %d overlaps base band '%s' [0..%d).", pName, hVal, baseBandPiece, baseBandH),
-			})
-		}
-		if topBandH > 0 && top > maxHeight-topBandH && pName != topBandPiece {
-			report.Warnings = append(report.Warnings, Problem{
-				File:    filePath,
-				Path:    entryPath + ".height",
-				Message: fmt.Sprintf("Placed piece '%s' spanning [%d..%d] overlaps top band '%s' [%d..%d] (ceiling %d - top band %d).", pName, hVal, top, topBandPiece, maxHeight-topBandH, maxHeight, maxHeight, topBandH),
-			})
+		for _, band := range bandsForStyle(text(entry["style"])) {
+			if pName != band.piece && hVal < band.high && top > band.low {
+				report.Warnings = append(report.Warnings, Problem{
+					File:    filePath,
+					Path:    entryPath + ".height",
+					Message: fmt.Sprintf("Placed piece '%s' spanning [%d..%d) overlaps %s '%s' [%d..%d).", pName, hVal, top, band.kind, band.piece, band.low, band.high),
+				})
+			}
 		}
 	}
 }

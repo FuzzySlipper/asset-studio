@@ -158,8 +158,9 @@ func AnalyzePieceConnectivity(rows []string, legend map[string]any) PieceConnect
 			rep.FloatingComponents = append(rep.FloatingComponents, comp)
 			continue
 		}
-		// Grounded isolated 1-2 voxel structural island beside a larger body (e.g., 1-voxel rounding disconnect on a flush bracket/bar).
-		if len(comp.voxels) <= 2 && maxSize >= 4 {
+		// Grounded isolated 1-voxel speck beside any larger (>=2) body, or 2-voxel island beside a >=4 body
+		// (e.g., 1-voxel rounding disconnect on a flush bracket/bar).
+		if (len(comp.voxels) == 1 && maxSize >= 2) || (len(comp.voxels) <= 2 && maxSize >= 4) {
 			rep.SmallIslands = append(rep.SmallIslands, comp)
 		}
 	}

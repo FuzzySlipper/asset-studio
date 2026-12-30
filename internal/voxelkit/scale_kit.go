@@ -269,14 +269,31 @@ func scalePieceSpec(spec map[string]any, srcRes, dstRes int, exactTile, preserve
 	legend, _ := spec["legend"].(map[string]any)
 	srcH := len(rows)
 	srcW := utf8.RuneCountInString(rows[0])
+	if srcW == 0 {
+		return nil, 0, fmt.Errorf("rows[0] is empty")
+	}
+	srcRunes := make([][]rune, srcH)
+	for y, r := range rows {
+		runes := []rune(r)
+		if len(runes) != srcW {
+			return nil, 0, fmt.Errorf("rows[%d]: every row of a piece must be as long as its first (%d); this one is %d", y, srcW, len(runes))
+		}
+		srcRunes[y] = runes
+	}
 	scale := float64(dstRes) / float64(srcRes)
 
 	var repCols, repRows *[2]int
 	if rep, ok := spec["repeat"].(map[string]any); ok {
 		if p, ok := pairField(rep, "columns"); ok {
+			if p[0] < 0 || p[1] < p[0] || p[1] >= srcW {
+				return nil, 0, fmt.Errorf("repeat.columns [%d, %d] outside 0..%d", p[0], p[1], srcW-1)
+			}
 			repCols = &p
 		}
 		if p, ok := pairField(rep, "rows"); ok {
+			if p[0] < 0 || p[1] < p[0] || p[1] >= srcH {
+				return nil, 0, fmt.Errorf("repeat.rows [%d, %d] outside 0..%d", p[0], p[1], srcH-1)
+			}
 			repRows = &p
 		}
 	}
@@ -323,12 +340,6 @@ func scalePieceSpec(spec map[string]any, srcRes, dstRes int, exactTile, preserve
 		}
 		srcMarks[mark] = orig
 		scaledMarks[mark] = sc
-	}
-
-	// Build 2D rune grid of source piece.
-	srcRunes := make([][]rune, srcH)
-	for y, r := range rows {
-		srcRunes[y] = []rune(r)
 	}
 
 	// Detect thin 1-voxel structural marks in source (non-space cells that have <= 1 non-space neighbor
@@ -559,36 +570,49 @@ func repairPieceConnectivity(solid map[voxelCoord]string, cuts map[voxelCoord]bo
 		if len(comps) <= max(1, srcConn.ComponentCount) && ungrounded <= len(srcConn.FloatingComponents) {
 			break
 		}
-		// Pick target set (all grounded voxels, or largest component if none are grounded) and a detached component.
-		var target []voxelCoord
-		var detached *pieceComponent
+		// Pick a detached component first (preferring ungrounded, else smallest non-largest component),
+		// then build the target voxel set strictly EXCLUDING the detached component itself.
 		largestIdx := 0
 		for i, c := range comps {
 			if len(c.voxels) > len(comps[largestIdx].voxels) {
 				largestIdx = i
 			}
-			if c.grounded {
+		}
+		detachedIdx := -1
+		for i, c := range comps {
+			if !c.grounded {
+				detachedIdx = i
+				break
+			}
+		}
+		if detachedIdx < 0 {
+			for i := range comps {
+				if i == largestIdx {
+					continue
+				}
+				if detachedIdx < 0 || len(comps[i].voxels) < len(comps[detachedIdx].voxels) {
+					detachedIdx = i
+				}
+			}
+		}
+		if detachedIdx < 0 {
+			break
+		}
+		detached := &comps[detachedIdx]
+		var target []voxelCoord
+		for i, c := range comps {
+			if i != detachedIdx && c.grounded {
 				target = append(target, c.voxels...)
 			}
 		}
 		if len(target) == 0 {
-			target = comps[largestIdx].voxels
-		}
-		for i := range comps {
-			if len(target) > 0 && !comps[i].grounded {
-				detached = &comps[i]
-				break
-			}
-		}
-		if detached == nil {
-			for i := range comps {
-				if i != largestIdx {
-					detached = &comps[i]
-					break
+			for i, c := range comps {
+				if i != detachedIdx {
+					target = append(target, c.voxels...)
 				}
 			}
 		}
-		if detached == nil {
+		if len(target) == 0 {
 			break
 		}
 
