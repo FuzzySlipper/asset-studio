@@ -173,14 +173,14 @@ Turns raw retargeted or physics-tracked `mpfb-123` clips into seamlessly mixable
 - **Hub-stance boundary snapping (`--hub-in`, `--hub-out`):** smoothly blends upper-body/spine/arm posture at frame 0 or final frame onto canonical village hubs (`stand_neutral`, `stand_carry_2h`, `sit_chair`, `kneel_work`, `combat_guard`) while keeping standing planted feet grounded (pass `--hub-snap-legs` to also blend legs on standing hubs; seated/kneeling hubs blend full body automatically).
 - **Seamless $C^0/C^1$ cubic-Hermite loop closure (`--loop`):** eliminates both pose jumps and velocity cliffs across frame $0 \leftrightarrow N-1$ without distorting interior action beats (auto-detects `in_place` vs `locomotion` travel).
 - **Graduated rolling-contact foot pinning & exact sole grounding (default on; `--no-pin-feet` disables):** uses the fitted character's skinned sole geometry (`--reference-rig`) to lock stance anchors, roll touchdown/push-off around the lowest 3 mm bearing sole patch (graduated from the MotionBricks chair study), redistribute residual travel/yaw during swing, solve analytical 2-bone leg IK, and lift any underground sole cleanly to `>= 0 mm`.
-- **Soft position-only arm IK (`--hand-pin`) & 2-hand coupling (`--two-hand-lock`):** nudges tool/hand contacts onto station targets (with optional `tip=tx,ty,tz` tool-tip offset) or keeps an off-hand locked to a primary hand over a carry window while preserving natural wrist rotations and re-solving MPFB2 twist helpers.
+- **Soft position-only arm IK (`--hand-pin`) & 2-hand coupling (`--two-hand-lock`):** nudges prop/hand contacts onto station targets (with optional `tip=tx,ty,tz` OR named weapon-rig parts `tip=cuttingEdge|tip|muzzle` auto-resolved from `--finger-rig`) or keeps an off-hand locked to a primary hand over a carry window while preserving natural wrist rotations and re-solving MPFB2 twist helpers.
 
 ```bash
-# Seamless anvil hammering loop with fitted hammer grip + anvil strike pin + rolling-contact foot pin:
+# Seamless anvil hammering loop with fitted hammer grip + tool-head anvil strike pin + rolling-contact foot pin:
 ./bin/studio motion finish raw_hammer.glb --rename Blacksmith_Hammer_Loop \
   --reference-rig man.glb --loop --station anvil_work \
   --finger-rig hammer.weapon-rig.json \
-  --hand-pin "R@0.42:-0.04,0.92,0.40|in=0.22|hold=0.05|out=0.22" \
+  --hand-pin "R@0.42:0.02,0.88,0.54|tip=cuttingEdge|in=0.22|hold=0.02|out=0.22" \
   --out Blacksmith_Hammer_Loop.glb --json
 
 # Crate pickup transitioning stand_neutral -> stand_carry_2h with 2-handed carry lock:

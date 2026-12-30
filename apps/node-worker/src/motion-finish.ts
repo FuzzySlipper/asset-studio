@@ -27,6 +27,7 @@ import {
   type TwoHandPropLock,
 } from '@asset-studio/motion';
 import type { AnimationClip, Object3D, Skeleton } from 'three';
+import { Quaternion, Vector3 } from 'three';
 
 function readArrayBuffer(filePath: string): { abs: string; buffer: ArrayBuffer } {
   const abs = path.resolve(filePath);
@@ -35,13 +36,50 @@ function readArrayBuffer(filePath: string): { abs: string; buffer: ArrayBuffer }
   return { abs, buffer: ab };
 }
 
-function parseHandPinString(raw: string): HandTargetPin {
+function resolveWeaponRigPartInHandLocal(
+  weaponRigDoc: Record<string, unknown> | undefined,
+  partKey: string,
+): [number, number, number] | undefined {
+  if (!weaponRigDoc) return undefined;
+  const sock = weaponRigDoc.socket as { position?: number[]; quaternion?: number[]; scale?: number | number[] } | undefined;
+  if (!sock?.position || sock.position.length !== 3 || !sock.quaternion || sock.quaternion.length !== 4) return undefined;
+  const parts = weaponRigDoc.parts as Record<string, { point?: number[] }> | undefined;
+  const aim = weaponRigDoc.aim as { muzzle?: number[] } | undefined;
+  const handle = weaponRigDoc.handle as { tipLocal?: number[] } | undefined;
+  let propPt: number[] | undefined;
+  const k = partKey.trim().toLowerCase();
+  if (k === 'cuttingedge' || k === 'edge' || k === 'face' || k === 'head') {
+    propPt = parts?.cuttingEdge?.point ?? parts?.tip?.point ?? handle?.tipLocal;
+  } else if (k === 'tip' || k === 'muzzle') {
+    propPt = parts?.tip?.point ?? aim?.muzzle ?? handle?.tipLocal;
+  } else if (parts) {
+    for (const [pk, pv] of Object.entries(parts)) {
+      if (pk.toLowerCase() === k && Array.isArray(pv?.point) && pv.point.length === 3) {
+        propPt = pv.point;
+        break;
+      }
+    }
+  }
+  if (!propPt || propPt.length !== 3) return undefined;
+  const sc = Array.isArray(sock.scale)
+    ? new Vector3(sock.scale[0] ?? 1, sock.scale[1] ?? 1, sock.scale[2] ?? 1)
+    : typeof sock.scale === 'number' && Number.isFinite(sock.scale)
+      ? new Vector3(sock.scale, sock.scale, sock.scale)
+      : new Vector3(1, 1, 1);
+  const p = new Vector3(propPt[0] * sc.x, propPt[1] * sc.y, propPt[2] * sc.z);
+  const q = new Quaternion(sock.quaternion[0], sock.quaternion[1], sock.quaternion[2], sock.quaternion[3]).normalize();
+  p.applyQuaternion(q).add(new Vector3(sock.position[0], sock.position[1], sock.position[2]));
+  return [p.x, p.y, p.z];
+}
+
+function parseHandPinString(raw: string, weaponRigDoc?: Record<string, unknown>): HandTargetPin {
   // Format: "R@0.58:0.04,0.90,0.54" or "R@0.58:0.04,0.90,0.54|tip=0,0.28,0|in=0.22|hold=0.04|out=0.24"
+  // Also supports named weapon-rig part offsets: `tip=cuttingEdge` | `tip=tip` | `tip=muzzle` | `tip=face`.
   const parts = raw.split('|').map((s) => s.trim()).filter(Boolean);
   const head = parts[0] ?? '';
   const m = /^([LRlr])@([0-9.]+):([-0-9.]+),([-0-9.]+),([-0-9.]+)$/.exec(head);
   if (!m) {
-    throw new Error(`Invalid --hand-pin "${raw}" (expected R@0.58:x,y,z[|tip=tx,ty,tz][|in=0.22][|hold=0.04][|out=0.24][|w=1])`);
+    throw new Error(`Invalid --hand-pin "${raw}" (expected R@0.58:x,y,z[|tip=tx,ty,tz|cuttingEdge][|in=0.22][|hold=0.04][|out=0.24][|w=1])`);
   }
   const pin: HandTargetPin = {
     side: m[1].toUpperCase() === 'L' ? 'L' : 'R',
@@ -54,7 +92,12 @@ function parseHandPinString(raw: string): HandTargetPin {
     const key = k.trim().toLowerCase();
     if (key === 'tip') {
       const nums = v.split(',').map(Number);
-      if (nums.length === 3 && nums.every(Number.isFinite)) pin.toolTipLocal = [nums[0], nums[1], nums[2]];
+      if (nums.length === 3 && nums.every(Number.isFinite)) {
+        pin.toolTipLocal = [nums[0], nums[1], nums[2]];
+      } else {
+        const resolved = resolveWeaponRigPartInHandLocal(weaponRigDoc, v);
+        if (resolved) pin.toolTipLocal = resolved;
+      }
     } else if (key === 'in') {
       pin.easeInSec = Number(v);
     } else if (key === 'hold') {
@@ -143,8 +186,10 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
 
   // Optional finger grip lock (`weapon-rig/1`)
   let fingerQuaternions: Record<string, QuatTuple> | undefined;
+  let weaponRigDoc: Record<string, unknown> | undefined;
   if (typeof params.fingerRigPath === 'string' && params.fingerRigPath.trim()) {
-    const parsedWr = parseSocketDocument(JSON.parse(fs.readFileSync(path.resolve(params.fingerRigPath.trim()), 'utf8')));
+    weaponRigDoc = JSON.parse(fs.readFileSync(path.resolve(params.fingerRigPath.trim()), 'utf8')) as Record<string, unknown>;
+    const parsedWr = parseSocketDocument(weaponRigDoc);
     if (parsedWr?.fingerQuaternions) {
       fingerQuaternions = parsedWr.fingerQuaternions as Record<string, QuatTuple>;
     }
@@ -183,7 +228,7 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
   const handPins: HandTargetPin[] = [];
   if (Array.isArray(params.handPins)) {
     for (const item of params.handPins) {
-      if (typeof item === 'string' && item.trim()) handPins.push(parseHandPinString(item.trim()));
+      if (typeof item === 'string' && item.trim()) handPins.push(parseHandPinString(item.trim(), weaponRigDoc));
       else if (item && typeof item === 'object') handPins.push(item as HandTargetPin);
     }
   }
