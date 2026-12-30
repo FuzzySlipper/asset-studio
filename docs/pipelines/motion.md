@@ -7,6 +7,7 @@
 - **Base range-limited control spec (`motion-spec/1`):** [`docs/motion/authoring-v1.md`](../motion/authoring-v1.md)
 - [Finger animation on body and FPS clips](../motion/hand-layer.md) uses `studio motion hands in.glb --clip NAME --layer gesture.hand.json --out out.glb [--as NEW_NAME] [--json]`. A digit mask protects the rest of a tool grip. Use `--as` to add a variant.
 - [MotionBricks chair study](../../packages/motion/studies/motionbricks/README.md) covers offline CPU generation, fitting to four Chaos bodies, 60 Hz surface checks and an interactive chair player.
+- [Seated drink](../../packages/motion/studies/motionbricks/README.md#a-drink-at-the-table) adds a fitted cup grasp, rim contact, timed set-down and a portable GLB export to an existing chair bank.
 
 ### Fitted MetaHuman characters
 
@@ -64,6 +65,7 @@ studio motion bake     <spec.motion.json> --rig mpfb-123 --skeleton-only --refer
 
 ## Dev Log
 
+- 2026-12-29: Added the seated drink study on the 55° MotionBricks approaches. Four dressed bodies × two lead feet × two speeds. The 120 Hz reloaded-clip check measured at most 0.292 mm of wrist movement in cup space during carry and 0.682 mm rim-to-lip distance during drinking. The offline player can export one complete GLB per take.
 - 2026-12-29: Added studio motion hands and hand-layer/1 with fitted axes, digit masks, original motion weights and measured grip keys. On a 57-joint FPS pack, the two new clips changed only finger rotations and preserved all 161 existing animations. The 48 MotionBricks chair clips now use independent wrist paths, clothed lap clearance and optional CPU HandPrior bend. At 120 Hz, 0 of 37,344 hand samples had an edge crossing a thigh triangle. The seated nearest fingertip gap fell from 22.9 to 5.1 mm at p95. See the study README for sample masks and limitations.
 - 2026-12-29: MotionBricks turn and landing pass. The chair study now rolls the fitted shoe about its low surface and distributes turning and travel over swing. Across 48 takes the median whole-clip displacement of a continuously low vertex (3 mm band) fell from 30.1 to 2.0 mm at 60 Hz, worst 68.4 to 4.2 mm. audit-glb preserves the inferred scores and adds contactAtPeakSlide for the same foot, including travel-adjusted RMS speed of skin vertices within 3 mm in both samples. See the chair study for 120 Hz and comparison playback.
 - 2026-12-29: Fixed SOMA/SMPL-X -> mpfb-123 claw hands & added aesthetic relaxed-hand default: full 3D orthonormal palm/forearm rest alignment (hand_l/r, lowerarm_l/r, and all 30 finger bones) fixes the 64-90 deg knuckle dislocation and ~70-90 deg A-pose/T-pose wrist pronation mismatch; default --hand-pose auto detects static/fingerless clips and applies a natural anatomical relaxed hand cascade (18/24/30/36 deg index->pinky curl + tucked radial thumb; --finger-rig grips always win); added 5 Hz zero-phase Butterworth wrist smoothing (--wrist-smooth-hz 5.0) to ProtoMotions physics tracking (lantern hand_l stepP95 -76% 1.35->0.33 deg, hand_r stepMax -44% 4.35->2.45 deg; shamble hand_l stepMax -61% 5.89->2.31 deg, lowerarm f0 28.1/24.3->9.6/8.1 deg).

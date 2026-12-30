@@ -321,11 +321,9 @@ func synthAshlar(grid []bool, w, h int, seamWidth float64, seed uint64) {
 		seamPx = max(1, h/courses-2)
 	}
 
-	for y := 0; y < h; y++ {
-		course := (y * courses) / h
+	for course := 0; course < courses; course++ {
 		courseStart := (course * h) / courses
-		localY := y - courseStart
-		isBedJoint := localY < seamPx
+		courseEnd := ((course + 1) * h) / courses
 		// Alternate running-bond half-block stagger on odd courses, with tiny seeded jitter.
 		blockW := float64(w) / float64(cols)
 		stagger := 0.0
@@ -333,26 +331,29 @@ func synthAshlar(grid []bool, w, h int, seamWidth float64, seed uint64) {
 			stagger = blockW * 0.5
 		}
 		jitter := (reliefHash(course, 0, courses, 1, seed+19) - 0.5) * math.Min(2.0, blockW*0.12)
-		for x := 0; x < w; x++ {
-			if isBedJoint {
-				grid[y*w+x] = true
-				continue
-			}
-			// Check head-joint proximity wrapped cleanly modulo w.
-			isHead := false
-			for c := 0; c < cols; c++ {
-				jointX := int(math.Round(float64(c)*blockW+stagger+jitter)) % w
-				if jointX < 0 {
-					jointX += w
+		for y := courseStart; y < courseEnd; y++ {
+			isBedJoint := (y - courseStart) < seamPx
+			for x := 0; x < w; x++ {
+				if isBedJoint {
+					grid[y*w+x] = true
+					continue
 				}
-				dx := (x - jointX + w) % w
-				if dx < seamPx {
-					isHead = true
-					break
+				// Check head-joint proximity wrapped cleanly modulo w.
+				isHead := false
+				for c := 0; c < cols; c++ {
+					jointX := int(math.Round(float64(c)*blockW+stagger+jitter)) % w
+					if jointX < 0 {
+						jointX += w
+					}
+					dx := (x - jointX + w) % w
+					if dx < seamPx {
+						isHead = true
+						break
+					}
 				}
-			}
-			if isHead {
-				grid[y*w+x] = true
+				if isHead {
+					grid[y*w+x] = true
+				}
 			}
 		}
 	}
@@ -376,28 +377,29 @@ func synthPlanks(grid []bool, w, h int, seamWidth float64, seed uint64) {
 		seamPx = 1
 	}
 
-	for y := 0; y < h; y++ {
-		pIdx := (y * planks) / h
+	for pIdx := 0; pIdx < planks; pIdx++ {
 		pStart := (pIdx * h) / planks
 		pNext := ((pIdx + 1) * h) / planks
-		localY := y - pStart
 		plankH := pNext - pStart
 		buttX := int(math.Floor(reliefHash(pIdx, 1, planks, 2, seed+7) * float64(w)))
-		for x := 0; x < w; x++ {
-			if localY < seamPx {
-				grid[y*w+x] = true
-				continue
-			}
-			if (x-buttX+w)%w < seamPx {
-				grid[y*w+x] = true
-				continue
-			}
-			// Occasional short horizontal grain dashes near the mid-line of wide planks.
-			if plankH >= 5 && localY == plankH/2 && w >= 12 {
-				dashStart := int(math.Floor(reliefHash(pIdx, 3, planks, 4, seed+41) * float64(w)))
-				d := (x - dashStart + w) % w
-				if d < max(2, w/6) && (x-buttX+w)%w > 2 && (buttX-x+w)%w > 2 {
+		dashStart := int(math.Floor(reliefHash(pIdx, 3, planks, 4, seed+41) * float64(w)))
+		for y := pStart; y < pNext; y++ {
+			localY := y - pStart
+			for x := 0; x < w; x++ {
+				if localY < seamPx {
 					grid[y*w+x] = true
+					continue
+				}
+				if (x-buttX+w)%w < seamPx {
+					grid[y*w+x] = true
+					continue
+				}
+				// Occasional short horizontal grain dashes near the mid-line of wide planks.
+				if plankH >= 5 && localY == plankH/2 && w >= 12 {
+					d := (x - dashStart + w) % w
+					if d < max(2, w/6) && (x-buttX+w)%w > 2 && (buttX-x+w)%w > 2 {
+						grid[y*w+x] = true
+					}
 				}
 			}
 		}
@@ -425,18 +427,39 @@ func synthStrata(grid []bool, w, h int, seamWidth float64, seed uint64) {
 	}
 }
 
-// synthChisel synthesizes crisp diagonal dressed-stone chisel tooling strokes that tile seamlessly.
+// synthChisel synthesizes crisp diagonal dressed-stone chisel tooling strokes that tile seamlessly
+// on the exact torus Z_w x Z_h (zero phase jump at tile boundaries for any requested width and height).
 func synthChisel(grid []bool, w, h int, seamWidth float64, seed uint64) {
-	pitch := max(4, int(math.Round(6.0/math.Sqrt(seamWidth))))
-	// Choose a horizontal shift per row that divides cleanly across the tile.
+	targetPitch := max(4, int(math.Round(6.0/math.Sqrt(seamWidth))))
+	// Exact integer diagonal cycles across w and h guarantee (A*x + B*y) mod (w*h) wraps with zero phase drift.
+	nx := max(1, int(math.Round(float64(w)/float64(targetPitch))))
+	ny := max(1, int(math.Round(float64(h)/float64(targetPitch))))
+	period := w * h
+	a := nx * h
+	b := ny * w
+	seamPx := max(1, min(2, int(math.Round(seamWidth))))
+	diagBand := min(period/2, seamPx*max(a, b))
+
+	// Exact periodic perpendicular break mask along each diagonal stroke (~8 cells per stroke+gap cycle).
+	segLen := max(6, targetPitch+2)
+	mx := max(1, int(math.Round(float64(w)/float64(2*segLen))))
+	my := max(1, int(math.Round(float64(h)/float64(2*segLen))))
+	pa := mx * h
+	pb := my * w
+	phaseD := int(math.Floor(reliefHash(0, 1, 3, 2, seed+11) * float64(period)))
+	phaseP := int(math.Floor(reliefHash(1, 0, 3, 2, seed+23) * float64(period)))
+	kx := max(1, w/16)
+	ky := max(1, h/16)
+	phiW := reliefHash(2, 1, 3, 2, seed+41) * 2 * math.Pi
+
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			diag := (x + y) % pitch
-			if diag == 0 {
-				// Break strokes periodically so tooling reads as chiseled gouges rather than stripes.
-				run := (x - y + w*h) % max(4, pitch+2)
-				keep := reliefHash(x/max(1, pitch/2), y/max(1, pitch/2), max(2, w/2), max(2, h/2), seed+23)
-				if run < max(2, pitch-2) && keep > 0.22 {
+			diag := (a*x + b*y + phaseD) % period
+			if diag < diagBand {
+				perp := ((pa*x - pb*y + phaseP) % period + period) % period
+				wobble := 0.5 + 0.5*math.Sin(2*math.Pi*(float64(kx*x)/float64(w)+float64(ky*y)/float64(h))+phiW)
+				thresh := int(float64(period) * (0.48 + 0.24*wobble))
+				if perp < thresh {
 					grid[y*w+x] = true
 				}
 			}

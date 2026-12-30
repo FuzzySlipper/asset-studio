@@ -382,5 +382,5 @@ export async function actor(file: string, pack: string) {
     root.updateWorldMatrix(true, true);
     return { clip: new AnimationClip(name, -1, tracks), lift, gap, reach, feet, roots };
   }
-  return { bake, skeleton, mesh };
+  return { bake, skeleton, mesh, scene, hands, finishSkin };
 }

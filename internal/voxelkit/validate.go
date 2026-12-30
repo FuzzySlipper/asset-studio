@@ -599,8 +599,13 @@ func (c checker) checkThinPieceReliefs(kit, styles, specs, surfaces map[string]a
 		return
 	}
 	leafStyles := map[string][]map[string]any{}
+	allStyles := make([]map[string]any, 0, len(styles))
 	for _, sName := range names(styles) {
 		style, _ := styles[sName].(map[string]any)
+		if style == nil {
+			continue
+		}
+		allStyles = append(allStyles, style)
 		door, _ := style["doorway"].(map[string]any)
 		if leafID, ok := door["leaf"].(string); ok && leafID != "" {
 			leafStyles[leafID] = append(leafStyles[leafID], style)
@@ -612,15 +617,17 @@ func (c checker) checkThinPieceReliefs(kit, styles, specs, surfaces map[string]a
 			continue
 		}
 		isLeaf := len(leafStyles[id]) > 0
-		var styleCtx map[string]any
+		var styleContexts []map[string]any
 		if isLeaf {
-			styleCtx = leafStyles[id][0]
+			styleContexts = leafStyles[id]
+		} else {
+			styleContexts = append([]map[string]any{nil}, allStyles...)
 		}
-		c.warnThinPieceOnRelief(id, ".pieces."+id, spec, kit, styleCtx, surfaces, isLeaf)
+		c.warnThinPieceOnRelief(id, ".pieces."+id, spec, kit, styleContexts, surfaces, isLeaf)
 	}
 }
 
-func (c checker) warnThinPieceOnRelief(id, path string, spec, kit, style, surfaces map[string]any, isFreestandingLeaf bool) {
+func (c checker) warnThinPieceOnRelief(id, path string, spec, kit map[string]any, styleContexts []map[string]any, surfaces map[string]any, isFreestandingLeaf bool) {
 	legend, _ := spec["legend"].(map[string]any)
 	if len(legend) == 0 {
 		return
@@ -663,13 +670,16 @@ func (c checker) warnThinPieceOnRelief(id, path string, spec, kit, style, surfac
 			}
 		}
 		for _, s := range solid {
-			resolved := resolvePieceSurfaceName(kit, style, surfaces, s.surface)
-			if !surfaceHasRelief(surfaces, resolved) || warned[resolved] {
-				continue
-			}
 			thinLeaf := isFreestandingLeaf && (maxTo-minFrom) == 1
 			detachedThin := s.from >= 1 && (s.to-s.from) == 1 && !occupied[s.from-1] && !occupied[s.to]
-			if thinLeaf || detachedThin {
+			if !thinLeaf && !detachedThin {
+				continue
+			}
+			for _, style := range styleContexts {
+				resolved := resolvePieceSurfaceName(kit, style, surfaces, s.surface)
+				if !surfaceHasRelief(surfaces, resolved) || warned[resolved] {
+					continue
+				}
 				warned[resolved] = true
 				reason := "detached 1-cube-thick layer"
 				if thinLeaf {

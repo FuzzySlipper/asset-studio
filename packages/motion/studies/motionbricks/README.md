@@ -91,6 +91,30 @@ The verifier samples from 24 frames before seated to 19 frames after lean at the
 
 The separate 60 Hz Rusty Engine comparison covered 18 landmarks including all ten distal finger joints, 429,408 position pairs in total. Peak difference was 0.00122 mm. The test used the four fitted binds with no engine repairs. A blind review found only a slight seated improvement at gameplay distance. The close views make the change easier to see.
 
+## A drink at the table
+
+Start with the fitted chair bank above. The cup study uses the four 55° approaches per body (two speeds and two lead feet). The other approaches run through the table in this layout. The table is on the actor's right, with a 754 mm work surface and a handleless 75 mm diameter tumbler. All coordinates are in the chair station frame.
+
+```sh
+BANK="$OUT/bank" # or "$OUT/hands" for the optional prior
+"$ESBUILD" cup-bake.ts --bundle --platform=node --format=esm --outfile="$OUT/cup-bake.mjs"
+node "$OUT/cup-bake.mjs" "$PEOPLE" "$BANK" "$OUT/drink" "$RULES"
+"$ESBUILD" verify-drink.ts --bundle --platform=node --format=esm --outfile="$OUT/verify-drink.mjs"
+node "$OUT/verify-drink.mjs" "$PEOPLE" "$OUT/drink" man,keeper,woman,maid 120 > "$OUT/drink/audit.json"
+node preview.mjs "$PEOPLE" "$OUT/drink" "$OUT/drink.html"
+```
+
+Open the HTML locally. **Follow action** moves in as the actor sits. **At the table** keeps the wider framing. For hand contacts, use **Cup**, **Grip**, **Right hand**, or **Sip**. Event buttons seek the start of each phase. Drag to orbit, scroll to zoom, or move the timeline with the arrow keys at 60 Hz. **Save GLB** exports the selected performance from a fresh character decode, with the chair, table, cup, gaze, expression and liquid animation. The room is for viewing. **Studio view** hides it.
+
+The optional trailing bake arguments are a comma-separated body list and a source clip substring. For example, `man Chair_55_slow_L` bakes a single performance. Each source lasts 8.3 s. The quiet hold is extended by 5.2 s, matching the existing clock speed at both ends. The feet follow the original chair performance. Body motion, furniture and prop paths are authored offline.
+
+- `cup-grip.ts` fits the right palm and five fingers to a cylinder in the hand's fitted axes. A separate distal patch prevents a knuckle alone from winning the contact score. The thumb is encouraged to oppose across the far side. The hand sits at an angle to the vessel so the wrist can stay straighter at the mouth.
+- `drink.ts` redirects the arm around the table during the turn. It refits a gathered palm over the knee, turns the gaze ahead of the reach, leans into the grip and holds the other hand against the moving lap. The cup leads the loaded motion. The arm solve follows it from lift to placement. During the sip the rim pivots at a moving lower-lip vertex identified from the fitted jaw morph. Fingers release after placement.
+- Each `*.motions.glb` is a body-only pack for its corresponding Chaos near character. `*.motions.marks.json` has events in seconds. Match `*.drink.json` by clip name and sample its frames at the recorded fps. Position `p` is the vessel centre in metres, rotation `q` is xyzw. `face` follows the expression order in `cup-track.ts`. `gaze` is additive local yaw and pitch in radians. `fill` is the drink level as a fraction of vessel height. The liquid is a level plane with a falling intercept during the sip.
+- `verify-drink.ts` reloads both assets and samples the actual hand, arm, face and body skin against analytic station shapes. It reports the worst observed values and times per take. The wall, cylinder and tabletop checks are vertex probes. The spread of wrist position in cup space is measured from lift to placement. Each zone records the largest nearest-vertex gap over that interval. These tests do not cover all triangle intersections, beverage dynamics, or arbitrary furniture.
+
+At 120 Hz on all 16 fitted clips with HandPrior, peak wrist displacement in cup space was 0.292 mm or less. The largest rim-to-lip distance during the sip was 0.682 mm. The worst nearest hand-zone gap was 1.272 mm. The closest body vertex cleared the tabletop by 7.43 mm. The seated right forearm-to-middle-knuckle angle on `man` at 3.80 s went from 39.12° on `Chair_55_slow_L` to 18.17° on `Drink_55_slow_L`. A separate native Rusty Engine sample of 18 body landmarks at 60 Hz matched the browser math within 0.002 mm across all four packs. Cup and facial playback were checked with the scene exports separately.
+
 ## Check turn and landing slip
 
 Measure the whole sequence, including the frames before and after the shoe is fully planted. `verify.ts` skins the actual boot vertices at every sample. Each vertex gets its own horizontal origin when it enters a height band and loses that origin when it leaves. The largest displacement of one continuously low vertex anywhere in the take is the drift for that band. This works independently of the predicted labels and the fitted clip's declared locks. The estimator assumes the stationary floor of this study. It cannot establish contact force.

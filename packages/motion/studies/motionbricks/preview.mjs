@@ -8,7 +8,9 @@ const actors = {};
 const data = (file) => gzipSync(readFileSync(file), { level: 2 }).toString('base64');
 for (const id of ids.split(',')) {
   if (!existsSync(resolve(packs, id + '.motions.glb'))) continue;
+  const drink = resolve(packs, id + '.drink.json');
   actors[id] = {
+    drink: existsSync(drink) ? JSON.parse(readFileSync(drink, 'utf8')).clips : undefined,
     body: data(resolve(models, id + '.glb')),
     pack: data(resolve(packs, id + '.motions.glb')),
     earlier: earlier ? data(resolve(earlier, id + '.motions.glb')) : undefined,

@@ -240,7 +240,7 @@ func (c checker) checkTileset(d *Document, whole map[string]any) {
 								doorStyle["materials"] = map[string]any{"main": s}
 							}
 						}
-						c.warnThinPieceOnRelief(name, ".door.leaf", leafSpec, kitJSON, doorStyle, surfaces, true)
+						c.warnThinPieceOnRelief(name, ".door.leaf", leafSpec, kitJSON, []map[string]any{doorStyle}, surfaces, true)
 					}
 				}
 			}

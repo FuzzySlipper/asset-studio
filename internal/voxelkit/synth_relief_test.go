@@ -1,6 +1,7 @@
 package voxelkit
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -208,6 +209,153 @@ func TestAreaVoxelFieldBudgetValidation(t *testing.T) {
 	}
 	if b := docErr.AreaBudgets(); len(b) != 1 || b[0].Status != "error" || b[0].PercentOfMax <= 100.0 {
 		t.Fatalf("unexpected error area budget: %+v", b)
+	}
+
+	// 4. Sibling kit & tileset resolution discovery matches colocated budget (R13189-2):
+	// 144x144 area with {kit: "k", detail: 3, ceiling: 16} + res-16 kit -> 144*144*(16*3)^2*(16*3+2) = 2,388,787,200 slots.
+	splitDir := t.TempDir()
+	kitText := `{"type": "voxel_kit", "id": "k", "surfaces": "s", "resolution": 16, "pieces": {}, "styles": {}}`
+	setText := `{"type": "surface_set", "id": "s", "surfaces": {"stone": {}}}`
+	tsText := `{"type": "voxel_tileset", "id": "ts", "name": "TS", "kit": "k"}`
+	areaKitText := `{"type": "area", "id": "mega_split", "cols": 144, "rows": 144, "voxels": {"kit": "k", "detail": 3, "ceiling": 16}}`
+	areaTsText := `{"type": "area", "id": "mega_ts", "cols": 144, "rows": 144, "voxels": {"tileset": "ts", "detail": 3, "ceiling": 16}}`
+	if err := os.WriteFile(filepath.Join(splitDir, "kit.json"), []byte(kitText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(splitDir, "set.json"), []byte(setText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(splitDir, "ts.json"), []byte(tsText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(splitDir, "area_kit.json"), []byte(areaKitText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(splitDir, "area_ts.json"), []byte(areaTsText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	colocatedDoc, err := Read(File{Path: filepath.Join(t.TempDir(), "all.json"), Text: []byte("[" + setText + "," + kitText + "," + areaKitText + "]")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	splitKitDoc, err := Load(filepath.Join(splitDir, "area_kit.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	splitTsDoc, err := Load(filepath.Join(splitDir, "area_ts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantSlots uint64 = 2388787200
+	for label, d := range map[string]*Document{"colocated": colocatedDoc, "split_kit": splitKitDoc, "split_tileset": splitTsDoc} {
+		bs := d.AreaBudgets()
+		if len(bs) != 1 || bs[0].Resolution != 16 || bs[0].Slots != wantSlots || bs[0].Status != "error" {
+			t.Fatalf("%s: expected res=16 slots=%d error, got %+v", label, wantSlots, bs)
+		}
+		if rep := d.Validate(); !hasMessage(rep.Problems, "exceeds flat-array cap") {
+			t.Fatalf("%s: expected overflow problem, got %+v", label, rep.Problems)
+		}
+	}
+}
+
+func TestSynthReliefAshlarPlanksUnevenHeightAndChiselPeriodicWrap(t *testing.T) {
+	// R13189-3: Ashlar at 32x25 and planks at 32x32 / 32x25 must emit a full horizontal joint row for EVERY course/plank.
+	for _, tc := range []struct {
+		pattern    string
+		w, h       int
+		minBedRows int
+	}{
+		{"ashlar", 32, 25, 4},
+		{"ashlar", 32, 32, 4},
+		{"planks", 32, 32, 6},
+		{"planks", 32, 25, 4},
+	} {
+		spec, rep, err := SynthRelief(SynthReliefOptions{Pattern: tc.pattern, Width: tc.w, Height: tc.h, SeamWidth: 1, Seed: 7})
+		if err != nil {
+			t.Fatalf("%s %dx%d: %v", tc.pattern, tc.w, tc.h, err)
+		}
+		fullSeamRows := 0
+		for _, row := range spec.Picture {
+			if row == strings.Repeat(".", tc.w) {
+				fullSeamRows++
+			}
+		}
+		if fullSeamRows < tc.minBedRows {
+			t.Fatalf("%s %dx%d: expected >= %d full horizontal bed-joint rows, got %d\npicture:\n%s",
+				tc.pattern, tc.w, tc.h, tc.minBedRows, fullSeamRows, strings.Join(spec.Picture, "\n"))
+		}
+		if !rep.ContinuousSeams || len(rep.Warnings) != 0 {
+			t.Fatalf("%s %dx%d: expected continuous seams with 0 warnings, got %+v", tc.pattern, tc.w, tc.h, rep)
+		}
+	}
+
+	// R13189-1: Chisel at default 32x32 tiles with zero diagonal phase jump across both X and Y boundaries.
+	chisel, rep, err := SynthRelief(SynthReliefOptions{Pattern: "chisel", Width: 32, Height: 32, SeamWidth: 1, Seed: 1})
+	if err != nil {
+		t.Fatalf("chisel 32x32: %v", err)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Fatalf("chisel 32x32 warnings: %+v", rep.Warnings)
+	}
+	// Check across a 2x2 tiled copy: diagonal strokes touching x=0 or y=0 continue at (31,(y+1)%32) / ((x+1)%32,31)
+	// with matching stripe periodicity (every boundary stroke pixel has a diagonal neighbor on the wrapped side or is a deliberate stroke end).
+	isCut := func(x, y int) bool {
+		return chisel.Picture[(y%32+32)%32][(x%32+32)%32] == '.'
+	}
+	boundaryCuts, continuedAcrossSeam := 0, 0
+	for y := 0; y < 32; y++ {
+		if isCut(0, y) {
+			boundaryCuts++
+			if isCut(31, y+1) || isCut(1, y-1) {
+				continuedAcrossSeam++
+			}
+		}
+	}
+	for x := 0; x < 32; x++ {
+		if isCut(x, 0) {
+			boundaryCuts++
+			if isCut(x+1, 31) || isCut(x-1, 1) {
+				continuedAcrossSeam++
+			}
+		}
+	}
+	if boundaryCuts == 0 || continuedAcrossSeam != boundaryCuts {
+		t.Fatalf("chisel 32x32 diagonal strokes broke phase across tile seam: %d/%d continued\n%s",
+			continuedAcrossSeam, boundaryCuts, strings.Join(chisel.Picture, "\n"))
+	}
+}
+
+func TestThinLeafWarningIndependentOfStyleSortOrder(t *testing.T) {
+	// R13189-4: Shared door leaf mapping main->iron in style "a" and main->oak (relief) in style "b"
+	// must warn regardless of which style sorts first alphabetically.
+	for _, tc := range []struct {
+		name      string
+		ironStyle string
+		oakStyle  string
+	}{
+		{"iron_sorts_first", "a_iron", "b_oak"},
+		{"oak_sorts_first", "b_iron", "a_oak"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := read(t, `{
+				"type": "surface_set", "id": "s",
+				"reliefs": {"planks": {"picture": ["########", "........", "########", "########", "########", "........", "########", "########"]}},
+				"surfaces": {"oak": {"relief": "planks"}, "iron": {}}
+			}`, `{
+				"type": "voxel_kit", "id": "k", "surfaces": "s", "resolution": 4,
+				"materials": {"main": "iron"},
+				"pieces": {
+					"shared_leaf": {"rows": ["##", "##"], "legend": {"#": [{"from": 0, "to": 1, "surface": "main"}]}}
+				},
+				"styles": {
+					"`+tc.ironStyle+`": {"materials": {"main": "iron"}, "doorway": {"leaf": "shared_leaf"}},
+					"`+tc.oakStyle+`":  {"materials": {"main": "oak"},  "doorway": {"leaf": "shared_leaf"}}
+				}
+			}`).Validate()
+			if !hasMessage(rep.Warnings, "shared_leaf") || !hasMessage(rep.Warnings, "'oak'") {
+				t.Fatalf("expected thin-leaf warning for oak regardless of style order (%s), got %+v", tc.name, rep.Warnings)
+			}
+		})
 	}
 }
 

@@ -3,7 +3,13 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
+import { service } from './table.ts';
+import { commonRoom, timber } from './common-room.ts';
+import { exportDrink } from './drink-export.ts';
+import type { DrinkTrack } from './cup-track.ts';
+
 type Entry = {
+  drink?: DrinkTrack[];
   body: string;
   pack: string;
   earlier?: string;
@@ -114,12 +120,87 @@ box(0.35, 0.086, 0.034, 0, seat + 0.429, -0.231, 0xaa693b);
 box(0.35, 0.055, 0.03, 0, seat + 0.23, -0.231, 0x935332);
 box(0.356, 0.064, 0.026, 0, seat - 0.07, 0.18, 0x875332);
 
+const serving = Object.values(actors)[0].drink ? service(scene) : undefined;
+const room = serving ? commonRoom() : undefined;
+let roomEnabled = true;
+function setRoom() {
+  if (!room) return;
+  room.visible = roomEnabled && !closeView;
+  floor.visible = !room.visible;
+}
+if (serving && room) {
+  scene.add(room);
+  floor.visible = false;
+  scene.fog = new T.FogExp2(0x4d4540, 0.083);
+  const grain = timber(1, 1);
+  chair.traverse((o) => {
+    if (o instanceof T.Mesh) o.material.map = grain;
+  });
+  key.position.set(-2.4, 5.5, 3.75);
+  key.intensity = 2.23;
+  fill.position.set(2.4, 1.9, -3.0);
+  fill.intensity = 1.5;
+  const daylight = new T.DirectionalLight(0xffebbc, 1.14);
+  daylight.position.set(-2, 1.65, -2.4);
+  scene.add(daylight);
+  const toggle = document.createElement('button');
+  toggle.textContent = 'Studio view';
+  toggle.onclick = () => {
+    roomEnabled = !roomEnabled;
+    setRoom();
+    toggle.textContent = roomEnabled ? 'Studio view' : 'Room view';
+    renderer.render(scene, camera);
+  };
+  const save = document.createElement('button');
+  save.textContent = 'Save GLB';
+  save.onclick = async () => {
+    if (!clip) return;
+    const id = people.value,
+      animation = clip,
+      entry = actors[id];
+    const track = entry.drink?.find((t) => t.name === animation.name);
+    if (!track) return;
+    pause(true);
+    save.disabled = true;
+    save.textContent = 'Exporting…';
+    try {
+      const { scene: body } = await decode(entry.body);
+      const data = await exportDrink(body, chair, animation, track);
+      const link = document.createElement('a');
+      link.download = id + '.' + animation.name + '.glb';
+      link.href = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }));
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } finally {
+      save.disabled = false;
+      save.textContent = 'Save GLB';
+    }
+  };
+  document.querySelector('header')!.append(toggle, save);
+  document.title = 'Parahuman · A drink at the table';
+  document.querySelector('header strong')!.lastChild!.textContent = 'A drink at the table';
+  const select = $<HTMLSelectElement>('camera');
+  for (const [value, label] of [
+    ['follow', 'Follow action'],
+    ['meal', 'At the table'],
+    ['cup', 'Cup'],
+    ['sip', 'Sip'],
+    ['grip', 'Grip'],
+    ['upper', 'Seated'],
+    ['right', 'Right side'],
+  ])
+    select.add(new Option(label, value));
+  select.value = 'follow';
+  $('stay').hidden = true;
+  grid.visible = false;
+}
 const loader = new GLTFLoader();
 async function decode(data: string) {
   const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
   return loader.parseAsync(await new Response(stream).arrayBuffer(), '');
 }
+let arrival = 0;
 let focus: T.Vector3[] = [],
   forward: T.Vector3[] = [];
 const up = new T.Vector3(0, 1, 0);
@@ -162,8 +243,35 @@ function followTarget(t: number) {
     const right = character.getObjectByName('middle_01_r')!.getWorldPosition(new T.Vector3());
     target.lerpVectors(left, right, 0.5);
   }
+  const detail = ['cup', 'meal', 'sip', 'grip', 'upper', 'right'].includes(viewName);
+  const pushIn =
+    viewName === 'follow'
+      ? T.MathUtils.smoothstep(t, arrival - 1.47, arrival + 1.39) *
+        (1 - T.MathUtils.smoothstep(t, release - 0.98, release + 1.3))
+      : 0;
+  if (serving && (detail || viewName === 'follow')) {
+    if (viewName === 'meal' || viewName === 'follow') {
+      target.copy(actor).lerp(new T.Vector3(-0.14, 0.86, 0.53), 0.6);
+      target.y = 0.91;
+      target.lerp(new T.Vector3(-0.12, 1.04, 0.265), pushIn);
+    } else if (viewName === 'upper' || viewName === 'right') {
+      target.set(-0.116, 1.03, 0.26);
+    } else if (viewName === 'sip') {
+      target.copy(character.getObjectByName('head')!.getWorldPosition(new T.Vector3()));
+      target.z += 0.115;
+    } else target.copy(serving.prop.position);
+  }
   const distance = Math.max(0, actor.distanceTo(fixedTarget) - 0.4);
-  camera.zoom = closeView || hand || viewName === 'lap' ? 1 : fixed ? 0.77 : 1 / (1 + distance * 0.22);
+  camera.zoom =
+    viewName === 'meal' || viewName === 'follow'
+      ? (1 + 0.91 * pushIn) / (1 + 0.25 * distance)
+      : detail
+        ? 1
+        : closeView || hand || viewName === 'lap'
+          ? 1
+          : fixed
+            ? 0.77
+            : 1 / (1 + distance * 0.22);
   camera.updateProjectionMatrix();
   camera.position.add(target.clone().sub(controls.target));
   controls.target.copy(target);
@@ -194,12 +302,14 @@ function seek(t: number, mix = 0) {
     idle.weight = mix;
   }
   mixer.update(0);
+  const drink = actors[people.value].drink?.[takes.selectedIndex];
+  if (serving && drink) serving.play(drink, character, t);
   followTarget(t);
   timeline.value = String(t);
   $('read').textContent = t.toFixed(2) + ' / ' + clip.duration.toFixed(2) + ' s';
   const events = actors[people.value].clips[takes.selectedIndex].events.filter((e) => !e.name.startsWith('hand'));
   const phase = events.filter((e) => e.time <= t + 0.0001).at(-1)!.name;
-  $('phase').textContent = phase === 'end' ? 'Standing' : phase;
+  $('phase').textContent = phase === 'end' ? 'Standing' : phase === 'lowerCup' ? 'Lower cup' : phase;
   $('toggle').textContent = playing ? 'Pause' : t >= clip.duration ? 'Replay' : 'Play';
   renderer.render(scene, camera);
 }
@@ -241,13 +351,14 @@ function playClip() {
     return p.divideScalar(total);
   });
   const events = actors[people.value].clips[takes.selectedIndex].events.filter((e) => !e.name.startsWith('hand'));
+  arrival = events.find((e) => e.name === 'seated')!.time;
   release = events.find((e) => e.name === 'lean')!.time;
   idle = mixer.clipAction(new T.AnimationClip('seated hold', clip.duration, clip.tracks));
   idle.play().paused = true;
   $('events').replaceChildren();
   for (const e of events.slice(0, -1)) {
     const b = document.createElement('button');
-    b.textContent = e.name;
+    b.textContent = e.name === 'lowerCup' ? 'Lower cup' : e.name;
     b.onclick = () => {
       pause(true);
       looping = false;
@@ -298,7 +409,7 @@ async function choose(id: string) {
   });
   takes.value =
     clips.find((c) => c.name === prior)?.name ??
-    clips.find((c) => c.name === 'Chair_0_slow_L')?.name ??
+    clips.find((c) => c.name === (serving ? 'Drink_55_slow_L' : 'Chair_0_slow_L'))?.name ??
     clips[0].name;
   playClip();
 }
@@ -350,12 +461,21 @@ function view(side: string) {
   orbitYaw = 0;
   controls.target.copy(fixedTarget);
   closeView = side === 'feet';
-  grid.visible = !closeView;
+  grid.visible = !closeView && !serving;
+  setRoom();
   floor.material = closeView ? ruled : plain;
   if (closeView) camera.position.copy(fixedTarget).add(new T.Vector3(-0.52, 0.84, 1.56));
+  else if (serving && side === 'r') camera.position.copy(fixedTarget).add(new T.Vector3(-0.52, 0.31, 0.115));
   else if (side === 'l' || side === 'r')
     camera.position.copy(fixedTarget).add(new T.Vector3(side === 'r' ? -0.5 : 0.5, 0.12, 0.36));
   else if (side === 'lap') camera.position.copy(fixedTarget).add(new T.Vector3(0.48, 0.48, 1.35));
+  else if (side === 'meal' || side === 'follow')
+    camera.position.copy(fixedTarget).add(new T.Vector3(2.6, 1.2, 3.4));
+  else if (side === 'upper') camera.position.copy(fixedTarget).add(new T.Vector3(1.23, 0.57, 1.87));
+  else if (side === 'right') camera.position.copy(fixedTarget).add(new T.Vector3(-1.8, 0.59, 1.5));
+  else if (side === 'cup') camera.position.copy(fixedTarget).add(new T.Vector3(-0.75, 0.26, 0.53));
+  else if (side === 'grip') camera.position.copy(fixedTarget).add(new T.Vector3(0.5, 0.31, 0.41));
+  else if (side === 'sip') camera.position.copy(fixedTarget).add(new T.Vector3(0.71, 0.03, 0.38));
   else if (side === 'side') camera.position.set(4.15, 1.38, 0.4);
   else if (side === 'front') camera.position.set(0, 1.55, 4.6);
   else if (side === 'fixed') camera.position.set(5.45, 2.8, 4.2);
@@ -379,7 +499,7 @@ function tick(now: number) {
       looping = false;
     }
     const w = looping ? (t - release + blendTime) / blendTime : 0;
-    if (t >= clip.duration && stopAtEnd) {
+    if (t >= clip.duration && (stopAtEnd || serving)) {
       pause(true);
       seek(clip.duration);
     } else if (t >= clip.duration) playClip();
@@ -389,7 +509,7 @@ function tick(now: number) {
   requestAnimationFrame(tick);
 }
 choose(people.value).then(() => {
-  view('oblique');
+  view(serving ? 'follow' : 'oblique');
   Object.assign(window, { study: { seek, view, choose, playClip, pause } });
   requestAnimationFrame(tick);
 });
