@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Meet on Market Lane · Live navigation</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ground: #142426;
+      --paper: #fff3d9;
+      --gold: #efb574;
+      --teal: #69d7c8;
+      --edge: #3b5050;
+      --muted: #aec2c0;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--ground);
+      font:
+        14px/1.35 system-ui,
+        sans-serif;
+      color: var(--paper);
+    }
+    header,
+    footer,
+    .row,
+    section {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    header {
+      padding: 16px 2.5vw;
+    }
+    h1 {
+      font:
+        normal 25px Georgia,
+        serif;
+      margin: 0 auto 0 0;
+    }
+    small {
+      display: block;
+      letter-spacing: 0.16em;
+      color: var(--gold);
+      font: 600 10px/1.7 system-ui;
+      text-transform: uppercase;
+    }
+    main {
+      flex: 1;
+      min-height: 290px;
+      position: relative;
+      overflow: hidden;
+      background: #dbc3a0;
+    }
+    canvas {
+      display: block;
+      touch-action: none;
+      cursor: grab;
+    }
+    canvas:active {
+      cursor: grabbing;
+    }
+    aside,
+    #help {
+      position: absolute;
+      pointer-events: none;
+      background: #102022df;
+      border-radius: 9px;
+      padding: 11px 15px;
+      left: 2.5vw;
+    }
+    aside {
+      top: 17px;
+      min-width: 172px;
+    }
+    aside span {
+      display: block;
+      color: #c2d5d2;
+      font-size: 12px;
+      margin-top: 4px;
+    }
+    #help {
+      bottom: 14px;
+      font-size: 13px;
+    }
+    button,
+    select {
+      background: #213638;
+      border: 1px solid #496163;
+      color: inherit;
+      padding: 8px 13px;
+      border-radius: 7px;
+      cursor: pointer;
+      font: inherit;
+    }
+    button:hover,
+    select:hover {
+      background: #315253;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    button[aria-pressed='true'] {
+      border-color: var(--gold);
+      color: var(--gold);
+    }
+    #play {
+      background: var(--gold);
+      color: #142426;
+      font-weight: 650;
+      width: 96px;
+    }
+    footer {
+      padding: 14px 2.5vw;
+      gap: 12px 14px;
+    }
+    section {
+      flex: 1;
+      min-width: 244px;
+      gap: 6px 12px;
+      border-left: 3px solid var(--gold);
+      padding: 0 14px;
+    }
+    section:nth-of-type(2) {
+      border-color: var(--teal);
+    }
+    section .row {
+      width: 100%;
+      justify-content: space-between;
+    }
+    section b {
+      color: var(--gold);
+    }
+    section:nth-of-type(2) b {
+      color: var(--teal);
+    }
+    input {
+      accent-color: var(--gold);
+      min-width: 75px;
+      flex: 1;
+    }
+    section:nth-of-type(2) input {
+      accent-color: var(--teal);
+    }
+    label {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--muted);
+      flex: 1;
+      font-size: 12px;
+    }
+    output {
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    #clock {
+      font-size: 16px;
+      min-width: 4em;
+    }
+    #tools {
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    #tools button {
+      font-size: 13px;
+      padding-inline: 10px;
+    }
+    @media (max-width: 940px) {
+      body {
+        font-size: 12px;
+      }
+      header,
+      footer {
+        padding: 10px;
+        gap: 8px;
+      }
+      h1 {
+        font-size: 21px;
+      }
+      button,
+      select {
+        padding: 6px;
+      }
+      section {
+        min-width: 240px;
+        padding: 0 7px;
+      }
+      #help {
+        font-size: 11px;
+        max-width: 93vw;
+      }
+      aside {
+        top: 9px;
+        padding: 6px 9px;
+      }
+      #tools {
+        width: 100%;
+      }
+      #tools button {
+        font-size: 12px;
+      }
+    }
+  </style>
+  <header>
+    <h1><small>Parahuman &nbsp; / &nbsp; Live navigation</small>Meet on Market Lane</h1>
+    <select id="layout" aria-label="Starting layout"></select>
+    <select id="camera" aria-label="Camera">
+      <option value="plan">Route view</option>
+      <option value="follow">Follow</option>
+      <option value="grip">Gripping hand</option>
+      <option value="sky">Overhead</option>
+    </select>
+    <button id="routes" aria-pressed="true">Paths</button>
+    <button id="save" disabled>Save GLB</button><button id="log" disabled>Run log</button>
+  </header>
+  <main id="stage">
+    <aside>
+      <small id="activity">Fitting the walkers</small><strong id="driver">Preparing the lane…</strong
+      ><span id="summary"></span>
+    </aside>
+    <div id="help" role="status">
+      Drag a villager or barrel to move it. Drag a barrel during the walk to change the route.
+    </div>
+  </main>
+  <footer>
+    <div class="row">
+      <button id="play" disabled>Start</button><button id="reset">Reset</button><output id="clock">0.0 s</output
+      ><select id="speed" aria-label="Playback speed">
+        <option value=".25">¼×</option>
+        <option value=".5">½×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+      </select>
+    </div>
+    <section id="left"></section>
+    <section id="right"></section>
+    <div id="tools" class="row">
+      <button id="add">+ Barrel</button><button id="remove">Remove</button
+      ><button id="reroute">Block route</button>
+    </div>
+  </footer>
+  <script>
+    /*STUDY*/
+  </script>
+</html>

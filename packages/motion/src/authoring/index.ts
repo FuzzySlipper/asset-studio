@@ -30,6 +30,26 @@ export * from './additive-layer.js';
 export * from './sequence.js';
 export * from './hand-intent.js';
 export * from './prop-handoff.js';
+export {
+  groundDistance,
+  bearing,
+  angleDelta,
+  inFrame,
+  segmentDistance as groundSegmentDistance,
+  separateRoutes,
+  marketNavigation,
+  planRendezvous,
+  type GroundPoint,
+  type GroundPose,
+  type WalkerStart,
+  type RoundObstacle,
+  type WalkArea,
+  type Path,
+  type Pair,
+  type MeetingPlan,
+  type MeetingNavigation,
+  type MeetingRequest,
+} from './rendezvous.js';
 export * from './hand-intent-audit.js';
 export * from './audit-glb.js';
 export * from './grip-reference.js';

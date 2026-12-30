@@ -243,6 +243,44 @@ For the six Chaos takes sampled at 120 Hz, maximum drift of a material sole patc
 
 `verify-passing.ts` measures the same sole vertices throughout each supplied flat lock. That drift figure excludes the rest of each step, including rolling contacts. It also checks floor clearance throughout, hand-edge crossings with the sampled body surfaces and projected separation when the pelvises are within 700 mm along the lane during departure. Hair, every possible mesh intersection and continuous collision between samples are outside those checks. The test uses straight level lanes with space to pass. The current body and vessel trajectories are fitted to this setting.
 
+## Live navigation and handoffs
+
+The live player needs the **accepted** standing take for the two villagers. Put `standing_man_woman_accept.glb` and `standing_man_woman_accept.exchange.json` in `$OUT/passing` as described above. The GLB is the **scene** export from the standing player. The fields below assume the timing of that bake. An optional last argument to `live-preview.mjs` selects the stem of another on-time, accepted standing pair with the same timing.
+
+```sh
+node live-preview.mjs "$OUT/passing" "$OUT/market-live.html"
+```
+
+Open the HTML directly in a browser. In **Route view**, drag the two villagers, set their headings and paces, and move, add or remove barrels. The small pale ring is the planned exchange centre. The two coloured rings beside it are the destinations. The arrows point along the walkers' current headings.
+
+1. Choose **Crossing paths**. Press **Start** and then **Block route** about one second into the walk. You can pause on approach to give yourself more time. Both walkers finish a safe step. The new plan can change the meeting location and orientation. Watch the plan number.
+2. Try **Follow** or **Gripping hand** for the exchange. The camera changes sides so the cup does not obscure the far hand. **Overhead** and **Route view** keep fixed views.
+3. **Replay** repeats the last run's edits on the same simulation ticks. A manual edit during replay takes over. **Reset** returns both villagers to their starting poses on the current layout. Select another preset for a fresh arrangement.
+4. On **Road closed**, neither walker has a joint plan. Use **Remove** and click barrels in the middle until a corridor opens. The giver keeps the cup while blocked.
+
+Changes to the layout and pace are live until both actors arrive. Placement and initial facing are editable before the walk. At the destination the pair commits to the fitted pass. The browser also plans short, clear departure segments. It can keep one person still if space runs out.
+
+### Runtime contract
+
+- The shared [rendezvous planner](../../src/authoring/rendezvous.ts) accepts positions, headings, paces, two fitted stop poses and path queries. The study uses a flat 10 × 6.2 m walkable rectangle, inflated circular obstacles and a visibility graph. The same planner can use game-provided queries. See [using a game navigation system](../../../../docs/motion/hand-layer.md#using-a-game-navigation-system).
+- `live-session.ts` reads two local stop poses from the standing take. The simulation runs at 60 Hz. Route changes preserve the swing already in progress and brake into double support before replanning. The earlier arrival waits. Once both are planted, the pair performs the calibrated exchange together. The existing supporting hand, skinned grip check and ownership controller govern transfer.
+- `live-stride.ts` chooses alternating world-space footprints and includes turn steps. `live-rig.ts` blends the fitted walking poses by step phase, solves knees and ankles to those footprints, and keeps the vessel level. The approach and departure are computed for the route. The gesture from 2.12 to 5.26 s of the reference clip is registered into the chosen world frame. These are authored timings for this pair of motion sources. There is no live ONNX dependency.
+- The solver searches a bounded set of joint placements and requires nonintersecting approach corridors. It can wait in a narrow space where a more complex plan with yielding might work. The marked floor is level. Terrain heights, a crowd, free-moving obstacles during the transfer and integration with an actual game's navmesh remain outside this experiment.
+
+### Save and check a run
+
+**Save GLB** writes the performance through the current tick. Use **Run log** at the same paused time for its sidecar. The GLB contains the travellers, the cup and the movable barrels. Market scenery, lights and path overlays stay in the viewer. The log records setup changes, planned positions and paths, phases, support sides and the cup driver. For a complete audit, let playback finish. Save both files under a common stem such as `example.glb` and `example.live.json`.
+
+```sh
+"$ESBUILD" verify-live.ts --bundle --platform=node --format=esm --outfile="$OUT/verify-live.mjs"
+node "$OUT/verify-live.mjs" "$OUT/runs" '' 120 > "$OUT/live-audit.json"
+jq '.[] | {name,ok,checks,events,metrics}' "$OUT/live-audit.json"
+```
+
+Seven exported runs included five distinct starts, a mid-walk obstruction and a reopened crossing. At 120 Hz the largest observed drift of the same sole patch during flat support was 0.077 mm. Motion into release measured up to 0.37 mm separately. The worst loaded wrist drift in cup space was 0.116 mm. In the reroute run an extra barrel at 0.85 s moved the planned meeting by 1.51 m. Both planted by 7.19 s and ownership changed at 8.97 s.
+
+The verifier measures both feet and the grip on the reloaded GLB. A flat-support interval requires support at both adjacent keys. The first interpolated release is reported separately. The tests inspect hand-edge crossings against dressed torso and thigh triangles at 30 Hz, pelvis separation, and skinned body vertices near annotated cylinder proxies. Those checks are sampled and do not establish collision freedom for all possible layouts. The motion package also has a deterministic planning sweep. Of 864 random starts and headings across the layouts, 781 had a connected route and found a shared placement. The wall separated the other 83. This last count is for pathfinding only.
+
 ## Check turn and landing slip
 
 Measure the whole sequence, including the frames before and after the shoe is fully planted. `verify.ts` skins the actual boot vertices at every sample. Each vertex gets its own horizontal origin when it enters a height band and loses that origin when it leaves. The largest displacement of one continuously low vertex anywhere in the take is the drift for that band. This works independently of the predicted labels and the fitted clip's declared locks. The estimator assumes the stationary floor of this study. It cannot establish contact force.

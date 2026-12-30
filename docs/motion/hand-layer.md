@@ -173,6 +173,24 @@ For each lane, stop `forward` metres before the meeting point. The planner uses 
 
 The [Market Lane study](../../packages/motion/studies/motionbricks/README.md#standing-handoff-on-market-lane) demonstrates separate approach and departure clocks, an open-palm refusal and a reach that times out. The caller supplies the lane geometry. This function does not handle navigation or obstacles.
 
+### Using a game navigation system
+
+Call `planRendezvous` when the characters choose to interact or when their approach becomes blocked. Use a planar frame in metres, with yaw in radians measured from +Z toward +X. Each input walker supplies X, Z, initial yaw and a positive speed in metres per second. The two formation poses are measured in the same local exchange frame, in giver then receiver order.
+
+```ts
+import { planRendezvous, type MeetingRequest } from '@asset-studio/motion';
+
+function meeting(request: MeetingRequest) {
+  const plan = planRendezvous(request);
+  if (!plan) return; // Keep the current carrier and wait for a clear route.
+  return { target: plan.centre, stops: plan.stops, paths: plan.routes };
+}
+```
+
+The `navigation` field implements `MeetingNavigation`. Provide `clear(a, b, radius)` for an unobstructed segment or a single placement when the points coincide. `from(start, radius)` prepares a query for that walker. The returned function takes a destination and returns a polyline including both endpoints, or `undefined` if unreachable. `marketNavigation` is the standalone flat-ground implementation. Supply `candidates` to constrain the meeting centre to game-selected points.
+
+The planner tests joint placements at 15° intervals. It scores travel time, turning and waiting, and rejects approaches that compete for the same corridor. Use the returned transform on the shared interaction once. Bring the walkers to their individual poses before confirming hand contact. On a new plan, use current positions after braking. The [live Market Lane example](../../packages/motion/studies/motionbricks/README.md#live-navigation-and-handoffs) includes the player, animated turns and a GLB verifier.
+
 ## Between clips
 
 Inspect the source tracks at the seam first. An absent finger channel and a fully keyed return to a generic pose need different treatment.

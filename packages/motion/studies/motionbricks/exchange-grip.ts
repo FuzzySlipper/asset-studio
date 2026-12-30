@@ -31,7 +31,7 @@ export function exchangeGrip(body: Body, k: number) {
 }
 
 export function secureContact(
-  { body, zones }: { body: Body; zones: ReturnType<typeof exchangeGrip>['zones'] },
+  { body, zones }: { body: Pick<Body, 'mesh'>; zones: ReturnType<typeof exchangeGrip>['zones'] },
   cup: Group,
 ) {
   const mesh = body.mesh,
