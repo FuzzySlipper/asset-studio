@@ -39,6 +39,9 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
                [--wear F] [--seam-width F] [--seed N] [--name ID] [--out relief.json] [--preview sheet.png] [--json]
       Procedurally synthesize a validated, seamlessly world-tiling half-cube SurfaceRelief with deterministic seeding
       and guaranteed continuous seams for stone/ashlar modes, plus optional instant reliefSheet preview.
+  scale-kit <file.json> --to-resolution N [--kit ID] [--new-id ID] [--out kit.json] [--preserve-connectivity] [--json]
+      Resample a voxel_kit (pieces, repeat bands, size, light/shines coordinates, bands[].at, panel_width) to another
+      resolution (e.g. 48 -> 24, 64 -> 80) while preserving 6-connectivity of thin structural elements.
   synth-tile --out tile.png [--ref IMAGE | --palette #HEX,... | --palette-json FILE] [--colors 8] [--size 64]
              [--cluster 2] [--pattern forest|stone|water|moss|bark] [--dither 0.65] [--bayer 4|8] [--seed N] [--json]
       Synthesize a palette-locked seamless 1:1 top-down Bayer-dithered VGA surface tile with configurable multi-pixel
@@ -103,6 +106,8 @@ func runVoxelKit(args []string) error {
 		return runVoxelKitImportRelief(args[1:])
 	case "synth-relief":
 		return runVoxelSynthRelief(args[1:])
+	case "scale-kit":
+		return runVoxelScaleKit(args[1:])
 	case "render":
 		return runVoxelKitRender(args[1:])
 	case "new":

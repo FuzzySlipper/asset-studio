@@ -752,6 +752,7 @@ func (c checker) checkPiece(spec map[string]any, path string) *piece {
 	if len(c.report.Problems) > before {
 		return nil
 	}
+	c.checkPieceConnectivity(rows, legend, path)
 	return out
 }
 

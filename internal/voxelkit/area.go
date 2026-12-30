@@ -242,29 +242,237 @@ func (d *Document) AreaBudgets() []AreaBudget {
 
 func (d *Document) checkAreas(report *Report) {
 	for _, area := range d.Areas {
-		b, ok := d.ComputeAreaBudget(area)
+		if b, ok := d.ComputeAreaBudget(area); ok {
+			ramGB := b.EstimatedRAMMB / 1024.0
+			switch b.Status {
+			case "error":
+				report.Problems = append(report.Problems, Problem{
+					File: b.File,
+					Path: b.Path,
+					Message: fmt.Sprintf(
+						"Area '%s' VoxelField requires %d slots (%.1f%% of .NET Array.MaxLength %d, ~%.1f GB RAM) — exceeds flat-array cap; reduce dimensions (%dx%d), resolution (%d), detail (%d), or ceiling (%d).",
+						b.ID, b.Slots, b.PercentOfMax, b.MaxSlots, ramGB, b.Cols, b.Rows, b.Resolution, b.Detail, b.Ceiling,
+					),
+				})
+			case "warning":
+				report.Warnings = append(report.Warnings, Problem{
+					File: b.File,
+					Path: b.Path,
+					Message: fmt.Sprintf(
+						"Area '%s' VoxelField requires %d slots (%.1f%% of .NET Array.MaxLength %d, ~%.1f GB RAM) — approaching flat-array cap (%dx%d, res %d, detail %d, ceiling %d).",
+						b.ID, b.Slots, b.PercentOfMax, b.MaxSlots, ramGB, b.Cols, b.Rows, b.Resolution, b.Detail, b.Ceiling,
+					),
+				})
+			}
+		}
+		d.checkAreaPieces(area, report)
+	}
+}
+
+// checkAreaPieces validates hand-placed pieces[] height bounds against [0, ceiling * detail]
+// and flags unexpected overlaps with base/top bands when referencing a voxel_kit or tileset.
+func (d *Document) checkAreaPieces(area Area, report *Report) {
+	piecesList, ok := area.Voxels["pieces"].([]any)
+	piecesPath := area.Where + ".voxels.pieces"
+	if !ok {
+		piecesList, ok = area.JSON["pieces"].([]any)
+		piecesPath = area.Where + ".pieces"
+	}
+	if !ok || len(piecesList) == 0 {
+		return
+	}
+
+	filePath := ""
+	if area.File >= 0 && area.File < len(d.Files) {
+		filePath = d.Files[area.File].Path
+	}
+
+	// Resolve referenced tileset and/or voxel_kit.
+	var tsWhole map[string]any
+	if tsName := text(area.Voxels["tileset"]); tsName != "" {
+		if tsDef := d.find(kindTileset, tsName); tsDef != nil {
+			tsWhole = d.Whole(*tsDef)
+		}
+	}
+	var kitDef *Definition
+	kitName := text(area.Voxels["kit"])
+	if kitName == "" && tsWhole != nil {
+		kitName = text(tsWhole["kit"])
+	}
+	if kitName != "" {
+		kitDef = d.find(kindKit, kitName)
+	} else if len(d.Kits) == 1 {
+		kitDef = &d.Kits[0]
+	}
+	var kitWhole map[string]any
+	var kitPieces map[string]any
+	if kitDef != nil {
+		kitWhole = d.Whole(*kitDef)
+		kitPieces, _ = kitWhole["pieces"].(map[string]any)
+	}
+
+	resolution, hasRes := intField(area.Voxels, "resolution")
+	if !hasRes || resolution <= 0 {
+		if kitWhole != nil {
+			resolution = resolutionOf(kitWhole)
+		}
+		if resolution <= 0 {
+			resolution = 8
+		}
+	}
+	detail, hasDetail := intField(area.Voxels, "detail")
+	if !hasDetail || detail <= 0 {
+		detail = 1
+	}
+	ceiling, hasCeiling := intField(area.Voxels, "ceiling")
+	if !hasCeiling || ceiling <= 0 {
+		ceiling, hasCeiling = intField(area.JSON, "ceiling")
+	}
+	if !hasCeiling || ceiling <= 0 {
+		ceiling = resolution
+	}
+	maxHeight := ceiling * detail
+
+	pieceHeightOf := func(name string) (int, bool) {
+		if kitPieces == nil || name == "" {
+			return 0, false
+		}
+		spec, ok := kitPieces[name].(map[string]any)
+		if !ok {
+			return 0, false
+		}
+		if sz, ok := pairField(spec, "size"); ok && sz[1] > 0 {
+			return sz[1], true
+		}
+		if rows, ok := stringList(spec["rows"]); ok && len(rows) > 0 {
+			return len(rows), true
+		}
+		return 0, false
+	}
+
+	// Determine base and top band heights from companion tileset and/or kit style bands.
+	tsBaseH, tsTopH := 0, 0
+	var tsBasePiece, tsTopPiece string
+	if tsWhole != nil {
+		if bp := text(tsWhole["base"]); bp != "" {
+			tsBasePiece = bp
+			if h, ok := pieceHeightOf(bp); ok && h > tsBaseH {
+				tsBaseH = h
+			}
+		}
+		if tp := text(tsWhole["top"]); tp != "" {
+			tsTopPiece = tp
+			if h, ok := pieceHeightOf(tp); ok && h > tsTopH {
+				tsTopH = h
+			}
+		}
+	}
+	bandsForStyle := func(styleName string) (baseH, topH int, basePiece, topPiece string) {
+		baseH, topH, basePiece, topPiece = tsBaseH, tsTopH, tsBasePiece, tsTopPiece
+		if kitWhole == nil {
+			return
+		}
+		styles, _ := kitWhole["styles"].(map[string]any)
+		if styleName == "" {
+			styleName = text(area.Voxels["style"])
+		}
+		if styleName == "" && len(styles) == 1 {
+			styleName = names(styles)[0]
+		}
+		if styleObj, ok := styles[styleName].(map[string]any); ok {
+			if rawBands, ok := styleObj["bands"].([]any); ok {
+				for _, item := range rawBands {
+					band, _ := item.(map[string]any)
+					bp := text(band["piece"])
+					bh, ok := pieceHeightOf(bp)
+					if !ok {
+						continue
+					}
+					at, _ := intField(band, "at")
+					if at == 0 && bh > baseH {
+						baseH = bh
+						basePiece = bp
+					} else if at < 0 && -at > topH {
+						topH = -at
+						topPiece = bp
+					}
+				}
+			}
+		}
+		return
+	}
+
+	for i, item := range piecesList {
+		entry, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		ramGB := b.EstimatedRAMMB / 1024.0
-		switch b.Status {
-		case "error":
+		entryPath := fmt.Sprintf("%s[%d]", piecesPath, i)
+		pName := text(entry["piece"])
+		if pName == "" {
+			continue
+		}
+		pieceH := 1
+		if kitPieces != nil {
+			h, known := pieceHeightOf(pName)
+			if !known {
+				report.Problems = append(report.Problems, Problem{
+					File:    filePath,
+					Path:    entryPath + ".piece",
+					Message: fmt.Sprintf("Placed piece '%s' is not defined in kit '%s'.", pName, kitDef.ID),
+				})
+				continue
+			}
+			pieceH = h
+		}
+		if explicitH, ok := intField(entry, "tall"); ok && explicitH > 0 {
+			pieceH = explicitH
+		} else if sz, ok := pairField(entry, "size"); ok && sz[1] > 0 {
+			pieceH = sz[1]
+		}
+		hVal := 0
+		if _, hasHeight := entry["height"]; hasHeight {
+			var okH bool
+			hVal, okH = intField(entry, "height")
+			if !okH {
+				report.Problems = append(report.Problems, Problem{
+					File:    filePath,
+					Path:    entryPath + ".height",
+					Message: fmt.Sprintf("Placed piece '%s' height must be a whole number.", pName),
+				})
+				continue
+			}
+		}
+		top := hVal + pieceH
+		if hVal < 0 {
 			report.Problems = append(report.Problems, Problem{
-				File: b.File,
-				Path: b.Path,
-				Message: fmt.Sprintf(
-					"Area '%s' VoxelField requires %d slots (%.1f%% of .NET Array.MaxLength %d, ~%.1f GB RAM) — exceeds flat-array cap; reduce dimensions (%dx%d), resolution (%d), detail (%d), or ceiling (%d).",
-					b.ID, b.Slots, b.PercentOfMax, b.MaxSlots, ramGB, b.Cols, b.Rows, b.Resolution, b.Detail, b.Ceiling,
-				),
+				File:    filePath,
+				Path:    entryPath + ".height",
+				Message: fmt.Sprintf("Placed piece '%s' has negative height %d (must be within [0, %d]).", pName, hVal, maxHeight),
 			})
-		case "warning":
+			continue
+		}
+		if top > maxHeight {
+			report.Problems = append(report.Problems, Problem{
+				File:    filePath,
+				Path:    entryPath + ".height",
+				Message: fmt.Sprintf("Placed piece '%s' spans [%d..%d] voxels, exceeding area ceiling %d (ceiling %d × detail %d).", pName, hVal, top, maxHeight, ceiling, detail),
+			})
+			continue
+		}
+		baseBandH, topBandH, baseBandPiece, topBandPiece := bandsForStyle(text(entry["style"]))
+		if baseBandH > 0 && hVal < baseBandH && pName != baseBandPiece {
 			report.Warnings = append(report.Warnings, Problem{
-				File: b.File,
-				Path: b.Path,
-				Message: fmt.Sprintf(
-					"Area '%s' VoxelField requires %d slots (%.1f%% of .NET Array.MaxLength %d, ~%.1f GB RAM) — approaching flat-array cap (%dx%d, res %d, detail %d, ceiling %d).",
-					b.ID, b.Slots, b.PercentOfMax, b.MaxSlots, ramGB, b.Cols, b.Rows, b.Resolution, b.Detail, b.Ceiling,
-				),
+				File:    filePath,
+				Path:    entryPath + ".height",
+				Message: fmt.Sprintf("Placed piece '%s' at height %d overlaps base band '%s' [0..%d).", pName, hVal, baseBandPiece, baseBandH),
+			})
+		}
+		if topBandH > 0 && top > maxHeight-topBandH && pName != topBandPiece {
+			report.Warnings = append(report.Warnings, Problem{
+				File:    filePath,
+				Path:    entryPath + ".height",
+				Message: fmt.Sprintf("Placed piece '%s' spanning [%d..%d] overlaps top band '%s' [%d..%d] (ceiling %d - top band %d).", pName, hVal, top, topBandPiece, maxHeight-topBandH, maxHeight, maxHeight, topBandH),
 			})
 		}
 	}

@@ -203,6 +203,17 @@ func (l lookup) folder(dir string, away bool) error {
 	if err != nil {
 		return err
 	}
+	inBeside := make(map[string]bool, len(beside))
+	for _, p := range beside {
+		inBeside[p] = true
+	}
+	for path := range l.given {
+		if !inBeside[path] && filepath.Dir(path) == dir && strings.HasSuffix(path, ".json") {
+			beside = append(beside, path)
+			inBeside[path] = true
+		}
+	}
+	sort.Strings(beside)
 	type held struct {
 		file        File
 		definitions []map[string]any

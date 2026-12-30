@@ -747,3 +747,157 @@ func TestVoxelSynthReliefAndValidateBudgetStrictCLI(t *testing.T) {
 		t.Fatalf("expected overflow area to report problems, got %+v", vOver)
 	}
 }
+
+func TestVoxelScaleKitAndAreaPieceValidationCLI(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+
+	runJSON := func(wantOK bool, args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"voxel"}, append(args, "--json")...)...)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != wantOK {
+			t.Fatalf("voxel %v: err=%v wantOK=%v\n%s", args, err, wantOK, out)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatalf("voxel %v JSON: %v\n%s", args, err, out)
+		}
+		return doc
+	}
+
+	// Write a 64-res kit with a lantern bracket, doorway frame, plinth/cornice bands, and floor tile.
+	tileRow := strings.Repeat("#", 64)
+	tileRows := make([]string, 64)
+	for i := range tileRows {
+		tileRows[i] = tileRow
+	}
+	lanternRows := []string{"P#####  ", "PAAAA#  "}
+	for i := 0; i < 21; i++ {
+		lanternRows = append(lanternRows, "     S  ")
+	}
+	lanternRows = append(lanternRows, "    LLL ", "    LGL ", "    LLL ")
+
+	kitPayload := []any{
+		map[string]any{
+			"type": "surface_set",
+			"id":   "w7_set",
+			"surfaces": map[string]any{
+				"stone": map[string]any{"color": "#8b857b"},
+				"trim":  map[string]any{"color": "#6f6960"},
+				"iron":  map[string]any{"color": "#2f3238"},
+				"glow":  map[string]any{"color": "#ffd98c"},
+			},
+		},
+		map[string]any{
+			"type":       "voxel_kit",
+			"id":         "w7_town_64",
+			"surfaces":   "w7_set",
+			"resolution": 64,
+			"materials":  map[string]any{"main": "stone"},
+			"pieces": map[string]any{
+				"plinth": map[string]any{
+					"rows": []string{"####", "####", "####", "####"},
+					"legend": map[string]any{"#": []any{map[string]any{"from": 0, "to": 2, "surface": "trim"}}},
+					"repeat": map[string]any{"columns": []int{1, 2}},
+				},
+				"cornice": map[string]any{
+					"rows": []string{"####", "####", "####", "####"},
+					"legend": map[string]any{"#": []any{map[string]any{"from": 0, "to": 2, "surface": "trim"}}},
+					"repeat": map[string]any{"columns": []int{1, 2}},
+				},
+				"town_window": map[string]any{
+					"rows": []string{"########", "#......#", "#......#", "########", "#......#", "#......#", "########", "########"},
+					"legend": map[string]any{
+						"#": []any{map[string]any{"from": 0, "to": 2, "surface": "iron"}},
+						".": []any{map[string]any{"from": -2, "to": 0}},
+					},
+				},
+				"lantern": map[string]any{
+					"rows": lanternRows,
+					"legend": map[string]any{
+						"P": []any{map[string]any{"from": 0, "to": 2, "surface": "iron"}},
+						"#": []any{map[string]any{"from": 0, "to": 4, "surface": "iron"}},
+						"A": []any{map[string]any{"from": 1, "to": 4, "surface": "iron"}},
+						"S": []any{map[string]any{"from": 2, "to": 4, "surface": "iron"}},
+						"L": []any{map[string]any{"from": 1, "to": 5, "surface": "iron"}},
+						"G": []any{map[string]any{"from": 2, "to": 4, "surface": "glow"}},
+					},
+					"light": map[string]any{"at": []int{5, len(lanternRows) - 2}, "out": 4},
+				},
+				"door_frame": map[string]any{
+					"rows":   []string{"########", "########", "##    ##", "##    ##", "##    ##"},
+					"legend": map[string]any{"#": []any{map[string]any{"from": 0, "to": 2, "surface": "trim"}}},
+					"repeat": map[string]any{"columns": []int{2, 5}, "rows": []int{2, 4}},
+				},
+				"floor_tile": map[string]any{
+					"rows":   tileRows,
+					"legend": map[string]any{"#": []any{map[string]any{"from": 0, "to": 1, "surface": "stone"}}},
+				},
+			},
+			"styles": map[string]any{
+				"street": map[string]any{
+					"bands": []any{
+						map[string]any{"id": "base", "piece": "plinth", "at": 0},
+						map[string]any{"id": "top", "piece": "cornice", "at": -4},
+					},
+					"panel_width": 16,
+					"doorway":     map[string]any{"frame": "door_frame"},
+					"floor": map[string]any{
+						"rows":  []string{"."},
+						"tiles": map[string]any{".": []any{map[string]any{"piece": "floor_tile", "weight": 1}}},
+					},
+				},
+			},
+		},
+	}
+	kitBytes, err := json.MarshalIndent(kitPayload, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at("w7_town_64.json"), kitBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Scale 64 -> 80 and verify strict validation passes cleanly with 0 problems & 0 warnings.
+	sc80 := runJSON(true, "scale-kit", at("w7_town_64.json"), "--kit", "w7_town_64", "--to-resolution", "80", "--new-id", "w7_town_80", "--out", at("w7_town_80.json"))
+	if sc80["ok"] != true {
+		t.Fatalf("scale-kit 64->80 not ok: %+v", sc80)
+	}
+	v80 := runJSON(true, "validate", "--strict", at("w7_town_80.json"))
+	if v80["ok"] != true {
+		t.Fatalf("validate --strict failed on scaled 80-res kit: %+v", v80)
+	}
+
+	// 2. Scale 64 -> 24 downscale and verify strict validation also passes cleanly.
+	sc24 := runJSON(true, "scale-kit", at("w7_town_64.json"), "--to-resolution", "24", "--out", at("w7_town_24.json"))
+	if sc24["ok"] != true {
+		t.Fatalf("scale-kit 64->24 not ok: %+v", sc24)
+	}
+	v24 := runJSON(true, "validate", "--strict", at("w7_town_24.json"))
+	if v24["ok"] != true {
+		t.Fatalf("validate --strict failed on scaled 24-res kit: %+v", v24)
+	}
+
+	// 3. Validate an area with an out-of-bounds piece height (fails) vs clean height (passes).
+	badArea := `{"type":"area","id":"bad_plaza","cols":12,"rows":12,"voxels":{"kit":"w7_town_64","style":"street","resolution":64,"detail":1,"ceiling":64,"pieces":[{"piece":"town_window","height":60}]}}`
+	if err := os.WriteFile(at("bad_area.json"), []byte(badArea), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vBad := runJSON(false, "validate", at("bad_area.json"))
+	if probs, _ := vBad["problems"].([]any); len(probs) == 0 {
+		t.Fatalf("expected out-of-bounds area piece height problem, got %+v", vBad)
+	}
+
+	goodArea := `{"type":"area","id":"good_plaza","cols":12,"rows":12,"voxels":{"kit":"w7_town_64","style":"street","resolution":64,"detail":1,"ceiling":64,"pieces":[{"piece":"town_window","height":18}]}}`
+	if err := os.WriteFile(at("good_area.json"), []byte(goodArea), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vGood := runJSON(true, "validate", "--strict", at("good_area.json"))
+	if vGood["ok"] != true {
+		t.Fatalf("expected valid area piece placement to pass --strict, got %+v", vGood)
+	}
+}

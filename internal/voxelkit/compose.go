@@ -106,6 +106,17 @@ func (d *Document) lacking() []reference {
 			follow([]reference{{kindSet, shapes.Surfaces}})
 		}
 	}
+	for _, area := range d.Areas {
+		if kit := text(area.Voxels["kit"]); kit != "" {
+			follow([]reference{{kindKit, kit}})
+		}
+		if ts := text(area.Voxels["tileset"]); ts != "" {
+			follow([]reference{{kindTileset, ts}})
+		}
+		if surf := text(area.Voxels["surfaces"]); surf != "" {
+			follow([]reference{{kindSet, surf}})
+		}
+	}
 	return out
 }
 
