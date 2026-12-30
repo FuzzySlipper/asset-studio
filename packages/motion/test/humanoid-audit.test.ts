@@ -357,8 +357,73 @@ describe('Step 1 humanoid audit calibration & foundry schemas', () => {
       badIssues,
     );
     expect(badMetrics.foot.maxFootSlideMmPerSec).toBeGreaterThan(200);
+    expect(badMetrics.foot.maxStanceDriftMm).toBeGreaterThan(100);
     expect(badIssues.some((i) => i.code === 'humanoid-foot-slide' && i.severity === 'error')).toBe(true);
     expect(badIssues.some((i) => i.code === 'humanoid-jitter-pop' && i.severity === 'error')).toBe(true);
+  });
+
+  it('tracks separate per-zone drift anchors across heel->forefoot->toe roll without false boot-length drift', () => {
+    const { root, mesh } = buildSkinnedHumanoidFixture();
+    const duration = 1.0;
+    const n = 31;
+    const times = Array.from({ length: n }, (_, i) => (i / (n - 1)) * duration);
+
+    // Roll a truly stationary boot through heel-strike -> flat-foot -> toe-roll:
+    // - t in [0, 0.25]: foot pitches -20 deg -> 0 while pelvis compensates around the heel pivot
+    //   so the heel vertex stays fixed on y=0.004, z=-0.04 while forefoot & toe descend to flat.
+    // - t in [0.25, 0.70]: flat stance (all 3 zones grounded, 0 motion).
+    // - t in [0.70, 1.00]: heel lifts (+14 deg foot pitch, -14 deg ball counter-rotation) while
+    //   pelvis compensates around the ball pivot so the toe remains fixed on the ground.
+    const heelOffsetFromAnkle = new Vector3(0, -0.076, -0.04);
+    const ballOffsetFromAnkle = new Vector3(0, -0.06, 0.12);
+    const pitchAt = (t: number): number => {
+      if (t < 0.25) return -0.35 * (1 - t / 0.25);
+      if (t > 0.7) return 0.25 * ((t - 0.7) / 0.3);
+      return 0;
+    };
+
+    const pelvisPosVals: number[] = [];
+    for (const t of times) {
+      const pitch = pitchAt(t);
+      const q = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), pitch);
+      const pivot = t < 0.25 ? heelOffsetFromAnkle : ballOffsetFromAnkle;
+      const rotated = pivot.clone().applyQuaternion(q);
+      const comp = pivot.clone().sub(rotated);
+      pelvisPosVals.push(comp.x, 0.95 + comp.y, comp.z);
+    }
+
+    const clip = new AnimationClip('HeelToFlatRoll', duration, [
+      new VectorKeyframeTrack('pelvis.position', times, pelvisPosVals),
+      // Lift left leg off the floor so only the rolling right boot is measured in stance
+      makeQuatTrack('calf_l', times, () =>
+        new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 0.7),
+      ),
+      makeQuatTrack('foot_r', times, (t) =>
+        new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), pitchAt(t)),
+      ),
+      makeQuatTrack('ball_r', times, (t) => {
+        const counter = t > 0.7 ? -pitchAt(t) : 0;
+        return new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), counter);
+      }),
+    ]);
+
+    const issues: AuditIssue[] = [];
+    const metrics = auditHumanoidClip(
+      {
+        clip,
+        scene: root,
+        skinnedMeshes: [mesh],
+        restoreSceneRest: () => {},
+        fps: 30,
+        loopChecked: false,
+      },
+      issues,
+    );
+
+    // Before per-zone anchors, switching refZone from heel (z=-0.04) to forefoot (z=+0.07) or toe
+    // (z=+0.21) reported 110-250 mm of phantom drift even though the grounded sole stayed fixed.
+    expect(metrics.foot.maxStanceDriftMm).toBeLessThan(10);
+    expect(metrics.foot.maxFootSlideMmPerSec).toBeLessThan(20);
   });
 
   it('computes 4-stage drift attribution isolating exactly which stage introduced error', () => {

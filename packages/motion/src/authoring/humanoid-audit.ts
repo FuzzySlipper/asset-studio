@@ -870,10 +870,14 @@ export function auditHumanoidClip(
     let activeZoneCounts: Record<ZoneKey, number> = { heel: 0, forefoot: 0, toe: 0 };
     let activeMaxSlide = 0;
     let activeMinH = Infinity;
-    let stanceAnchorX = 0;
-    let stanceAnchorZ = 0;
-    let stanceCumTravelX = 0;
-    let stanceCumTravelZ = 0;
+    let zoneAnchor: Record<
+      ZoneKey,
+      { x: number; z: number; cumTravelX: number; cumTravelZ: number } | null
+    > = {
+      heel: null,
+      forefoot: null,
+      toe: null,
+    };
 
     const flushStance = (endIdx: number) => {
       if (activeStart < 0) return;
@@ -900,6 +904,7 @@ export function auditHumanoidClip(
       activeZoneCounts = { heel: 0, forefoot: 0, toe: 0 };
       activeMaxSlide = 0;
       activeMinH = Infinity;
+      zoneAnchor = { heel: null, forefoot: null, toe: null };
     };
 
     for (let f = 0; f < frameCount; f++) {
@@ -938,6 +943,11 @@ export function auditHumanoidClip(
       const heelP = isPlantedZone('heel');
       const foreP = isPlantedZone('forefoot');
       const toeP = isPlantedZone('toe');
+      const plantedMap: Record<ZoneKey, boolean> = {
+        heel: heelP,
+        forefoot: foreP,
+        toe: toeP,
+      };
       const anyFlatPlanted = heelP || foreP || toeP;
       const anyContact =
         anyFlatPlanted ||
@@ -945,27 +955,29 @@ export function auditHumanoidClip(
 
       if (anyContact) {
         const refZone: ZoneKey = foreP ? 'forefoot' : heelP ? 'heel' : 'toe';
-        const refCur = zoneFrameMin[side][refZone][f]!;
         if (activeStart < 0) {
           activeStart = f;
-          stanceAnchorX = refCur.pos.x;
-          stanceAnchorZ = refCur.pos.z;
-          stanceCumTravelX = 0;
-          stanceCumTravelZ = 0;
-        } else {
-          stanceCumTravelX += travelVx * dt;
-          stanceCumTravelZ += travelVz * dt;
         }
         activeZoneCounts[refZone]++;
         const hMm = Math.min(heelUpM, foreUpM, toeUpM) * 1000;
         if (hMm < activeMinH) activeMinH = hMm;
 
-        // Measure slip only on flat-planted frames (never penalize rolling toe-off as sliding)
-        if (anyFlatPlanted && f > 0) {
-          const prev = zoneFrameMin[side][refZone][f - 1];
-          if (prev && prev.pos.y <= contactYThresholdM) {
-            const vx = (refCur.pos.x - prev.pos.x) / dt + travelVx;
-            const vz = (refCur.pos.z - prev.pos.z) / dt + travelVz;
+        // Measure slip only on a material zone that was already flat-planted on frame f-1
+        // (avoids penalizing rolling toe-off or the pre-touchdown landing transition).
+        const slipZone: ZoneKey | null =
+          foreP && zoneAnchor.forefoot
+            ? 'forefoot'
+            : heelP && zoneAnchor.heel
+              ? 'heel'
+              : toeP && zoneAnchor.toe
+                ? 'toe'
+                : null;
+        if (slipZone && f > 0) {
+          const cur = zoneFrameMin[side][slipZone][f];
+          const prev = zoneFrameMin[side][slipZone][f - 1];
+          if (cur && prev) {
+            const vx = (cur.pos.x - prev.pos.x) / dt + travelVx;
+            const vz = (cur.pos.z - prev.pos.z) / dt + travelVz;
             const slipMmS = Math.hypot(vx, vz) * 1000;
             slipSamplesMmPerSec.push(slipMmS);
             if (slipMmS > activeMaxSlide) activeMaxSlide = slipMmS;
@@ -973,15 +985,37 @@ export function auditHumanoidClip(
               maxSlideMmPerSec = slipMmS;
               worstSlideTimeSec = r3(times[f]);
               worstSlideSide = side;
-              worstSlideZone = refZone;
+              worstSlideZone = slipZone;
             }
           }
-          const driftMm =
-            Math.hypot(
-              refCur.pos.x + stanceCumTravelX - stanceAnchorX,
-              refCur.pos.z + stanceCumTravelZ - stanceAnchorZ,
-            ) * 1000;
-          if (driftMm > maxStanceDriftMm) maxStanceDriftMm = driftMm;
+        }
+
+        // Maintain separate material drift anchors per zone (`heel` / `forefoot` / `toe`)
+        // so natural `heel -> forefoot -> toe` transitions never measure boot length as drift.
+        for (const z of ZONES) {
+          const zCur = zoneFrameMin[side][z][f];
+          if (plantedMap[z] && zCur) {
+            const anc = zoneAnchor[z];
+            if (!anc) {
+              zoneAnchor[z] = {
+                x: zCur.pos.x,
+                z: zCur.pos.z,
+                cumTravelX: 0,
+                cumTravelZ: 0,
+              };
+            } else {
+              anc.cumTravelX += travelVx * dt;
+              anc.cumTravelZ += travelVz * dt;
+              const driftMm =
+                Math.hypot(
+                  zCur.pos.x + anc.cumTravelX - anc.x,
+                  zCur.pos.z + anc.cumTravelZ - anc.z,
+                ) * 1000;
+              if (driftMm > maxStanceDriftMm) maxStanceDriftMm = driftMm;
+            }
+          } else {
+            zoneAnchor[z] = null;
+          }
         }
       } else {
         flushStance(Math.max(0, f - 1));
