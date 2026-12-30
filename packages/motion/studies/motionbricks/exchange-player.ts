@@ -2,14 +2,16 @@ import * as T from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { marketLane } from './market-lane.ts';
 import { commonRoom, timber } from './common-room.ts';
-import { service } from './table.ts';
+import { service, drinkingCup } from './table.ts';
 import { woodenChair } from './wooden-chair.ts';
 import { liquidTrack } from './drink-export.ts';
-import { layout, placements, sides, trials, type ExchangeTake } from './exchange.ts';
+import { ramp, layout, placements, sides, trials, type ExchangeTake } from './exchange.ts';
 
 type Entry = { spec: ExchangeTake; clips: { name: string; data: string }[][] };
 declare const exchangeBank: { bodies: Record<string, string>; takes: Record<string, Entry> };
+const standing = !!Object.values(exchangeBank.takes)[0].spec.passing;
 async function unpack(data: string) {
   const bytes = Uint8Array.from(atob(data), (v) => v.charCodeAt(0));
   return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
@@ -19,27 +21,33 @@ async function unpack(data: string) {
 async function assemble({ spec, clips }: Entry) {
   const set = new T.Scene(),
     loader = new GLTFLoader(),
-    grain = timber(1, 1);
+    grain = spec.passing ? null : timber(1, 1);
   const times = spec.frames.map((_, i) => i / spec.fps);
   const tracks: T.KeyframeTrack[] = [];
   for (const [k, { id }] of spec.actors.entries()) {
     const role = sides[k],
       prefix = role + '_';
     const { scene: body } = await loader.parseAsync(await unpack(exchangeBank.bodies[id]), '');
-    const seat = placements[k],
+    const placement = spec.passing?.stops[k] ?? placements[k],
       group = new T.Group();
     group.name = role;
-    group.position.set(seat.x, 0, seat.z);
-    group.rotation.y = seat.yaw;
-    const chair = woodenChair(0.45, layout);
-    chair.traverse((o) => {
-      if (o instanceof T.Mesh) o.material.map = grain;
-    });
+    group.position.set(placement.x, 0, placement.z);
+    group.rotation.y = placement.yaw;
+    if (!spec.passing) {
+      const chair = woodenChair(0.45, layout);
+      chair.traverse((o) => {
+        if (o instanceof T.Mesh) o.material.map = grain;
+      });
+      group.add(chair);
+    }
     body.traverse((o) => {
       if (o.name) o.name = prefix + o.name;
+      // A skinned bound cached on the first approach frame omits the
+      // entire stop and departure. The study always shows both walkers.
+      if (spec.passing && o instanceof T.SkinnedMesh) o.frustumCulled = false;
       if (o instanceof T.Mesh) o.castShadow = o.receiveShadow = true;
     });
-    group.add(body, chair);
+    group.add(body);
     set.add(group);
     const motion = await Promise.all(
       clips[k].map(async ({ name, data }) => {
@@ -61,9 +69,12 @@ async function assemble({ spec, clips }: Entry) {
       }
     }
   }
-  const { prop, liquid, bowl } = service(set, layout);
-  bowl.position.set(0.015, 0.002, 0.18);
-  bowl.scale.setScalar(0.78);
+  const serving = spec.passing ? drinkingCup(set, layout) : service(set, layout);
+  if ('bowl' in serving) {
+    serving.bowl.position.set(0.015, 0.002, 0.18);
+    serving.bowl.scale.setScalar(0.78);
+  }
+  const { prop, liquid } = serving;
   const up = new T.Vector3(),
     inverse = new T.Quaternion();
   const levels = spec.frames.flatMap((f) => {
@@ -115,7 +126,21 @@ const daylight = new T.DirectionalLight(0xffebbc, 1.14);
 daylight.position.set(-2, 1.65, -2.4);
 scene.background = new T.Color(0x36464a);
 scene.fog = new T.FogExp2(0x4d4540, 0.083);
-scene.add(commonRoom(), key, fill, daylight, new T.HemisphereLight(0xfff5e7, 0xb5ced1, 1.78));
+if (standing) {
+  key.position.set(3.5, 6.4, 3.35);
+  Object.assign(key.shadow.camera, { left: -3.75, right: 3.75, top: 3.75, bottom: -3.75 });
+  key.shadow.camera.updateProjectionMatrix();
+  key.intensity = 2.7;
+  scene.background = new T.Color(0xbcd4d6);
+  scene.fog = new T.FogExp2(0xd6c7ac, 0.064);
+}
+scene.add(
+  standing ? marketLane() : commonRoom(),
+  key,
+  fill,
+  daylight,
+  new T.HemisphereLight(0xfff5e7, 0xb5ced1, 1.78),
+);
 // The far fingertips disappear behind the beaker in the front shot.
 // These two cameras sample the same posed scene on a single clock.
 const reverse = camera.clone();
@@ -154,6 +179,48 @@ function resize() {
   camera.updateProjectionMatrix();
   render();
 }
+function frameWalk(t: number) {
+  const end = spec?.events.find((e) => e.name === 'retract')?.time ?? 5;
+  const close = ramp(t, 0.33, 2.87) * (1 - ramp(t, end - 0.13, end + 1.51));
+  const y = spec?.passing?.meeting[1] ?? 1.2;
+  controls.target.set(0, 0.87 + close * (y + 0.1 - 0.87), 0);
+  const distance = 6.05 - 3.32 * close + (spec?.timing === 'late' ? 1.34 * (1 - ramp(t, 0, 2)) : 0);
+  const transfer = spec?.events.find((e) => e.name === 'transfer')?.time;
+  // Show the far arm closing and carrying. From the approach camera
+  // the cup itself hides the receiver's grip. Full walk stays uncut.
+  if (transfer !== undefined && t >= transfer - 0.2 && t < transfer + 1.7) {
+    frameReceiver();
+    return;
+  }
+  const angle = 0.34 + 0.43 * close;
+  camera.position.set(-distance * Math.sin(angle), 1.61 + 0.04 * close, distance * Math.cos(angle));
+  camera.lookAt(controls.target);
+}
+// Follow the actual scene node, including through the restart. A
+// camera fixed to the meeting point loses the far hand as it leaves.
+function trackCup() {
+  const cup = current.getObjectByName('DrinkingCup')!;
+  const point = cup.position;
+  camera.position.set(point.x - 0.47, point.y + 0.16, point.z + 0.71);
+  camera.lookAt(point);
+  // At the crossing, put the inspection lens inside the gap between
+  // the two lanes. Keep magnification as the other torso passes behind it.
+  const pass = spec.events.find((e) => e.name === 'pass')!.time;
+  const narrow = ramp(time, pass - 0.77, pass - 0.27) * (1 - ramp(time, pass + 0.06, pass + 0.58));
+  const z = 1 - 0.73 * narrow;
+  reverse.zoom = z;
+  reverse.position.set(point.x + 0.45 * z, point.y + 0.245 * z, point.z - 0.91 * z);
+  reverse.lookAt(point);
+  if (views.value === 'carry') frameReceiver();
+}
+function frameReceiver() {
+  const point = current.getObjectByName('DrinkingCup')!.position;
+  const target = current.getObjectByName('receiver_pelvis')!.getWorldPosition(new T.Vector3());
+  target.addScaledVector(point.clone().sub(target).clampLength(0, 0.6), 0.55);
+  target.y += 0.23;
+  camera.position.set(target.x + 0.62, target.y + 0.69, target.z - 2.0);
+  camera.lookAt(target);
+}
 function view(name: string) {
   views.value = name;
   controls.target.set(0, 0.98, 0.02);
@@ -174,8 +241,40 @@ function view(name: string) {
     controls.target.set(0, 0.72, 0.02);
     camera.position.set(-1.28, 1.76, 3.76);
   }
-  controls.enabled = name !== 'split';
+  if (standing) {
+    const y = spec?.passing?.meeting[1] ?? 1.2;
+    reverse.position.set(0.45, y + 0.245, -0.91);
+    reverse.lookAt(0, y, 0);
+    controls.target.set(0, y, 0);
+    switch (name) {
+      case 'detail':
+      case 'split':
+        camera.position.set(-0.47, y + 0.105, 0.71);
+        break;
+      case 'reverse':
+        camera.position.copy(reverse.position);
+        break;
+      case 'over':
+        camera.position.set(-0.33, 2.87, 0.36);
+        break;
+      case 'feet':
+        controls.target.set(0, 0.27, 0);
+        camera.position.set(-1.51, 0.71, 2.6);
+        break;
+      case 'room':
+        controls.target.set(0, 0.89, 0);
+        camera.position.set(-1.1, 1.67, spec?.timing === 'late' ? 7.65 : 6.72);
+        break;
+      default:
+        frameWalk(0);
+    }
+  }
+  controls.enabled = name !== 'split' && (!standing || (name !== 'wide' && name !== 'carry'));
   controls.update();
+  if (standing && spec) {
+    if (name === 'wide') frameWalk(time);
+    else if (name === 'split' || name === 'carry') trackCup();
+  }
   resize();
 }
 let mixer: T.AnimationMixer, action: T.AnimationAction, spec: ExchangeTake, current: T.Scene;
@@ -193,6 +292,8 @@ function seek(t: number) {
   if (paused) $('toggle').textContent = time >= spec.duration ? 'Replay' : 'Play';
   action.time = Math.min(time, action.getClip().duration);
   mixer.update(0);
+  if (standing && views.value === 'wide') frameWalk(time);
+  if (standing && (views.value === 'carry' || views.value === 'split')) trackCup();
   timeline.value = String(time);
   $('read').textContent = time.toFixed(2) + ' / ' + spec.duration.toFixed(2) + ' s';
   const f = spec.frames[Math.floor(time * spec.fps + 1e-6)];
@@ -202,7 +303,9 @@ function seek(t: number) {
       : f.owner === 'table'
         ? 'On the table'
         : f.owner === 'receiver'
-          ? 'Receiver holds the cup'
+          ? standing
+            ? 'Receiver holds in right hand'
+            : 'Receiver holds the cup'
           : f.phase === 'withdrawn'
             ? 'Giver takes it back'
             : 'Giver holds the cup';
@@ -242,6 +345,8 @@ async function choose(id: string) {
   }
   spec = entry.spec;
   current = set;
+  current.updateMatrixWorld(true);
+  if (standing) view(views.value);
   scene.add(current);
   mixer = new T.AnimationMixer(current);
   action = mixer.clipAction(clip);
@@ -319,8 +424,7 @@ save.onclick = async () => {
   }
 };
 function tick(now: number) {
-  // The cup comes to rest on the opposite side of the table. Let it
-  // stay there until Replay.
+  // A transfer changes the owner or the resting position. Hold the end until Replay.
   if (!paused) {
     seek(time + Math.max(0, Math.min(0.1, (now - stamp) / 1000)) * Number(rate.value));
     if (time >= spec.duration) pause(true);
@@ -330,7 +434,25 @@ function tick(now: number) {
 }
 for (const trial of trials) {
   const id = [trial.a, trial.b, trial.timing].join('_');
-  if (exchangeBank.takes[id]) takes.add(new Option(trial.label, id));
+  const key = standing ? 'standing_' + id : id;
+  if (exchangeBank.takes[key]) takes.add(new Option(trial.label, key));
+}
+if (standing) {
+  document.title = 'Passing on Market Lane';
+  $('title').textContent = document.title;
+  for (const [i, name] of [
+    'Follow the exchange',
+    'Both sides',
+    'Shared grip',
+    'From above',
+    'Reverse angle',
+    'Full walk',
+  ].entries())
+    views.options[i].text = name;
+  views.add(new Option('Footwork', 'feet'));
+  views.add(new Option('Receiver side', 'carry'));
+  for (const [key, { spec }] of Object.entries(exchangeBank.takes))
+    if (spec.timing === 'miss') takes.add(new Option(spec.label, key));
 }
 const controlsDuringLoad = document.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
   'footer button,footer input',

@@ -65,10 +65,18 @@ export type ExchangeFrame = {
   owner: Role | 'table';
   phase: HandoffPhase;
 };
+export type Placement = (typeof placements)[number];
+export type PassingData = {
+  stops: Placement[];
+  meeting: number[];
+  deadline: number;
+  walkers: { arrive: number; leave: number; locks: { side: string; start: number; end: number }[] }[];
+};
 export type ExchangeTake = {
+  passing?: PassingData;
   name: string;
   label: string;
-  timing: Timing;
+  timing: Timing | 'miss';
   fps: number;
   duration: number;
   events: { name: string; time: number }[];
@@ -81,15 +89,13 @@ export function ramp(t: number, a: number, b: number) {
 }
 export const pulse = (t: number, a: number, b: number) =>
   Math.sin(Math.PI * Math.max(0, Math.min(1, (t - a) / (b - a)))) ** 2;
-export function worldPoint(p: V, k: number) {
-  const s = placements[k];
+export function worldPoint(p: V, k: number, s = placements[k]) {
   return p
     .clone()
     .applyQuaternion(yaw(s.yaw))
     .add(new V(s.x, 0, s.z));
 }
-export function localPoint(p: V, k: number) {
-  const s = placements[k];
+export function localPoint(p: V, k: number, s = placements[k]) {
   return p
     .clone()
     .sub(new V(s.x, 0, s.z))

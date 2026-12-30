@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { AnimationMixer, LoopOnce, Quaternion as Q, Vector3 as V, type SkinnedMesh } from 'three';
 import { loadGlbAsset } from '../../src/pack-loader.ts';
+import { walkProbe } from './verify-passing.ts';
 import { tabletopGap } from './drink-station.ts';
 import { layout, sides, finish, home, clock, type ExchangeTake } from './exchange.ts';
 const [dir, filter = '', rate = '120'] = process.argv.slice(2);
@@ -64,11 +65,18 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
   action.play();
   action.paused = true;
   const at = (name: string) => spec.events.find((e) => e.name === name)?.time ?? Infinity;
-  const accepted = spec.timing !== 'decline';
+  const passing = spec.passing;
+  const accepted = spec.timing === 'accept' || spec.timing === 'late';
   const transfer = at('transfer'),
     contact = at('contact'),
     place = at('place');
-  const expectedOrder = accepted ? 'table,giver,receiver,table' : 'table,giver,table';
+  const expectedOrder = passing
+    ? accepted
+      ? 'giver,receiver'
+      : 'giver'
+    : accepted
+      ? 'table,giver,receiver,table'
+      : 'table,giver,table';
   const cup = scene.getObjectByName('DrinkingCup')!;
   const metrics: Record<string, { value: number; time: number; zone?: string }> = {};
   let time = 0;
@@ -76,7 +84,7 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
     if (!metrics[key] || (low ? n < metrics[key].value : n > metrics[key].value))
       metrics[key] = { value: n, time: round(time), zone };
   }
-  const actors = sides.map((role) => {
+  const actors = sides.map((role, k) => {
     const mesh = scene.getObjectByName(role + '_bodyskin') as SkinnedMesh;
     const sk = mesh.skeleton,
       face = scene.getObjectByName(role + '_face') as SkinnedMesh;
@@ -95,6 +103,7 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
       'upperarm_l',
       'lowerarm_l',
       'hand_l',
+      ...(passing ? ['foot_l', 'foot_r', 'calf_r', 'calf_l', 'thigh_r', 'thigh_l'] : []),
     ].map((n) => ({ b: bone(n), q: new Q() }));
     const pts = [...new Set(mesh.geometry.index!.array)].flatMap((i) => {
       const n = sk.bones[mesh.geometry.attributes.skinIndex.getX(i)].name.slice(role.length + 1);
@@ -113,6 +122,7 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
       middle,
       pts,
       fingers,
+      walk: passing ? walkProbe(mesh, role, passing.walkers[k]) : undefined,
       boxes: surface(mesh, fingers),
       anchor: undefined as V | undefined,
       handQ: undefined as Q | undefined,
@@ -143,6 +153,27 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
     inv.copy(q).invert();
     const frame = spec.frames[Math.min(spec.frames.length - 1, Math.floor(time * spec.fps + 1e-6))];
     const overlap = time >= contact && time <= transfer;
+    if (passing) {
+      const giver = actors[0].walk!,
+        receiver = actors[1].walk!;
+      giver.sample(time, record);
+      receiver.sample(time, record);
+      const dx = receiver.x() - giver.x();
+      if (time > at('step out') && Math.abs(dx) < 0.7) {
+        const left = giver.innerEdge(),
+          right = receiver.innerEdge();
+        record('laneClearanceMm', mm(-left - right), undefined, true);
+        record(
+          'passCupClearanceMm',
+          mm((frame.owner === 'giver' ? -p.z - right : p.z - left) - layout.lipRadius),
+          undefined,
+          true,
+        );
+      }
+      if (time >= at('offer') && time <= Math.min(transfer, at('withdrawn')))
+        record('offerExcursionMm', mm(p.distanceTo(v.fromArray(passing.meeting))));
+      if (tick === Math.round(spec.duration * hz)) record('exitSeparationM', -dx);
+    }
     if (tick > 0) {
       velocity.copy(p).sub(before).multiplyScalar(hz);
       record('cupSpeedMps', velocity.length());
@@ -181,8 +212,7 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
       for (const pt of a.pts) {
         const { i, n, p: point, hand } = pt;
         a.mesh.getVertexPosition(i, point).applyMatrix4(a.mesh.matrixWorld);
-        const desk = tabletopGap(point, layout.table);
-        record(role + 'TableMm', mm(desk), n, true);
+        if (!passing) record(role + 'TableMm', mm(tabletopGap(point, layout.table)), n, true);
         if (!hand) continue;
         v.copy(point).sub(p).applyQuaternion(inv);
         const gap = Math.max(Math.hypot(v.x, v.z) - layout.cupRadius, Math.abs(v.y) - layout.cupHeight / 2);
@@ -195,7 +225,7 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
         record(role + 'MaxContactGapMm', mm(Math.max(thumb, finger, palm)));
         if (overlap) record('sharedContactGapMm', mm(Math.max(thumb, finger, palm)), role);
       }
-      if (k === 1 && time >= transfer + 1.92 && time <= transfer + 3.02) {
+      if (!passing && k === 1 && time >= transfer + 1.92 && time <= transfer + 3.02) {
         a.face
           .getVertexPosition(spec.actors[k].lip, v)
           .applyMatrix4(a.face.matrixWorld)
@@ -207,7 +237,7 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
     // Sweep in X, then check the 3D nearest skin vertex pair. Limit to
     // 50 mm so a declined reach needs no quadratic all-pairs search.
     const [left, right] = actors.map((a) => a.fingers.sort((a, b) => a.p.x - b.p.x));
-    if (left[left.length - 1].p.x + bound > right[0].p.x) {
+    if (left[left.length - 1].p.x + bound > right[0].p.x && right[right.length - 1].p.x + bound > left[0].p.x) {
       const distance = lowerBound(actors[0].boxes, actors[1].boxes, bound);
       if (distance < bound) {
         bound = distance;
@@ -232,7 +262,7 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
     owners.join() === expectedOrder &&
     spec.frames.every(({ owner, phase }, i) => {
       const t = i / spec.fps;
-      const expected = t < at('grasp') || t >= place ? 'table' : t < transfer ? 'giver' : 'receiver';
+      const expected = !passing && (t < at('grasp') || t >= place) ? 'table' : t < transfer ? 'giver' : 'receiver';
       return owner === expected && (phase === 'shared') === (t >= contact && t < transfer);
     });
   // Study tolerances are in millimetres. Keep event/ownership checks
@@ -242,18 +272,27 @@ for (const file of readdirSync(dir).filter((s) => s.endsWith('.glb') && s.includ
     oneCup: cups === 1,
     order,
     timing: accepted
-      ? overlapSec >= clock.wait && transfer < clock.deadline
+      ? overlapSec >= clock.wait && transfer < (passing?.deadline ?? clock.deadline)
       : isFinite(at('withdrawn')) && !isFinite(transfer),
-    seated: peak('tableDriftMm') < 0.1,
+    ...(passing
+      ? {
+          handClearance: peak('clothingIntersection') === 0,
+          movement: peak('jointStepDeg') * hz < 720 && peak('cupAccelerationMps2') < 12,
+          stance: !metrics.missingPlant && peak('stopDriftMm') < 1 && peak('plantDriftMm') < 2,
+          floor: peak('floorMm') > -3 && peak('plantedHeightMm') < 4 && peak('bothFeetOffGroundMm') < 5,
+          walkBy: peak('exitSeparationM') > 1.5 && peak('laneClearanceMm') > 0 && peak('passCupClearanceMm') > 0,
+          wait: peak('offerExcursionMm') < 15,
+          withdrawal: accepted || peak('receiverCupMm') > 4,
+        }
+      : { table: peak('tableDriftMm') < 0.1, sip: !accepted || peak('lipRimGapMm') < 2 }),
     clearance:
       actors.every((a) => a.boxes.length > 0) &&
       bound > 0 &&
-      sides.every((r) => peak(r + 'TableMm') >= 0 && peak(r + 'CupMm') >= -1),
+      sides.every((r) => (passing || peak(r + 'TableMm') >= 0) && peak(r + 'CupMm') >= -1),
     grip: sides.every(
       (r) => (!accepted && r === 'receiver') || (peak(r + 'GripDriftMm') < 1 && peak(r + 'MaxContactGapMm') < 4),
     ),
     exchange: !accepted || (peak('sharedContactGapMm') < 4 && peak('switchDeltaVelocityMps') < 0.01),
-    sip: !accepted || peak('lipRimGapMm') < 2,
   };
   for (const m of Object.values(metrics)) m.value = round(m.value);
   reports.push({

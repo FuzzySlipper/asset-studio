@@ -3,28 +3,29 @@ import { timber } from './common-room.ts';
 import type { DrinkStation } from './drink-station.ts';
 import { setExpression, type DrinkTrack } from './cup-track.ts';
 
-export function service(scene: T.Scene, layout: DrinkStation) {
-  const { table, cupHeight, cupRadius, lipRadius, interior } = layout;
+function shape(parent: T.Object3D, geo: T.BufferGeometry, color: number, roughness = 0.65) {
+  const m = new T.Mesh(geo, new T.MeshStandardMaterial({ color, roughness }));
+  m.castShadow = m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+function turned(parent: T.Object3D, profile: number[][], color: number, roughness = 0.65) {
+  return shape(
+    parent,
+    new T.LatheGeometry(
+      profile.map(([x, y]) => new T.Vector2(x, y)),
+      64,
+    ),
+    color,
+    roughness,
+  );
+}
+
+export function drinkingCup(scene: T.Scene, layout: DrinkStation) {
+  const { cupHeight, cupRadius, lipRadius, interior } = layout;
   const prop = new T.Group();
   prop.name = 'DrinkingCup';
   scene.add(prop);
-  function shape(parent: T.Object3D, geo: T.BufferGeometry, color: number, roughness = 0.65) {
-    const m = new T.Mesh(geo, new T.MeshStandardMaterial({ color, roughness }));
-    m.castShadow = m.receiveShadow = true;
-    parent.add(m);
-    return m;
-  }
-  function turned(parent: T.Object3D, profile: number[][], color: number, roughness = 0.65) {
-    return shape(
-      parent,
-      new T.LatheGeometry(
-        profile.map(([x, y]) => new T.Vector2(x, y)),
-        64,
-      ),
-      color,
-      roughness,
-    );
-  }
   function pot(profile: number[][], color: number, roughness = 0.24) {
     const obj = turned(prop, profile, color, roughness);
     obj.position.y = -cupHeight / 2;
@@ -63,6 +64,12 @@ export function service(scene: T.Scene, layout: DrinkStation) {
   const surface = new T.CircleGeometry(interior + 0.00015, 64).rotateX(-Math.PI / 2);
   const liquid = shape(prop, surface, 0x652008, 0.12);
   liquid.name = 'Liquid';
+
+  return { prop, liquid, surface };
+}
+export function service(scene: T.Scene, layout: DrinkStation) {
+  const { table, cupHeight: h } = layout;
+  const { prop, liquid, surface } = drinkingCup(scene, layout);
   const station = new T.Group();
   station.position.set(table.x, table.top, table.z);
   station.name = 'Table';

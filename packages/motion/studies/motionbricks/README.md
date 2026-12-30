@@ -201,6 +201,48 @@ Across all five exported scenes sampled at 120 Hz, the closest sampled arm or ha
 
 The verifier checks the order and timing against ownership annotations, measures arm and hand vertices against analytic furniture and vessel proxies, and bounds the gap between triangles whose vertices are all assigned to the active hands. A positive bound rules out overlap for those triangles at the sample. For efficiency it reports hand separation only within 50 mm. It does not cover every garment, the pedestal, continuous collision between samples, grip force, friction or fluid simulation. The seat layout and reach curves are authored for this station. New bodies need a fitted bank and another audit.
 
+## Standing handoff on Market Lane
+
+Two villagers approach from opposite directions, stop, exchange the cup and pass each other. The recipient walks away carrying it. Start with the MotionBricks CPU install and the four fitted bodies from [Reproduce](#reproduce). Run from this study directory. This bake uses the walk and the upright pose before a sit directly. You can skip generating the chair and seated drink banks.
+
+```sh
+"$ESBUILD" passing-bake.ts --bundle --platform=node --format=esm --outfile="$OUT/passing-bake.mjs"
+node "$OUT/passing-bake.mjs" "$LAB/upstream" "$LAB/runtime" "$PEOPLE" "$RULES" "$OUT/passing"
+node exchange-preview.mjs "$PEOPLE" "$OUT/passing" "$OUT/market-lane.html"
+```
+
+Use a separate output directory for each study. Optionally append a trial substring such as `man_woman_late` to each command that reads or generates takes. Open the HTML locally in a WebGL2 browser. **Follow the exchange** moves in and cuts to the receiver during a successful transfer. The approach angle hides much of the receiving hand behind the cup. **Full walk** holds a wide camera throughout. **Footwork** shows the stop and restart. **Inspect grip** jumps to the first shared grip or the withdrawal and tracks both sides of the cup through departure. **Receiver side** follows the recipient for a closer look. Save each GLB alongside its `*.exchange.json` and run
+
+```sh
+"$ESBUILD" verify-exchange.ts --bundle --platform=node --format=esm --outfile="$OUT/verify-exchange.mjs"
+node "$OUT/verify-exchange.mjs" "$OUT/passing" '' 120 > "$OUT/passing/audit.json"
+jq '.[] | {name,ok,owners,checks,feet:.metrics.plantDriftMm,clearance:.metrics.laneClearanceMm}' "$OUT/passing/audit.json"
+```
+
+The GLB includes both prefixed skeletons and the one cup. The market scenery, lights and cameras belong to the viewer. Play the action once. The actors have passed each other and the cup can have a different owner at the end.
+
+### Motion and timing
+
+- `passing-walk.ts` conditions MotionBricks on two stride phases at 0.84× and 0.98× speed. Each has a generated transition into a stationary pose turned toward the other lane and another into walking. The stand can last until a decision without changing either step speed. The boot solver uses each fitted sole, filters pelvis corrections and keeps the lower of the two soles grounded through heel-to-toe changes. A separate smoothed pelvis trajectory reduces the vertical jolt of the loaded arm at footfall.
+- `passing-bake.ts` places parallel lanes 812 mm apart. [Passing stop planning](../../../../docs/motion/hand-layer.md#planning-a-standing-pass) uses each fitted shoulder, arm length and wrist-to-cup offset to choose a stopping distance. Cup height is the mean raised shoulder height less 166 mm. The giver brings the cup forward. Only after the receiver can support it do the two grips transfer using the [same contact rules](#two-person-cup-handoff) as the seated take.
+- `passing-actor.ts` adds head turns, eye contact, reactions, fingers, reach and retraction. `passing-clearance.ts` measures the dressed body in the walker's horizontal frame and smooths a shoulder adjustment for free hands. Its weight fades to zero before the grip. The verifier checks the final deformed hand edges against the torso and leg triangles separately.
+- The sidecar records placements, the shared target, individual arrivals, departures, flat foot locks, decision, and prop ownership. MotionBricks supplies the body transitions. The interaction is authored with a common clock, measured reach and a kinematic controller. Game code would supply routes, a local floor, interruptions and willingness.
+
+| Trial | Decision | Final carrier |
+| --- | ---: | --- |
+| Man to woman | Transfer at 3.90 s | Woman |
+| Woman arrives later | Transfer at 4.70 s | Woman |
+| Woman declines with an open palm | Cancel at 3.35 s | Man |
+| Keeper to maid | Transfer at 3.90 s | Maid |
+| Woman to man | Transfer at 3.90 s | Man |
+| Receiver stops 340 mm short | Timeout at 4.90 s | Man |
+
+### Standing checks
+
+For the six Chaos takes sampled at 120 Hz, maximum drift of a material sole patch during a marked plant was 0.49 mm, with under 0.001 mm during the stop. The lowest foot sample was 0.41 mm below the floor. The largest gap under both boots was 0.93 mm. During the pass, the smallest gap between the two dressed body meshes projected onto the lane separation axis was 36.8 mm. Wrist drift in the cup frame stayed under 0.071 mm through support and carry. The four completed exchanges had 233 ms of shared grip. The failed reach left over 94 mm between the receiving hand vertices and the cup proxy.
+
+`verify-passing.ts` measures the same sole vertices throughout each supplied flat lock. That drift figure excludes the rest of each step, including rolling contacts. It also checks floor clearance throughout, hand-edge crossings with the sampled body surfaces and projected separation when the pelvises are within 700 mm along the lane during departure. Hair, every possible mesh intersection and continuous collision between samples are outside those checks. The test uses straight level lanes with space to pass. The current body and vessel trajectories are fitted to this setting.
+
 ## Check turn and landing slip
 
 Measure the whole sequence, including the frames before and after the shoe is fully planted. `verify.ts` skins the actual boot vertices at every sample. Each vertex gets its own horizontal origin when it enters a height band and loses that origin when it leaves. The largest displacement of one continuously low vertex anywhere in the take is the drift for that band. This works independently of the predicted labels and the fitted clip's declared locks. The estimator assumes the stationary floor of this study. It cannot establish contact force.

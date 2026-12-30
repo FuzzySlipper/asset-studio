@@ -59,3 +59,31 @@ export function createPropHandoff({ prop, from, to, secureSec, deadlineSec, blen
     },
   };
 }
+
+/** A lane runs along local +Z, with +Y up. Supply the shoulder at the
+ * planned stop and the fitted wrist-to-prop vector in that same frame.
+ * The prop centre lies at (across, height, forward) from the stop. */
+export interface PassingReach {
+  shoulder: { x: number; y: number; z: number };
+  wristToProp: { x: number; y: number; z: number };
+  armLength: number;
+  across: number;
+}
+
+/** Intersect each arm's reach sphere with a straight walking lane.
+ * Return the two stopping distances from the meeting point, leaving
+ * elbow flexion in reserve. An unreachable lane needs a different route. */
+export function planPassingStops(people: readonly [PassingReach, PassingReach], height: number, extension = 0.83) {
+  const stops = people.map(({ shoulder, wristToProp, armLength, across }) => {
+    const dx = across - shoulder.x - wristToProp.x,
+      dy = height - shoulder.y - wristToProp.y;
+    const lateralSquared = dx * dx + dy * dy;
+    const remaining = (armLength * Math.max(0, Math.min(1, extension))) ** 2 - lateralSquared;
+    const rootOffset = shoulder.z + wristToProp.z;
+    const forward = rootOffset + Math.sqrt(Math.max(0, remaining));
+    // A blocked path can leave a walker farther back than planned.
+    const maxForward = rootOffset + Math.sqrt(Math.max(0, armLength ** 2 - lateralSquared));
+    return { forward, maxForward, reachable: remaining >= 0 && forward >= 0 };
+  });
+  return { height, stops, reachable: stops.every((s) => s.reachable) };
+}

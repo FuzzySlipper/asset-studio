@@ -156,6 +156,23 @@ function step(t: number, updateBodies: () => void, cancel: boolean) {
 
 The [two-person cup study](../../packages/motion/studies/motionbricks/README.md#two-person-cup-handoff) includes a skinned grip check, a delayed catch, cancellation and a verifier for the exported scene. This API lives in the TypeScript playback and authoring layer. The existing sequence JSON still addresses a single actor.
 
+### Planning a standing pass
+
+For two people walking in opposite directions, first choose a common prop centre and height. Express each actor's measurements in their own stop frame in metres, with +Z along their lane and +Y up. Measure the shoulder after turning toward the partner. Rotate the fitted wrist-to-prop vector into this same frame. Set `across` to the signed X distance from the lane to the meeting point.
+
+```ts
+import { planPassingStops, type PassingReach } from '@asset-studio/motion';
+
+function plan(giver: PassingReach, receiver: PassingReach, height: number) {
+  const result = planPassingStops([giver, receiver], height);
+  return result.reachable ? result.stops : undefined;
+}
+```
+
+For each lane, stop `forward` metres before the meeting point. The planner uses 83% of available shoulder-to-wrist length by default. This leaves space to bend the elbow. If a walker has to stop earlier, compare their actual remaining distance to `maxForward`, the full extension at that height and lateral offset. A missing intersection calls for a different lane, a lower or higher exchange, or withdrawal. A reachable target still needs the contact check before ownership changes.
+
+The [Market Lane study](../../packages/motion/studies/motionbricks/README.md#standing-handoff-on-market-lane) demonstrates separate approach and departure clocks, an open-palm refusal and a reach that times out. The caller supplies the lane geometry. This function does not handle navigation or obstacles.
+
 ## Between clips
 
 Inspect the source tracks at the seam first. An absent finger channel and a fully keyed return to a generic pose need different treatment.

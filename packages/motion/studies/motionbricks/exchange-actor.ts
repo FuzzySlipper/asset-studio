@@ -13,12 +13,11 @@ import { loadGlbAsset } from '../../src/pack-loader.ts';
 import { blendHandAngles } from '../../src/authoring/hand-layer.ts';
 import { actor } from './fit.ts';
 import { arm, placeArm, pos, turn, world } from './arm.ts';
-import { fitCup } from './cup-grip.ts';
+import { exchangeGrip } from './exchange-grip.ts';
 import { lipLandmark } from './drink.ts';
 import { setExpression } from './cup-track.ts';
 import {
   clock,
-  layout,
   ramp,
   pulse,
   placements,
@@ -43,7 +42,7 @@ export async function participant(
   pack: string,
 ) {
   const body = await actor(resolve(bodies, id + '.glb'), pack);
-  const { mesh, scene, skeleton, hands } = body;
+  const { scene, skeleton } = body;
   const wrapper = new Group();
   wrapper.add(scene);
   const { animations } = await loadGlbAsset(
@@ -55,27 +54,7 @@ export async function participant(
     restHead = world(head);
   const face = scene.getObjectByName('face') as SkinnedMesh;
   const lip = lipLandmark(face, head);
-  const contact = hands[1];
-  const fit = fitCup(mesh, contact, layout);
-  // Reserve clear bands above and below each grip. Check the actual
-  // hand envelope in the cup frame, including the thumb and little finger.
-  contact.apply(fit.grip);
-  scene.updateMatrixWorld(true);
-  const inverse = contact.hand.handBone.matrixWorld.clone().invert();
-  const zones = [...new Set(mesh.geometry.index!.array)].flatMap((i) => {
-    const name = skeleton.bones[mesh.geometry.attributes.skinIndex.getX(i)].name;
-    return /^(hand|index|middle|ring|thumb|pinky)(_\d+)?_r$/.test(name) ? [{ i, name }] : [];
-  });
-  const heights = zones.map(
-    ({ i }) =>
-      mesh.getVertexPosition(i, new V()).applyMatrix4(inverse).applyQuaternion(fit.toPalm).sub(fit.center).y,
-  );
-  const band =
-    k === 0
-      ? layout.cupHeight / 2 - 0.009 - Math.max(...heights)
-      : 0.009 - layout.cupHeight / 2 - Math.min(...heights);
-  const center = fit.center.clone();
-  center.y -= band;
+  const { fit, contact, zones, band, center } = exchangeGrip(body, k);
   const seat = placements[k];
   const asLocal = yaw(-seat.yaw);
   const channels = source.tracks.map((tr) => {

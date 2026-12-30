@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { AnimationClip, Group, Vector3 as V, Quaternion as Q } from 'three';
 import { createHandIntentGroup, type ActorHandCommand } from '../../src/authoring/hand-intent.ts';
 import { createPropHandoff } from '../../src/authoring/prop-handoff.ts';
+import { secureContact } from './exchange-grip.ts';
 import { participant } from './exchange-actor.ts';
 import {
   trials,
@@ -57,25 +58,6 @@ function path(t: number, phase: HandoffPhase, decision: number | undefined, lip:
   center.z -= 0.069 * (4 * leave * (1 - leave) + 4 * down * (1 - down));
   const tilt = 0.34 + 0.6 * ramp(u, 1.92, 2.8);
   return { center, q, fill: Math.min(0.74, 1 - (0.005 + layout.interior * Math.tan(tilt)) / layout.cupHeight) };
-}
-
-function secureContact({ body, zones }: Awaited<ReturnType<typeof participant>>, cup: Group) {
-  const mesh = body.mesh,
-    v = new V(),
-    inverse = cup.matrixWorld.clone().invert();
-  let thumb = Infinity,
-    finger = Infinity,
-    palm = Infinity,
-    min = Infinity;
-  for (const { i, name } of zones) {
-    mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld).applyMatrix4(inverse);
-    const gap = Math.max(Math.hypot(v.x, v.z) - layout.cupRadius, Math.abs(v.y) - layout.cupHeight / 2);
-    min = Math.min(min, gap);
-    if (name.startsWith('thumb')) thumb = Math.min(thumb, gap);
-    else if (name === 'hand_r') palm = Math.min(palm, gap);
-    else finger = Math.min(finger, gap);
-  }
-  return Math.max(thumb, finger, palm) < 0.004 && min > -0.001;
 }
 
 const [bodies, bank, rules, out, filter = ''] = process.argv.slice(2);

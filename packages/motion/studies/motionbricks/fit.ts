@@ -215,6 +215,15 @@ export async function actor(file: string, pack: string) {
       .premultiply(fit.rotation);
     rotate(hand, delta(f, j + 3).slerp(dest, w));
   }
+  const keyed = bones.filter(
+    (b) =>
+      !b.name.includes('eye.') &&
+      (b === hip ||
+        driven.includes(b) ||
+        fingers.includes(b) ||
+        b.name.match(/^(spine|neck|head|clavicle|upperarm|lowerarm|hand|thigh|calf|foot|ball)/)),
+  );
+
   function bake(sequence: Sequence, name: string, seatHeight: number, prior?: PriorFrame[]) {
     const { frames, marks } = sequence;
     const paths = sides.map((s) => footPath(frames, s.leg + 2, scale, s.surface));
@@ -346,14 +355,6 @@ export async function actor(file: string, pack: string) {
       }
     }
     const time = frames.map((_, i) => i / fps);
-    const keyed = bones.filter(
-      (b) =>
-        !b.name.includes('eye.') &&
-        (b === hip ||
-          driven.includes(b) ||
-          fingers.includes(b) ||
-          b.name.match(/^(spine|neck|head|clavicle|upperarm|lowerarm|hand|thigh|calf|foot|ball)/)),
-    );
     const data = keyed.map((b) => ({
       b,
       rotations: [] as number[],
@@ -382,5 +383,5 @@ export async function actor(file: string, pack: string) {
     root.updateWorldMatrix(true, true);
     return { clip: new AnimationClip(name, -1, tracks), lift, gap, reach, feet, roots };
   }
-  return { bake, skeleton, mesh, scene, hands, finishSkin };
+  return { bake, skeleton, mesh, scene, hands, finishSkin, scale, sides, torso, legPose, keyed, driven };
 }

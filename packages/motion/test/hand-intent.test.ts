@@ -22,7 +22,7 @@ import {
   createHandIntentGroup,
   type HandIntentReport,
 } from '../src/authoring/hand-intent.js';
-import { createPropHandoff } from '../src/authoring/prop-handoff.js';
+import { createPropHandoff, planPassingStops } from '../src/authoring/prop-handoff.js';
 import { type MotionSequenceSpec, validateMotionSequenceSpec } from '../src/authoring/foundry-schemas.js';
 
 function fixture() {
@@ -356,6 +356,45 @@ describe('persistent hand intent', () => {
         validateMotionSequenceSpec({ ...spec, segments: [{ clip: 'talk', handIntents: [{ side: 'R', ...cue }] }] })
           .ok,
       ).toBe(false);
+    }
+  });
+});
+
+describe('standing handoff planning', () => {
+  const tall = {
+    shoulder: new V(-0.19, 1.52, -0.015),
+    wristToProp: new V(0.05, -0.01, 0.1),
+    armLength: 0.56,
+    across: -0.41,
+  };
+  const short = {
+    shoulder: new V(-0.16, 1.26, 0),
+    wristToProp: new V(0.045, 0.045, 0.09),
+    armLength: 0.47,
+    across: -0.41,
+  };
+  it('places each walker from their own grip and stature, preserving the requested elbow reserve', () => {
+    const people = [tall, short] as const;
+    const { reachable, stops, height } = planPassingStops(people, 1.23, 0.84);
+    expect(reachable).toBe(true);
+    expect(stops[0].forward).not.toBeCloseTo(stops[1].forward, 3);
+    for (const [k, p] of people.entries()) {
+      const arm = (z: number) => new V(p.across, height, z).sub(p.wristToProp).distanceTo(p.shoulder);
+      expect(arm(stops[k].forward)).toBeCloseTo(p.armLength * 0.84, 7);
+      expect(arm(stops[k].maxForward)).toBeCloseTo(p.armLength, 7);
+      expect(arm(stops[k].forward + 0.34)).toBeGreaterThan(p.armLength);
+    }
+  });
+  it('marks a lane outside the reach envelope and does not move the reachable partner', () => {
+    const normal = planPassingStops([tall, short], 1.23);
+    for (const other of [
+      { ...short, across: -0.8 },
+      { ...short, armLength: 0.06 },
+    ]) {
+      const blocked = planPassingStops([tall, other], 1.23);
+      expect(blocked.reachable).toBe(false);
+      expect(blocked.stops[1].reachable).toBe(false);
+      expect(blocked.stops[0]).toEqual(normal.stops[0]);
     }
   });
 });
