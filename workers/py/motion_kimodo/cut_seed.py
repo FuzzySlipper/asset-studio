@@ -128,6 +128,25 @@ def hold_out(take, turns, by):
                 turns[:, joint] = turned(Rotation.from_rotvec(np.radians(by * way) * ahead), turns[:, joint])
 
 
+def lean(take, turns, by):
+    """Leans the back so many degrees further forward over the hips. The head and the arms stay turned as they are, so the arms still hang and the eyes look ahead."""
+    back = [("Spine1", 0.5), ("Spine2", 0.8), ("Chest", 1), ("LeftShoulder", 1), ("RightShoulder", 1), ("Neck1", 0.6), ("Neck2", 0.3)]
+    aside = Rotation.from_quat(turns[:, take.names.index("Hips")]).apply([1, 0, 0]).mean(0)
+    for name, much in back:
+        joint = take.names.index(name)
+        turns[:, joint] = turned(Rotation.from_rotvec(np.radians(by * much) * aside), turns[:, joint])
+
+
+def leans(take, turns):
+    """How far the back leans forward on the whole, in degrees, from the hips to the neck."""
+    over, joint = np.zeros((len(turns), 3)), take.names.index("Neck1")
+    while take.names[joint] != "Hips":
+        above = take.parents[joint]
+        over += Rotation.from_quat(turns[:, above]).apply(take.rest[joint] - take.rest[above])
+        joint = above
+    return float(np.degrees(np.arctan2(over[:, 2], over[:, 1])).mean())
+
+
 def loop(take, first, last):
     hips, many = take.places[:, take.names.index("Hips")], last - first
     way = hips[last] - hips[first]
@@ -180,11 +199,15 @@ if __name__ == "__main__":
     asks.add_argument("out")
     asks.add_argument("--nod", type=float, default=11, help="for a part: how many degrees lower the head is held (default 11)")
     asks.add_argument("--arms", type=float, default=0, help="how many degrees further from the body the arms are held, for broader people")
+    asks.add_argument("--lean", type=float, help="for a loop: how many degrees the back leans forward on the whole, if not as in the take")
     asked = asks.parse_args()
     take = Take(asked.take)
     hips, turns, how = loop(take, asked.first, asked.last) if asked.makes == "loop" else part(take, asked.first, asked.last, asked.nod)
+    if asked.lean is not None:
+        lean(take, turns, (asked.lean - leans(take, turns)) / 0.85)
+        how += f", leaning {asked.lean:g} degrees forward"
     hold_out(take, turns, asked.arms)
     how += f", the arms {asked.arms:g} degrees further out" if asked.arms else ""
     with open(asked.out, "w") as file:
         json.dump(take.seed(asked.id, f"{how}. Frames {asked.first} to {asked.last} of {take.name}, made with Kimodo-SOMA-RP-v1.2.", hips, turns), file, separators=(",", ":"))
-    print(f"{asked.out}: {(asked.last - asked.first) / take.fps:.2f} s, hips {hips[:, 1].min():.2f} to {hips[:, 1].max():.2f} m")
+    print(f"{asked.out}: {(asked.last - asked.first) / take.fps:.2f} s, hips {hips[:, 1].min():.2f} to {hips[:, 1].max():.2f} m, leaning {leans(take, turns):.1f} degrees forward")

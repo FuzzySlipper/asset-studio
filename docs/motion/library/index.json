@@ -820,7 +820,7 @@
         "strictHumanoid": false,
         "loop": true
       },
-      "captureNotes": "Kimodo-SOMA-RP-v1.2, seed 4 of villager_walk_loop.choreo.json, frames 98 to 131, cut with workers/py/motion_kimodo/cut_seed.py loop --arms 5. 1.44 m a stride (1.3 m/s) on a body of 1.0 m hip height, 17 to 19 degrees in the knee at mid-stance. Begins with the left foot passing the right one.",
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 4, prompt \"A person walks forward in a straight line at a relaxed steady pace, upright, with the supporting leg straight under the body at every step and the arms swinging loosely at the sides.\" (villager_walk_loop.choreo.json). Frames 98 to 131, cut with workers/py/motion_kimodo/cut_seed.py loop --arms 5. 1.44 m a stride (1.3 m/s) on a body of 1.0 m hip height, 17 to 19 degrees in the knee at mid-stance. Begins with the left foot passing the right one.",
       "tags": [
         "villager",
         "walk",
@@ -851,7 +851,7 @@
         "strictHumanoid": false,
         "loop": false
       },
-      "captureNotes": "Kimodo-SOMA-RP-v1.2, seed 6 of villager_sit_down.choreo.json, frames 42 to 78, cut with cut_seed.py part --arms 4 --nod 3. Hands on the thighs. The game moves the body 0.3 to 0.4 m back onto the seat and keeps the feet where they are; from smoothstep it is off by at most a tenth.",
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 6, prompt \"A person sits down on a chair.\" (villager_sit_down.choreo.json). Frames 42 to 78, cut with cut_seed.py part --arms 4 --nod 3. Hands on the thighs. The game moves the body 0.3 to 0.4 m back onto the seat and keeps the feet where they are; from smoothstep it is off by at most a tenth.",
       "tags": [
         "villager",
         "sit",
@@ -881,7 +881,7 @@
         "strictHumanoid": false,
         "loop": false
       },
-      "captureNotes": "Kimodo-SOMA-RP-v1.2, seed 1 of villager_stand_up.choreo.json, frames 21 to 66, cut with cut_seed.py part --arms 3 --nod 16. The other way round from villager.sit_down.",
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 1, prompt \"A person sitting on a chair stands up.\" (villager_stand_up.choreo.json). Frames 21 to 66, cut with cut_seed.py part --arms 3 --nod 16. The other way round from villager.sit_down.",
       "tags": [
         "villager",
         "stand_up",
