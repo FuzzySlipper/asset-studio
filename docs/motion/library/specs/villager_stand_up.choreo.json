@@ -1,0 +1,15 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_stand_up",
+  "name": "Villager_Stand_Up",
+  "duration": 3.5,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 3.5,
+      "text": "A person sitting on a chair stands up."
+    }
+  ]
+}

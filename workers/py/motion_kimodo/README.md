@@ -20,6 +20,10 @@ On `gpu-lab`, `setup.sh` and `run_job.py` automatically place the virtualenv and
 - **`Kimodo-SOMA-SEED-v1` (`kimodo-soma-seed`):** Open BONES-SEED data
 - **Text encoder:** LLM2Vec over Meta-Llama-3-8B-Instruct (Meta Llama 3 Community License)
 
+## Cutting a seed out of a take
+
+`cut_seed.py loop` makes a seamless stride on the spot, and `cut_seed.py part` cuts out a passage such as sitting down. Unlike `studio motion retarget --emit-soma-seed` it keeps how the hips go up and down. `--help` says more. It needs only numpy and scipy, and no GPU.
+
 ## Colab Batch Workflow
 
 ```bash

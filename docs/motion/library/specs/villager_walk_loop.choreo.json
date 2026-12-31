@@ -1,0 +1,29 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_walk_loop",
+  "name": "Villager_Walk_Loop",
+  "duration": 6.0,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 6.0,
+      "text": "A person walks forward in a straight line at a relaxed steady pace, upright, with the supporting leg straight under the body at every step and the arms swinging loosely at the sides."
+    }
+  ],
+  "rootPath": [
+    {
+      "t": 0.0,
+      "x": 0.0,
+      "z": 0.0,
+      "yawDeg": 0
+    },
+    {
+      "t": 6,
+      "x": 0.0,
+      "z": 7.5,
+      "yawDeg": 0
+    }
+  ]
+}

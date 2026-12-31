@@ -1,6 +1,6 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "updatedAt": "2026-12-31",
   "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
@@ -797,6 +797,98 @@
       },
       "captureNotes": "GPU Kimodo template with raised-and-downswing two-hand pins. Visually verify before promoting.",
       "tags": ["farmer", "chores", "hoe", "dig", "craft", "kimodo", "loop"]
+    },
+    {
+      "id": "villager.walk_loop",
+      "label": "Walk Loop, One Stride on the Spot (Kimodo SOMA-77)",
+      "category": "locomotion",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.1,
+      "loop": true,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_walk_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": false,
+        "loopTravel": "in_place"
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": true
+      },
+      "captureNotes": "Kimodo-SOMA-RP-v1.2, seed 4 of villager_walk_loop.choreo.json, frames 98 to 131, cut with workers/py/motion_kimodo/cut_seed.py loop --arms 5. 1.44 m a stride (1.3 m/s) on a body of 1.0 m hip height, 17 to 19 degrees in the knee at mid-stance. Begins with the left foot passing the right one.",
+      "tags": [
+        "villager",
+        "walk",
+        "locomotion",
+        "kimodo",
+        "loop",
+        "in_place"
+      ]
+    },
+    {
+      "id": "villager.sit_down",
+      "label": "Sit Down on a Chair, Hips Over the Origin (Kimodo SOMA-77)",
+      "category": "transition",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "seated",
+      "durationSec": 1.2,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_sit_down.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": false
+      },
+      "captureNotes": "Kimodo-SOMA-RP-v1.2, seed 6 of villager_sit_down.choreo.json, frames 42 to 78, cut with cut_seed.py part --arms 4 --nod 3. Hands on the thighs. The game moves the body 0.3 to 0.4 m back onto the seat and keeps the feet where they are; from smoothstep it is off by at most a tenth.",
+      "tags": [
+        "villager",
+        "sit",
+        "chair",
+        "transition",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.stand_up",
+      "label": "Stand Up from a Chair, Hips Over the Origin (Kimodo SOMA-77)",
+      "category": "transition",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "seated",
+      "durationSec": 1.5,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_stand_up.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": false
+      },
+      "captureNotes": "Kimodo-SOMA-RP-v1.2, seed 1 of villager_stand_up.choreo.json, frames 21 to 66, cut with cut_seed.py part --arms 3 --nod 16. The other way round from villager.sit_down.",
+      "tags": [
+        "villager",
+        "stand_up",
+        "chair",
+        "transition",
+        "kimodo"
+      ]
     },
     {
       "id": "hand.settle_tool",

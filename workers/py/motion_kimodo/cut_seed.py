@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""
+Cuts a seed out of a take by Kimodo, as soma-motion/1 with the hips as its root.
+
+    cut_seed.py loop TAKE.bvh FIRST LAST ID OUT.soma.json   one stride, made a seamless loop on the spot
+    cut_seed.py part TAKE.bvh FIRST LAST ID OUT.soma.json   a part, with the hips over the origin all the time
+
+`studio motion retarget --emit-soma-seed` keeps the place of the outermost bone only. In Kimodo's takes that is one above the hips which never
+moves, so a seed made with it has lost how the hips go down as somebody sits. This one keeps it. Frames are the take's own. Needs numpy and scipy.
+
+A loop begins best where one foot passes the other under the body. What is left over at its seam is spread over the whole stride, and left and right
+are made alike, each half a stride after the other. In a part the game moves the body, from where somebody stands to the seat for one, so only its height
+is left in it. Kimodo's people hold their heads higher than ours: a loop's head is brought level on the whole, and a part's is lowered by --nod degrees.
+"""
+import argparse
+import json
+import os
+import re
+
+import numpy as np
+from scipy.spatial.transform import Rotation, Slerp
+
+FINGERS = re.compile(r"(thumb|index|middle|ring|pinky)", re.I)
+KEPT_FINGERS = re.compile(r"(index1|middle1|pinky1|thumbend|middleend)$", re.I)
+ON_THE_HEAD = ("Head", "HeadEnd", "Jaw", "LeftEye", "RightEye")
+# How far the head still looks up after it was brought level, in degrees, as a face does that looks ahead.
+LEVEL = 3
+
+
+class Take:
+    """A BVH as it is in the world: `places` is frames x joints x 3 in metres, `turns` frames x joints x 4."""
+
+    def __init__(self, path):
+        self.name = os.path.basename(path)
+        self.names, self.parents, offsets, channels, stack = [], [], [], [], []
+        lines = open(path).read().split("\n")
+        at = 0
+        while not lines[at].strip().startswith("MOTION"):
+            words = lines[at].split()
+            if words and words[0] in ("ROOT", "JOINT", "End"):
+                self.names.append(words[1] if words[0] != "End" else self.names[stack[-1]] + "End")
+                self.parents.append(stack[-1] if stack else -1)
+                offsets.append([0, 0, 0])
+                channels.append([])
+            elif words and words[0] == "{":
+                stack.append(len(self.names) - 1)
+            elif words and words[0] == "}":
+                stack.pop()
+            elif words and words[0] == "OFFSET":
+                offsets[stack[-1]] = [float(word) for word in words[1:4]]
+            elif words and words[0] == "CHANNELS":
+                channels[stack[-1]] = words[2:]
+            at += 1
+        count = int(lines[at + 1].split()[1])
+        self.fps = round(1 / float(lines[at + 2].split()[2]))
+        data = np.array([[float(word) for word in line.split()] for line in lines[at + 3 : at + 3 + count]])
+        offsets = np.array(offsets, float)
+        scale = 0.01 if np.abs(offsets).max() > 3 else 1
+        offsets *= scale
+        joints = len(self.names)
+        turns, self.places, self.rest, column = [None] * joints, np.zeros((count, joints, 3)), np.zeros((joints, 3)), 0
+        for joint in range(joints):
+            move, axes, angles = np.tile(offsets[joint], (count, 1)), "", []
+            for channel in channels[joint]:
+                if channel.endswith("position"):
+                    move[:, "XYZ".index(channel[0])] = data[:, column] * scale
+                else:
+                    axes += channel[0]
+                    angles.append(data[:, column])
+                column += 1
+            turn = Rotation.from_euler(axes, np.array(angles).T, degrees=True) if axes else Rotation.identity(count)
+            parent = self.parents[joint]
+            self.rest[joint] = offsets[joint] + (self.rest[parent] if parent >= 0 else 0)
+            turns[joint] = turn if parent < 0 else turns[parent] * turn
+            self.places[:, joint] = move if parent < 0 else self.places[:, parent] + turns[parent].apply(move)
+        self.turns = np.stack([turn.as_quat() for turn in turns], 1)
+
+    def seed(self, name, about, hips, turns):
+        for frame in range(1, len(turns)):
+            over = (turns[frame] * turns[frame - 1]).sum(1) < 0
+            turns[frame, over] *= -1
+        keep = [i for i, joint in enumerate(self.names) if joint != "Root" and (not FINGERS.search(joint) or KEPT_FINGERS.search(joint))]
+        where = {joint: i for i, joint in enumerate(keep)}
+
+        def above(joint):
+            joint = self.parents[joint]
+            while joint >= 0 and joint not in where:
+                joint = self.parents[joint]
+            return joint
+
+        numbers = lambda values, digits: [round(float(value), digits) for value in values]
+        return {
+            "schema": "soma-motion/1", "skeleton": "soma-77", "name": name, "fps": self.fps, "upAxis": "+Y", "unit": "m", "about": about,
+            "jointNames": [self.names[joint] for joint in keep],
+            "parentIndices": [where.get(above(joint), -1) for joint in keep],
+            "restOffsets": [numbers(self.rest[joint] - self.rest[above(joint)], 5) if above(joint) >= 0 else [0, 0, 0] for joint in keep],
+            "frames": [{"rootPos": numbers(hips[i], 5), "globalQuats": [numbers(turns[i, joint], 6) for joint in keep]} for i in range(len(hips))],
+        }
+
+
+def turned(by, turns):
+    return (by * Rotation.from_quat(turns.reshape(-1, 4))).as_quat().reshape(turns.shape)
+
+
+def about_up(way):
+    """The turn that brings a way on the ground to +Z."""
+    return Rotation.from_euler("y", -np.degrees(np.arctan2(way[0], way[2])), degrees=True)
+
+
+def nod(take, turns, by):
+    """Lowers the head by so many degrees about its own ears. The neck takes half of it."""
+    for name, much in [("Neck2", 0.5)] + [(name, 1) for name in ON_THE_HEAD]:
+        joint = take.names.index(name)
+        ears = Rotation.from_quat(turns[:, joint]).apply([1, 0, 0])
+        turns[:, joint] = turned(Rotation.from_rotvec(np.radians(by * much) * ears), turns[:, joint])
+
+
+def hold_out(take, turns, by):
+    """Holds both arms so many degrees further from the body, for people who are broader than Kimodo's."""
+    ahead = Rotation.from_quat(turns[:, take.names.index("Chest")]).apply([0, 0, 1])
+    for side, way in (("Left", 1), ("Right", -1)):
+        top = take.names.index(side + "Arm")
+        for joint in range(len(take.names)):
+            above = joint
+            while above >= 0 and above != top:
+                above = take.parents[above]
+            if above == top:
+                turns[:, joint] = turned(Rotation.from_rotvec(np.radians(by * way) * ahead), turns[:, joint])
+
+
+def loop(take, first, last):
+    hips, many = take.places[:, take.names.index("Hips")], last - first
+    way = hips[last] - hips[first]
+    far, face, along = float(np.hypot(way[0], way[2])), about_up(way), np.linspace(0, 1, many + 1)
+    # What they went is taken out evenly, so that the ground goes back under them at one pace.
+    root = face.apply(hips[first : last + 1] - hips[first])
+    root -= along[:, None] * (root[-1] - root[0])
+    root[:, 1] += hips[first, 1]
+    turns = turned(face, take.turns[first : last + 1])
+    for joint in range(len(take.names)):
+        over = (Rotation.from_quat(turns[0, joint]) * Rotation.from_quat(turns[many, joint]).inv()).as_rotvec()
+        turns[:, joint] = (Rotation.from_rotvec(over[None] * along[:, None]) * Rotation.from_quat(turns[:, joint])).as_quat()
+    # Left and right alike: the mean of the stride and of its mirror image half a stride later.
+    other = [take.names.index(name.replace("Left", "?").replace("Right", "Left").replace("?", "Right")) for name in take.names]
+    frames = np.arange(many + 1)
+    later = (np.arange(many) + many / 2) % many
+    even = np.zeros((many, len(take.names), 4))
+    for joint in range(len(take.names)):
+        mirror = Slerp(frames, Rotation.from_quat(turns[:, other[joint]]))(later).as_quat() * [1, -1, -1, 1]
+        its = turns[:many, joint]
+        mirror[(mirror * its).sum(1) < 0] *= -1
+        mean = its + mirror
+        even[:, joint] = mean / np.linalg.norm(mean, axis=1)[:, None]
+    mirror = np.stack([np.interp(later, frames, root[:, axis]) for axis in range(3)], 1)
+    mirror[:, 0] = 2 * root[:many, 0].mean() - mirror[:, 0]
+    root = (root[:many] + mirror) / 2
+    root[:, [0, 2]] -= root[:, [0, 2]].mean(0)
+    looks = Rotation.from_quat(even[:, take.names.index("Head")]).apply([0, 0, 1])[:, 1]
+    nod(take, even, np.degrees(np.arcsin(looks)).mean() - LEVEL)
+    return np.concatenate([root, root[:1]]), np.concatenate([even, even[:1]]), f"One stride of {far:.2f} m on the spot, left and right made alike and the head level"
+
+
+def part(take, first, last, lower):
+    hips = take.names.index("Hips")
+    face = about_up(Rotation.from_quat(take.turns[[first, last], hips]).apply([0, 0, 1]).mean(0))
+    root = np.zeros((last - first + 1, 3))
+    root[:, 1] = take.places[first : last + 1, hips, 1]
+    turns = turned(face, take.turns[first : last + 1])
+    nod(take, turns, lower)
+    return root, turns, f"The hips stay over the origin, and the head is {lower:g} degrees lower"
+
+
+if __name__ == "__main__":
+    asks = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    asks.add_argument("makes", choices=["loop", "part"])
+    asks.add_argument("take")
+    asks.add_argument("first", type=int)
+    asks.add_argument("last", type=int)
+    asks.add_argument("id")
+    asks.add_argument("out")
+    asks.add_argument("--nod", type=float, default=11, help="for a part: how many degrees lower the head is held (default 11)")
+    asks.add_argument("--arms", type=float, default=0, help="how many degrees further from the body the arms are held, for broader people")
+    asked = asks.parse_args()
+    take = Take(asked.take)
+    hips, turns, how = loop(take, asked.first, asked.last) if asked.makes == "loop" else part(take, asked.first, asked.last, asked.nod)
+    hold_out(take, turns, asked.arms)
+    how += f", the arms {asked.arms:g} degrees further out" if asked.arms else ""
+    with open(asked.out, "w") as file:
+        json.dump(take.seed(asked.id, f"{how}. Frames {asked.first} to {asked.last} of {take.name}, made with Kimodo-SOMA-RP-v1.2.", hips, turns), file, separators=(",", ":"))
+    print(f"{asked.out}: {(asked.last - asked.first) / take.fps:.2f} s, hips {hips[:, 1].min():.2f} to {hips[:, 1].max():.2f} m")

@@ -1,0 +1,15 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_sit_down",
+  "name": "Villager_Sit_Down",
+  "duration": 4.0,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 4.0,
+      "text": "A person sits down on a chair."
+    }
+  ]
+}
