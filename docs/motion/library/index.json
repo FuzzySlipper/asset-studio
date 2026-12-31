@@ -1356,7 +1356,7 @@
         "strictHumanoid": false,
         "loop": false
       },
-      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 5, prompt \"A person bends down, reaches out the right hand to somebody lying on the ground, takes their hand and pulls them up to their feet.\" (villager_pulls_up.choreo.json). Frames 4 to 144, cut with cut_seed.py part --stands. They bend down with bent knees, reach out the right hand low and lean back as they pull. It goes with villager.pulled_up. Alone it was taken for picking something up from the ground, so it still has to be seen together with villager.pulled_up.",
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 5, prompt \"A person bends down, reaches out the right hand to somebody lying on the ground, takes their hand and pulls them up to their feet.\" (villager_pulls_up.choreo.json). Frames 4 to 144, cut with cut_seed.py part --stands. They bend down with bent knees, reach out the right hand low and lean back as they pull. It goes with villager.pulled_up. Alone it was taken for picking something up from the ground. Somebody who saw stills of it together with villager.pulled_up in a game knew at once what it is. They found that whoever pulls holds one crouch instead of leaning back, and stays bent with the hand out for a moment after the other one stands.",
       "tags": [
         "villager",
         "help",
@@ -1385,7 +1385,7 @@
         "strictHumanoid": false,
         "loop": true
       },
-      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 3, prompt \"A person lifts a barbell from the thighs to the chest with both hands and lowers it again, over and over in a quick rhythm, leaning forward each time it goes down.\" (villager_pump_loop.choreo.json). Frames 29 to 61, cut with cut_seed.py again --level. The bar is down at 0.3 and up at 0.8, 25 cm in all, and the knees and the back go with it. The hands are 39 cm apart. The left arm is held a little higher than the right, so lead both hands to the bar.",
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 3, prompt \"A person lifts a barbell from the thighs to the chest with both hands and lowers it again, over and over in a quick rhythm, leaning forward each time it goes down.\" (villager_pump_loop.choreo.json). Frames 29 to 61, cut with cut_seed.py again --level. The bar is down at 0.3 and up at 0.8, 25 cm in all, and the knees and the back go with it. The hands are 39 cm apart. The left arm is held a little higher than the right, so lead both hands to the bar. Somebody who saw it without being told took it for working a pump, but found that without a bar to see it looks like little work, with the arms held out nearly straight.",
       "tags": [
         "villager",
         "fire",
@@ -1414,7 +1414,7 @@
         "strictHumanoid": false,
         "loop": false
       },
-      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 1, prompt \"A person holding a bucket of water with both hands swings it back and throws the water forward at a fire.\" (villager_throws_water.choreo.json). Frames 0 to 70, cut with cut_seed.py part --stands. The bucket is furthest back beside the right hip at 0.4 and ahead at 0.75. It comes ahead slowly, so play that part about twice as fast, and lead both hands to the bucket.",
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 1, prompt \"A person holding a bucket of water with both hands swings it back and throws the water forward at a fire.\" (villager_throws_water.choreo.json). Frames 0 to 70, cut with cut_seed.py part --stands. The bucket is furthest back beside the right hip at 0.4 and ahead at 0.75. It comes ahead slowly, so play that part about twice as fast, and lead both hands to the bucket. Somebody who saw it without being told took it for shovelling. The left foot slides back by 5 to 8 cm at 0.8 to 0.9 s, so plant the feet, and it ends in another pose than it begins with, so blend out of it.",
       "tags": [
         "villager",
         "fire",
