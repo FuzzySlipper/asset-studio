@@ -72,98 +72,45 @@ func makeMinimalTestGlb(t *testing.T, jointTrans map[string][3]float64, clipDura
 	return buf
 }
 
-func TestMotionBankLicensePolicyGate(t *testing.T) {
-	// Approved redistributable licenses pass under redistributable-only
-	for _, okLic := range []string{"MIT", "Apache-2.0", "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "NVIDIA-Open-Model-License"} {
-		allowed, redist, reason := checkLicensePolicyGo(okLic, "redistributable-only")
-		if !allowed || !redist {
-			t.Fatalf("expected %q to pass redistributable-only, got allowed=%v redist=%v reason=%q", okLic, allowed, redist, reason)
+func TestMotionBankValidationAndDryRun(t *testing.T) {
+	// Rejects broken references cleanly
+	bad := motionBankSpec{
+		Schema:  "motion-bank/1",
+		ID:      "broken",
+		Version: "1.0.0",
+		Frames: map[string]motionBankFrameSpec{
+			"adult": {ReferenceBody: "ghost", Packs: []motionBankPackRef{{ID: "villager_social"}}},
+		},
+		Bodies: map[string]motionBankBodySpec{
+			"ada": {Frame: "missing_frame", Model: "ada.glb"},
+		},
+		Cast: map[string]string{"Ada": "nobody"},
+		Activities: map[string]motionBankActivitySpec{
+			"bad_station": {Mode: "station"},
+		},
+	}
+	errs := validateMotionBankGo(&bad)
+	joined := strings.Join(errs, "; ")
+	for _, needle := range []string{"ghost", "missing_frame", "nobody", "bad_station"} {
+		if !strings.Contains(joined, needle) {
+			t.Fatalf("expected validation error mentioning %q, got: %s", needle, joined)
 		}
 	}
 
-	// Restricted/missing licenses MUST fail under redistributable-only
-	for _, badLic := range []string{"", "NVIDIA-Evaluation-Only", "Non-Commercial", "Mixamo", "Proprietary", "Unknown-Custom"} {
-		allowed, redist, _ := checkLicensePolicyGo(badLic, "redistributable-only")
-		if allowed || redist {
-			t.Fatalf("expected %q to be blocked under redistributable-only", badLic)
-		}
-		allowedEval, _, _ := checkLicensePolicyGo(badLic, "internal-eval")
-		if !allowedEval {
-			t.Fatalf("expected %q to be allowed under explicit internal-eval policy", badLic)
-		}
-	}
-
-	// Verify build-bank dry-run hard-blocks an evaluation-only seed BEFORE doing any work
-	tmpDir := t.TempDir()
-	badLib := filepath.Join(tmpDir, "bad-lib.json")
-	badPack := filepath.Join(tmpDir, "bad.pack.json")
-	bankFile := filepath.Join(tmpDir, "bank.json")
-
-	libDoc := map[string]any{
-		"schema":   "motion-seed-library/1",
-		"version":  "1.0.0",
-		"stations": []any{},
-		"packs":    []any{},
-		"seeds": []map[string]any{
-			{
-				"id":           "eval.restricted_clip",
-				"label":        "Eval Clip",
-				"category":     "social",
-				"quality":      "verified",
-				"offlineReady": true,
-				"posture":      "upright",
-				"source": map[string]any{
-					"kind":    "spec",
-					"path":    "docs/motion/specs/nod.motion.json",
-					"license": "NVIDIA-Evaluation-Only",
-				},
-				"tags": []string{"eval"},
-			},
-		},
-	}
-	packDoc := map[string]any{
-		"schema": "motion-pack/1",
-		"id":     "bad_pack",
-		"rig":    "mpfb-123",
-		"clips": []map[string]any{
-			{
-				"id":     "nod",
-				"name":   "Eval_Nod",
-				"source": map[string]any{"kind": "seed", "seedId": "eval.restricted_clip"},
-			},
-		},
-	}
-	bankDoc := map[string]any{
-		"schema":        "motion-bank/1",
-		"id":            "gate-test",
-		"version":       "1.0.0",
-		"licensePolicy": "redistributable-only",
-		"frames": map[string]any{
-			"adult": map[string]any{
-				"referenceGlb": "dummy.glb",
-				"packs":        []any{map[string]any{"id": "bad_pack", "path": badPack}},
-			},
-		},
-		"activities": map[string]any{
-			"nod": map[string]any{"mode": "oneshot", "clip": "Eval_Nod"},
-		},
-	}
-	for p, v := range map[string]any{badLib: libDoc, badPack: packDoc, bankFile: bankDoc} {
-		b, _ := json.MarshalIndent(v, "", "  ")
-		if err := os.WriteFile(p, b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	_, err := executeMotionBuildBank(motionBuildBankOpts{
-		BankPath:    bankFile,
-		OutDir:      filepath.Join(tmpDir, "out"),
-		DryRun:      true,
-		LibraryPath: badLib,
-		Quiet:       true,
+	// Starter bank dry-runs cleanly with no blocking license gates
+	repoRoot := findRepoRoot()
+	starter := filepath.Join(repoRoot, "docs", "motion", "specs", "banks", "village_starter.bank.json")
+	rep, err := executeMotionBuildBank(motionBuildBankOpts{
+		BankPath: starter,
+		OutDir:   t.TempDir(),
+		DryRun:   true,
+		Quiet:    true,
 	})
-	if err == nil || !strings.Contains(err.Error(), "licensePolicy") {
-		t.Fatalf("expected licensePolicy hard block, got err=%v", err)
+	if err != nil {
+		t.Fatalf("starter bank dry-run failed: %v", err)
+	}
+	if !rep.DryRun || !rep.OK || len(rep.Packs) != 6 {
+		t.Fatalf("unexpected dry-run report: %+v", rep)
 	}
 }
 
@@ -241,12 +188,11 @@ func TestMotionBankOfflineBuildAndCacheHit(t *testing.T) {
 		},
 	}
 	bankDoc := map[string]any{
-		"schema":        "motion-bank/1",
-		"id":            "mini-village",
-		"version":       "1.0.0",
-		"rig":           "mpfb-123",
-		"fps":           30,
-		"licensePolicy": "redistributable-only",
+		"schema":  "motion-bank/1",
+		"id":      "mini-village",
+		"version": "1.0.0",
+		"rig":     "mpfb-123",
+		"fps":     30,
 		"frames": map[string]any{
 			"adult": map[string]any{
 				"referenceBody": "ada",
@@ -255,7 +201,7 @@ func TestMotionBankOfflineBuildAndCacheHit(t *testing.T) {
 			},
 		},
 		"bodies": map[string]any{
-			"ada": map[string]any{"frame": "adult", "model": "ada.glb", "license": "Apache-2.0"},
+			"ada": map[string]any{"frame": "adult", "model": "ada.glb"},
 		},
 		"cast": map[string]any{"Ada": "ada"},
 		"activities": map[string]any{

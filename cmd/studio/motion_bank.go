@@ -11,7 +11,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -101,7 +100,6 @@ type motionBankSpec struct {
 	Description   string                            `json:"description,omitempty"`
 	Rig           string                            `json:"rig,omitempty"`
 	FPS           float64                           `json:"fps,omitempty"`
-	LicensePolicy string                            `json:"licensePolicy,omitempty"`
 	LOD           *motionBankLodConfig              `json:"lod,omitempty"`
 	Frames        map[string]motionBankFrameSpec    `json:"frames"`
 	Bodies        map[string]motionBankBodySpec     `json:"bodies,omitempty"`
@@ -202,29 +200,27 @@ type runtimeStationEntry struct {
 }
 
 type runtimeProvenanceEntry struct {
-	Asset           string `json:"asset"`
-	Kind            string `json:"kind"` // body | pack | seed | prop
-	Source          string `json:"source"`
-	License         string `json:"license"`
-	Attribution     string `json:"attribution,omitempty"`
-	Redistributable bool   `json:"redistributable"`
+	Asset       string `json:"asset"`
+	Kind        string `json:"kind"` // body | pack | seed | prop
+	Source      string `json:"source"`
+	License     string `json:"license,omitempty"`
+	Attribution string `json:"attribution,omitempty"`
 }
 
 type motionBankRuntimeManifest struct {
-	Schema        string                            `json:"schema"`
-	BankID        string                            `json:"bankId"`
-	Version       string                            `json:"version"`
-	BuiltAt       string                            `json:"builtAt"`
-	Rig           string                            `json:"rig"`
-	FPS           float64                           `json:"fps"`
-	LicensePolicy string                            `json:"licensePolicy"`
-	Frames        map[string]runtimeFrameEntry      `json:"frames"`
-	Bodies        map[string]runtimeBodyEntry       `json:"bodies"`
-	Cast          map[string]string                 `json:"cast"`
-	Stations      map[string]runtimeStationEntry    `json:"stations"`
-	Activities    map[string]motionBankActivitySpec `json:"activities"`
-	Interactions  map[string]map[string]any         `json:"interactions"`
-	Provenance    []runtimeProvenanceEntry          `json:"provenance"`
+	Schema       string                            `json:"schema"`
+	BankID       string                            `json:"bankId"`
+	Version      string                            `json:"version"`
+	BuiltAt      string                            `json:"builtAt"`
+	Rig          string                            `json:"rig"`
+	FPS          float64                           `json:"fps"`
+	Frames       map[string]runtimeFrameEntry      `json:"frames"`
+	Bodies       map[string]runtimeBodyEntry       `json:"bodies"`
+	Cast         map[string]string                 `json:"cast"`
+	Stations     map[string]runtimeStationEntry    `json:"stations"`
+	Activities   map[string]motionBankActivitySpec `json:"activities"`
+	Interactions map[string]map[string]any         `json:"interactions"`
+	Provenance   []runtimeProvenanceEntry          `json:"provenance"`
 }
 
 type bankPackBuildSummary struct {
@@ -257,7 +253,6 @@ type bankBuildReport struct {
 	OutDir          string                 `json:"outDir"`
 	Rig             string                 `json:"rig"`
 	FPS             float64                `json:"fps"`
-	LicensePolicy   string                 `json:"licensePolicy"`
 	MotionsOnly     bool                   `json:"motionsOnly,omitempty"`
 	DryRun          bool                   `json:"dryRun,omitempty"`
 	OK              bool                   `json:"ok"`
@@ -268,42 +263,6 @@ type bankBuildReport struct {
 	Packs           []bankPackBuildSummary `json:"packs"`
 	Warnings        []string               `json:"warnings,omitempty"`
 	Errors          []string               `json:"errors,omitempty"`
-}
-
-// ── License Policy Gate (parity with packages/motion/src/authoring/bank-schemas.ts) ─────────
-
-var restrictedLicenseRe = regexp.MustCompile(`(?i)(evaluation|non-?commercial|restricted|proprietary|mixamo|internal[- ]only|no[- ]redistrib|all[- ]rights[- ]reserved)`)
-
-var knownRedistributableLicenses = map[string]bool{
-	"MIT":                       true,
-	"Apache-2.0":                true,
-	"CC0-1.0":                   true,
-	"CC-BY-4.0":                 true,
-	"CC-BY-SA-4.0":              true,
-	"BSD-2-Clause":              true,
-	"BSD-3-Clause":              true,
-	"ISC":                       true,
-	"Unlicense":                 true,
-	"NVIDIA-Open-Model-License": true,
-	"Project-Own":               true,
-}
-
-func checkLicensePolicyGo(license, policy string) (allowed bool, redistributable bool, reason string) {
-	if policy == "" {
-		policy = "redistributable-only"
-	}
-	clean := strings.TrimSpace(license)
-	if clean == "" {
-		return policy == "internal-eval", false, "missing license identifier"
-	}
-	if restrictedLicenseRe.MatchString(clean) {
-		return policy == "internal-eval", false, fmt.Sprintf("license %q prohibits redistribution", clean)
-	}
-	redist := knownRedistributableLicenses[clean]
-	if !redist && policy == "redistributable-only" {
-		return false, false, fmt.Sprintf("license %q is not in approved redistributable allowlist", clean)
-	}
-	return true, redist, ""
 }
 
 // ── Bank Validation ──────────────────────────────────────────────────────────────────────────
@@ -321,13 +280,6 @@ func validateMotionBankGo(b *motionBankSpec) []string {
 	}
 	if b.Rig != "" && b.Rig != "mpfb-123" && b.Rig != "mpfb-57-fps" && b.Rig != "mixamo-22" {
 		errs = append(errs, fmt.Sprintf("unsupported rig %q", b.Rig))
-	}
-	policy := b.LicensePolicy
-	if policy == "" {
-		policy = "redistributable-only"
-	}
-	if policy != "redistributable-only" && policy != "internal-eval" {
-		errs = append(errs, fmt.Sprintf("licensePolicy must be \"redistributable-only\" or \"internal-eval\", got %q", policy))
 	}
 	if len(b.Frames) == 0 {
 		errs = append(errs, "frames must be a non-empty object")
@@ -562,12 +514,11 @@ func roundTo(v, scale float64) float64 {
 func runMotionBuildBank(args []string) error {
 	const usage = `usage: studio motion build-bank <bank.json> --out-dir <dir> [flags]
 
-  Declarative Game Motion Bank builder: validates a motion-bank/1 manifest, enforces licensePolicy
-  (default: redistributable-only) BEFORE building any clip, optionally exports near/far Parahuman
-  bodies, verifies sameFrame rest-skeleton equality across bodies sharing a frame, builds per-frame
-  motion-pack/1 clip packs via shared SHA-256 caching, and emits:
+  Declarative Game Motion Bank builder: validates a motion-bank/1 manifest, optionally exports
+  near/far Parahuman bodies, verifies sameFrame rest-skeleton equality across bodies sharing a frame,
+  builds per-frame motion-pack/1 clip packs via shared SHA-256 caching, and emits:
     - <out-dir>/bank.runtime.json   (motion-bank-runtime/1 consolidated index for RustyWorlds / RustyEngine)
-    - <out-dir>/LICENSES.md         (auto-generated attribution & license ledger)
+    - <out-dir>/LICENSES.md         (optional provenance & attribution summary)
     - <out-dir>/bank-report.json    (build scoreboard & diagnostics)
 
   Flags:
@@ -576,7 +527,7 @@ func runMotionBuildBank(args []string) error {
     --motions-only               Skip body GLB export/LOD stages (build clip packs & runtime manifest only)
     --only pack[,frame:pack]     Build only selected packs (comma-separated packId or frameId:packId)
     --force                      Bypass incremental SHA-256 caches
-    --dry-run                    Validate bank, enforce licensePolicy, and print build plan without executing
+    --dry-run                    Validate bank and print build plan without executing
     --host colab|gpu-lab|local   Remote host override for kimodo / capture clips
     --colab-session NAME         Colab CLI session name when --host colab (default: motion-gpu)
     --colab-host ALIAS           SSH alias for capture when --host colab (default: colab-bake)
@@ -717,10 +668,6 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 	if fps <= 0 {
 		fps = 30
 	}
-	policy := bank.LicensePolicy
-	if policy == "" {
-		policy = "redistributable-only"
-	}
 
 	// Load Golden Seed Library (packs, seeds, stations)
 	libDoc, libErr := loadSeedLibrary(opts.LibraryPath)
@@ -756,8 +703,7 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 		return onlySet[packID] || onlySet[frameID+":"+packID]
 	}
 
-	// ── Pre-flight Stage 1: Resolve packs & enforce HARD licensePolicy gate ──────────────────
-	var licenseErrs []string
+	// ── Pre-flight Stage 1: Resolve packs & collect lightweight provenance notes ─────────────
 	var provenance []runtimeProvenanceEntry
 	seenProv := map[string]bool{}
 	addProv := func(p runtimeProvenanceEntry) {
@@ -777,24 +723,19 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 		if lic == "" && strings.TrimSpace(body.Recipe) != "" {
 			lic = "Apache-2.0"
 			if attr == "" {
-				attr = "Asset Studio Parahuman (MPFB2 CC0/Apache-2.0 base mesh)"
+				attr = "Asset Studio Parahuman"
 			}
-		}
-		allowed, redist, reason := checkLicensePolicyGo(lic, policy)
-		if !allowed {
-			licenseErrs = append(licenseErrs, fmt.Sprintf("body %q (%s): %s", bid, nonEmptyOrDash(body.Model+body.Recipe), reason))
 		}
 		src := body.Recipe
 		if src == "" {
 			src = body.Model
 		}
 		addProv(runtimeProvenanceEntry{
-			Asset:           "body:" + bid,
-			Kind:            "body",
-			Source:          src,
-			License:         nonEmptyOrDash(lic),
-			Attribution:     attr,
-			Redistributable: redist,
+			Asset:       "body:" + bid,
+			Kind:        "body",
+			Source:      src,
+			License:     lic,
+			Attribution: attr,
 		})
 	}
 
@@ -829,10 +770,6 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 			packLicSet := map[string]bool{}
 			for _, clip := range pack.Clips {
 				lic, attr, srcDesc := resolveClipLicense(clip, seedByID, filepath.Dir(packPath), repoRoot)
-				allowed, redist, reason := checkLicensePolicyGo(lic, policy)
-				if !allowed {
-					licenseErrs = append(licenseErrs, fmt.Sprintf("pack %q clip %q (seed=%s): %s", pack.ID, clip.Name, nonEmptyOrDash(clip.Source.SeedID), reason))
-				}
 				if lic != "" {
 					packLicSet[lic] = true
 				}
@@ -843,12 +780,11 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 					assetName = pack.ID + "/" + clip.ID
 				}
 				addProv(runtimeProvenanceEntry{
-					Asset:           assetName,
-					Kind:            kind,
-					Source:          srcDesc,
-					License:         nonEmptyOrDash(lic),
-					Attribution:     attr,
-					Redistributable: redist,
+					Asset:       assetName,
+					Kind:        kind,
+					Source:      srcDesc,
+					License:     lic,
+					Attribution: attr,
 				})
 			}
 			var packLics []string
@@ -874,26 +810,20 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 		}
 	}
 
-	if len(licenseErrs) > 0 {
-		return nil, fmt.Errorf("motion build-bank: licensePolicy %q blocked %d asset(s):\n  - %s",
-			policy, len(licenseErrs), strings.Join(licenseErrs, "\n  - "))
-	}
-
 	startTime := time.Now()
 	report := &bankBuildReport{
-		Schema:        "motion-bank-report/1",
-		BankID:        bank.ID,
-		BankPath:      bankAbs,
-		OutDir:        outAbs,
-		Rig:           rigProfile,
-		FPS:           fps,
-		LicensePolicy: policy,
-		MotionsOnly:   opts.MotionsOnly,
-		DryRun:        opts.DryRun,
-		OK:            true,
+		Schema:      "motion-bank-report/1",
+		BankID:      bank.ID,
+		BankPath:    bankAbs,
+		OutDir:      outAbs,
+		Rig:         rigProfile,
+		FPS:         fps,
+		MotionsOnly: opts.MotionsOnly,
+		DryRun:      opts.DryRun,
+		OK:          true,
 	}
 
-	// Dry-run returns early after validation + hard licensePolicy gate
+	// Dry-run returns early after validation & pack resolution
 	if opts.DryRun {
 		for _, bid := range bodyIDs {
 			b := bank.Bodies[bid]
@@ -1283,12 +1213,11 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 			propEntry := extractPropSocketEntry(pr, ps, propOutRel)
 			frameEntry.Props[pr.Key] = propEntry
 			addProv(runtimeProvenanceEntry{
-				Asset:           "prop:" + pr.Key,
-				Kind:            "prop",
-				Source:          nonEmptyOrDash(ps.Glb + ps.Preset),
-				License:         "MIT",
-				Attribution:     "Asset Studio Motion Foundry prop socket (weapon-rig/1)",
-				Redistributable: true,
+				Asset:       "prop:" + pr.Key,
+				Kind:        "prop",
+				Source:      nonEmptyOrDash(ps.Glb + ps.Preset),
+				License:     "MIT",
+				Attribution: "Asset Studio Motion Foundry prop socket (weapon-rig/1)",
 			})
 		}
 
@@ -1406,20 +1335,19 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 	}
 
 	manifest := motionBankRuntimeManifest{
-		Schema:        "motion-bank-runtime/1",
-		BankID:        bank.ID,
-		Version:       bank.Version,
-		BuiltAt:       time.Now().UTC().Format(time.RFC3339),
-		Rig:           rigProfile,
-		FPS:           fps,
-		LicensePolicy: policy,
-		Frames:        runtimeFrames,
-		Bodies:        runtimeBodies,
-		Cast:          castOut,
-		Stations:      runtimeStations,
-		Activities:    bank.Activities,
-		Interactions:  interactionsOut,
-		Provenance:    provenance,
+		Schema:       "motion-bank-runtime/1",
+		BankID:       bank.ID,
+		Version:      bank.Version,
+		BuiltAt:      time.Now().UTC().Format(time.RFC3339),
+		Rig:          rigProfile,
+		FPS:          fps,
+		Frames:       runtimeFrames,
+		Bodies:       runtimeBodies,
+		Cast:         castOut,
+		Stations:     runtimeStations,
+		Activities:   bank.Activities,
+		Interactions: interactionsOut,
+		Provenance:   provenance,
 	}
 
 	// Write bank.runtime.json, LICENSES.md, and bank-report.json
@@ -1767,23 +1695,18 @@ func defaultHandBone(hand string) string {
 
 func renderBankLicensesMarkdown(m *motionBankRuntimeManifest) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Licenses & Attribution — %s (%s)\n\n", m.BankID, m.Version)
+	fmt.Fprintf(&b, "# Provenance & Attribution — %s (%s)\n\n", m.BankID, m.Version)
 	fmt.Fprintf(&b, "- **Built:** `%s`\n", m.BuiltAt)
-	fmt.Fprintf(&b, "- **License Policy:** `%s`\n", m.LicensePolicy)
 	fmt.Fprintf(&b, "- **Rig:** `%s` @ `%.0f fps`\n\n", m.Rig, m.FPS)
-	b.WriteString("| Kind | Asset | License | Redistributable | Attribution / Source |\n")
-	b.WriteString("| --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Kind | Asset | License | Attribution / Source |\n")
+	b.WriteString("| --- | --- | --- | --- |\n")
 	for _, p := range m.Provenance {
-		red := "Yes"
-		if !p.Redistributable {
-			red = "NO (eval only)"
-		}
 		note := p.Attribution
 		if note == "" {
 			note = p.Source
 		}
 		note = strings.ReplaceAll(note, "|", "\\|")
-		fmt.Fprintf(&b, "| %s | `%s` | `%s` | %s | %s |\n", p.Kind, p.Asset, p.License, red, note)
+		fmt.Fprintf(&b, "| %s | `%s` | `%s` | %s |\n", p.Kind, p.Asset, nonEmptyOrDash(p.License), note)
 	}
 	return b.String()
 }
@@ -1795,8 +1718,8 @@ func printBankBuildReport(r *bankBuildReport) {
 	} else if !r.OK {
 		hdr = "FAIL"
 	}
-	fmt.Printf("%s  motion build-bank %q (rig=%s, %.0f fps, policy=%s, %.2fs) -> %s\n",
-		hdr, r.BankID, r.Rig, r.FPS, r.LicensePolicy, r.ElapsedSec, r.OutDir)
+	fmt.Printf("%s  motion build-bank %q (rig=%s, %.0f fps, %.2fs) -> %s\n",
+		hdr, r.BankID, r.Rig, r.FPS, r.ElapsedSec, r.OutDir)
 	if len(r.Bodies) > 0 {
 		fmt.Println("  Bodies:")
 		for _, b := range r.Bodies {

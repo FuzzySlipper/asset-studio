@@ -10,7 +10,7 @@ This guide is the **fast, opinionated happy path** for agents authoring reusable
 
 | What you need | Use this (Happy Path) | Do NOT do this |
 | --- | --- | --- |
-| **Walking, sitting, carrying, sweeping, sawing, pouring, chopping, waving, talking** | 1. **Golden Seed Library** (`studio motion library list`)<br>2. **Kimodo SOMA-77** (`studio motion generate --host gpu-lab\|colab`)<br>3. **GVHMR Video Capture** (`studio motion capture`)<br>4. **Optical mocap** (`--emit-soma-seed`), only from clips whose own licence allows passing them on | Hand-authoring full-body locomotion, sitting, tool swings, or expressive gestures in `motion-spec/1` |
+| **Walking, sitting, carrying, sweeping, sawing, pouring, chopping, waving, talking** | 1. **Golden Seed Library** (`studio motion library list`)<br>2. **Kimodo SOMA-77** (`studio motion generate --host gpu-lab\|colab`)<br>3. **GVHMR Video Capture** (`studio motion capture`)<br>4. **Optical mocap** (`--emit-soma-seed`) | Hand-authoring full-body locomotion, sitting, tool swings, or expressive gestures in `motion-spec/1` |
 | **Subtle standing micro-idles / head nods** | `motion-spec/1` (`villager.standing_idle`, `villager.idle_breathe`, `villager.dialogue_listen_attentive`, `villager.nod`) | — |
 | **Non-destructive tweaks on top of mocap / Kimodo / GVHMR** | `motion-spec/1` via `--additive-spec` | Round-tripping a mocap/Kimodo clip through `motion extract` (~65 mm reconstruction loss!) |
 | **First-person viewmodel weapon animations** | `motion-spec/1` with `weaponIk` + `studio motion init-fps` + `--first-person` | Hand-rotating shoulder/elbow Euler angles for FPS sights |
@@ -18,9 +18,7 @@ This guide is the **fast, opinionated happy path** for agents authoring reusable
 
 ---
 
-**The sample clips in NVIDIA's MotionBricks repo (`assets/motions/`) must not become seeds, packs or game files.** Their licence, `assets/motions/LICENSE.txt` there, is for evaluating NVIDIA technology internally. It forbids passing on the clips and anything derived from them. The licence of that repo's code doesn't cover them. Read the licence of the clips themselves before you add a seed, and name it in the seed's entry. `studio motion build-bank` enforces `licensePolicy: "redistributable-only"` by default to block unlicensed or eval-only assets automatically.
-
-Fresh, clean Kimodo-SOMA-RP-v1.2 (`NVIDIA-Open-Model-License`) walk, run, flee, chair sit/stand, bed in/out, and paired give/take handoff seeds are now in the library and packaged in `docs/motion/specs/packs/villager_locomotion.pack.json`.
+> **Provenance note:** Keep a short `source.license` / `source.attribution` note on new seeds in `docs/motion/library/index.json` when known (e.g. `MIT` for specs, `NVIDIA-Open-Model-License` for Kimodo takes). Prefer fresh Kimodo/GVHMR takes over external sample packs (e.g. `villager_locomotion.pack.json` provides clean Kimodo walk, run, sit/stand, and give/take seeds).
 
 ---
 

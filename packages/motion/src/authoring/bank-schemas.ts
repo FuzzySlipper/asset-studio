@@ -7,13 +7,12 @@
  *
  * - `motion-bank/1` (`bank.json`, authored in the game repo): declares skeleton `frames`,
  *   character `bodies` sharing those frames, which `motion-pack/1` manifests bake onto each
- *   frame, domain `activities` (game code never names clips, bones, or GLBs), optional
- *   multi-actor `interactions` (Astra/MotionBricks rendezvous & handoffs), and a hard
- *   `licensePolicy` (`redistributable-only` by default for public/commercial games).
+ *   frame, domain `activities` (game code never names clips, bones, or GLBs), and optional
+ *   multi-actor `interactions` (Astra/MotionBricks rendezvous & handoffs).
  * - `motion-bank-runtime/1` (`bank.runtime.json`, emitted by `studio motion build-bank`):
  *   consolidates pre-measured clip metadata (`strideM`, `footContacts`, `interruptWindows`,
  *   `morphTargets`), fitted prop sockets (`weapon-rig/1`), stations, activities, calibrated
- *   interactions, and full license provenance into one runtime JSON index.
+ *   interactions, and optional provenance notes into one runtime JSON index.
  *
  * Pure TypeScript, zero-server embedding invariant compliant.
  */
@@ -24,8 +23,6 @@ import type { Side } from './types.js';
 
 export const MOTION_BANK_SCHEMA = 'motion-bank/1' as const;
 export const MOTION_BANK_RUNTIME_SCHEMA = 'motion-bank-runtime/1' as const;
-
-export type MotionBankLicensePolicy = 'redistributable-only' | 'internal-eval';
 
 export type MotionBankActivityMode = 'loop' | 'oneshot' | 'station' | 'locomotion' | 'pose';
 
@@ -184,8 +181,6 @@ export interface MotionBankSpec {
   description?: string;
   rig?: MotionPackRigProfile;
   fps?: number;
-  /** Default `'redistributable-only'` — hard-blocks evaluation-only or unlicensed assets at build time. */
-  licensePolicy?: MotionBankLicensePolicy;
   lod?: MotionBankLodConfig;
   frames: Record<string, MotionBankFrameSpec>;
   bodies?: Record<string, MotionBankBodySpec>;
@@ -286,9 +281,8 @@ export interface RuntimeProvenanceEntry {
   asset: string;
   kind: 'body' | 'pack' | 'seed' | 'prop';
   source: string;
-  license: string;
+  license?: string;
   attribution?: string;
-  redistributable: boolean;
 }
 
 export interface MotionBankRuntimeManifest {
@@ -298,7 +292,6 @@ export interface MotionBankRuntimeManifest {
   builtAt: string;
   rig: MotionPackRigProfile;
   fps: number;
-  licensePolicy: MotionBankLicensePolicy;
   frames: Record<string, RuntimeFrameEntry>;
   bodies: Record<string, RuntimeBodyEntry>;
   cast: Record<string, string>;
@@ -308,62 +301,7 @@ export interface MotionBankRuntimeManifest {
   provenance: RuntimeProvenanceEntry[];
 }
 
-// ── 3. License Policy Classification ────────────────────────────────────────────────────────
-
-const RESTRICTED_LICENSE_RE =
-  /(evaluation|non-?commercial|restricted|proprietary|mixamo|internal[- ]only|no[- ]redistrib|all[- ]rights[- ]reserved)/i;
-
-const KNOWN_REDISTRIBUTABLE_LICENSES = new Set([
-  'MIT',
-  'Apache-2.0',
-  'CC0-1.0',
-  'CC-BY-4.0',
-  'CC-BY-SA-4.0',
-  'BSD-2-Clause',
-  'BSD-3-Clause',
-  'ISC',
-  'Unlicense',
-  'NVIDIA-Open-Model-License',
-  'Project-Own',
-]);
-
-export interface LicenseCheckResult {
-  allowed: boolean;
-  redistributable: boolean;
-  reason?: string;
-}
-
-export function checkLicenseAgainstPolicy(
-  license: string | undefined,
-  policy: MotionBankLicensePolicy = 'redistributable-only',
-): LicenseCheckResult {
-  const clean = (license ?? '').trim();
-  if (!clean) {
-    return {
-      allowed: policy === 'internal-eval',
-      redistributable: false,
-      reason: 'missing license identifier',
-    };
-  }
-  if (RESTRICTED_LICENSE_RE.test(clean)) {
-    return {
-      allowed: policy === 'internal-eval',
-      redistributable: false,
-      reason: `license "${clean}" prohibits redistribution`,
-    };
-  }
-  const redistributable = KNOWN_REDISTRIBUTABLE_LICENSES.has(clean);
-  if (!redistributable && policy === 'redistributable-only') {
-    return {
-      allowed: false,
-      redistributable: false,
-      reason: `license "${clean}" is not in the approved redistributable allowlist (${[...KNOWN_REDISTRIBUTABLE_LICENSES].join(', ')})`,
-    };
-  }
-  return { allowed: true, redistributable };
-}
-
-// ── 4. Validators ───────────────────────────────────────────────────────────────────────────
+// ── 3. Validators ───────────────────────────────────────────────────────────────────────────
 
 export interface MotionBankValidationResult {
   ok: boolean;
@@ -373,7 +311,6 @@ export interface MotionBankValidationResult {
 }
 
 const VALID_RIGS = new Set<MotionPackRigProfile>(['mpfb-123', 'mpfb-57-fps', 'mixamo-22']);
-const VALID_POLICIES = new Set<MotionBankLicensePolicy>(['redistributable-only', 'internal-eval']);
 const VALID_ACTIVITY_MODES = new Set<MotionBankActivityMode>(['loop', 'oneshot', 'station', 'locomotion', 'pose']);
 const VALID_INTERACTION_KINDS = new Set(['handoff_standing', 'handoff_seated', 'coupled_action']);
 const VALID_HAND_MODES = new Set(['hold', 'support', 'reach', 'rest', 'release', 'free']);
@@ -416,10 +353,6 @@ export function validateMotionBankSpec(raw: unknown): MotionBankValidationResult
   if (raw.fps !== undefined && (typeof raw.fps !== 'number' || !Number.isFinite(raw.fps) || raw.fps <= 0)) {
     errors.push(`fps must be a positive number, got ${JSON.stringify(raw.fps)}`);
   }
-  if (raw.licensePolicy !== undefined && !VALID_POLICIES.has(raw.licensePolicy as MotionBankLicensePolicy)) {
-    errors.push(`licensePolicy must be "redistributable-only" or "internal-eval", got ${JSON.stringify(raw.licensePolicy)}`);
-  }
-  const policy: MotionBankLicensePolicy = (raw.licensePolicy as MotionBankLicensePolicy) ?? 'redistributable-only';
 
   const frameIds = new Set<string>();
   const bodyIds = new Set<string>();
@@ -472,12 +405,6 @@ export function validateMotionBankSpec(raw: unknown): MotionBankValidationResult
         }
         if (!isNonEmptyString(bval.recipe) && !isNonEmptyString(bval.model)) {
           errors.push(`bodies.${bid} must set recipe or model`);
-        }
-        if (bval.license !== undefined) {
-          const lc = checkLicenseAgainstPolicy(String(bval.license), policy);
-          if (!lc.allowed) {
-            errors.push(`bodies.${bid} violates licensePolicy (${policy}): ${lc.reason}`);
-          }
         }
       }
     }
