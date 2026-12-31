@@ -102,7 +102,7 @@ describe('rebaseClipOntoRest', () => {
     for (const name of was.keys()) expect(was.get(name)!.clone().multiplyScalar(0.8).distanceTo(is.get(name)!), name).toBeLessThan(0.002);
   });
 
-  it('has the limbs point the same way on a body that stands differently at rest', () => {
+  it('has the legs point the same way on a body that stands differently at rest', () => {
     const [a, b] = [body(studio), body(fitted)];
     // The other one's rest pose has its legs back and its knees bent.
     for (const side of ['l', 'r']) {
@@ -131,6 +131,13 @@ describe('pinned legs', () => {
     const [h, k, f] = [`thigh_${side}`, `calf_${side}`, `foot_${side}`].map((n) => at.get(n)!);
     return 180 - (h.clone().sub(k).angleTo(f.clone().sub(k)) * 180) / Math.PI;
   };
+
+  it('keep the bend a pack asks for', () => {
+    const who = body({});
+    const still = new AnimationClip('stands', 1, [new VectorKeyframeTrack('pelvis.position', [0, 1], [0, 0.9, 0, 0, 0.9, 0])]);
+    const { clip } = finishHumanoidClip(who.root, who.skeleton, still, { pinFeet: true, legStretch: 0.985 });
+    for (const side of ['l', 'r']) expect(knee(pose(who, clip, 0.5), side), side).toBeGreaterThan(17);
+  });
 
   it('stay as straight as the motion has them, and bend no straighter than it does', () => {
     for (const bends of [4, 12, 30]) {

@@ -150,6 +150,11 @@ export interface FinishHumanoidClipOptions {
   hubSnapFingers?: boolean;
   /** Allow standing hubs (`stand_neutral`, `stand_carry_2h`, `combat_guard`) to move legs (default `false` — avoids sliding planted boots). */
   hubSnapLegs?: boolean;
+  /**
+   * How far a pinned leg may stretch, as a share of its length: 0.985 keeps every knee bent by 20 degrees or more, which suits
+   * heavy work. Left out, a leg may be as straight as the motion has it.
+   */
+  legStretch?: number;
   /** Enable rolling-contact foot pinning + swing redistribution + 2-bone leg IK + sole grounding (default `true`). */
   pinFeet?: boolean;
   /** Optional explicit foot contact intervals (e.g. from `motion-marks/1`). */
@@ -1483,7 +1488,7 @@ export function finishHumanoidClip(
           const hipP = bonesByName.get(`thigh_${s}`)!.getWorldPosition(new Vector3());
           const d = hipP.distanceTo(tgt.at);
           const own = hipP.distanceTo(bonesByName.get(`foot_${s}`)!.getWorldPosition(new Vector3())) / legLen[s];
-          stretch[s][f] = Math.max(0.985, Math.min(0.999, own));
+          stretch[s][f] = options.legStretch ?? Math.max(0.985, Math.min(0.999, own));
           const maxD = legLen[s] * stretch[s][f];
           if (d > maxD) {
             const horizSq = (hipP.x - tgt.at.x) ** 2 + (hipP.z - tgt.at.z) ** 2;

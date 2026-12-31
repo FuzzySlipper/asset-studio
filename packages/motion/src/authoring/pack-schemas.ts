@@ -134,6 +134,8 @@ export interface MotionPackFinishSpec {
   hubBlendSec?: number;
   hubSnapFingers?: boolean;
   hubSnapLegs?: boolean;
+  /** How far a pinned leg may stretch, as a share of its length (0.985 keeps knees bent by 20 degrees). Default: as straight as the motion has it. */
+  legStretch?: number;
   /** Rolling-contact foot pinning & fitted-sole grounding (default `true` unless `upperBody`). */
   pinFeet?: boolean;
   useMarksContacts?: boolean;

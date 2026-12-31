@@ -90,6 +90,7 @@ type motionPackFinishSpec struct {
 	HubBlendSec      float64   `json:"hubBlendSec,omitempty"`
 	HubSnapFingers   *bool     `json:"hubSnapFingers,omitempty"`
 	HubSnapLegs      *bool     `json:"hubSnapLegs,omitempty"`
+	LegStretch       float64   `json:"legStretch,omitempty"`
 	PinFeet          *bool     `json:"pinFeet,omitempty"`
 	UseMarksContacts *bool     `json:"useMarksContacts,omitempty"`
 	UpperBody        *bool     `json:"upperBody,omitempty"`
@@ -1962,6 +1963,9 @@ func runPackClipFinish(
 	}
 	if fin.HubBlendSec > 0 {
 		params["hubBlendSec"] = fin.HubBlendSec
+	}
+	if fin.LegStretch > 0 {
+		params["legStretch"] = fin.LegStretch
 	}
 	if len(fin.RootOffset) == 3 {
 		params["rootOffset"] = fmt.Sprintf("%s,%s,%s", fmtNum(fin.RootOffset[0]), fmtNum(fin.RootOffset[1]), fmtNum(fin.RootOffset[2]))

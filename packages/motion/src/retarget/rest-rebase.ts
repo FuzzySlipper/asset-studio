@@ -18,10 +18,10 @@ const SAME_REST = (0.5 * Math.PI) / 180;
  *
  * Local rotations only mean the same on both when their rest orientations match. A spec bakes on the studio's own
  * Parahuman, whose pelvis axis lies 16 degrees off a fitted character's, so copied rotations tip the whole body over.
- * The two also stand differently at rest, thighs a little ahead or back and elbows more or less bent. So limbs and fingers
- * point where they point in the clip. Pelvis, spine, head and feet keep their world rotation relative to rest: where their
- * joints lie inside a body says nothing about how it holds itself. The pelvis keeps its way from its rest position, scaled
- * by how high it is on each.
+ * The two also stand differently at rest, thighs a little ahead or back. So legs point where they point in the clip, or
+ * the hips would come to lie ahead of the feet or behind them. Everything else keeps its world rotation relative to rest:
+ * where the joints lie inside a trunk says nothing about how it holds itself, and arms at rest are clear of their own body,
+ * however broad that is. The pelvis keeps its way from its rest position, scaled by how high it is on each.
  * Returns the clip itself when the rests match already.
  * Both skeletons have to be in their rest pose, and are left in it.
  */
@@ -113,14 +113,10 @@ interface Rest {
   parentScale: Vector3;
 }
 
-/** The joint a bone points to, or null for one that keeps its turn from rest: pelvis, spine, head and feet. */
+/** The joint a bone of a leg points to, or null for one that keeps its turn from rest. */
 function pointsTo(name: string): [string, string] | null {
-  const [, limb, side] = /^(thigh|calf|upperarm|lowerarm)(?:_twist_\d+)?(_[lr])$/.exec(name) ?? [];
-  if (limb) return [limb + side, { thigh: 'calf', calf: 'foot', upperarm: 'lowerarm', lowerarm: 'hand' }[limb]! + side];
-  const [, of] = /^(?:clavicle|hand)(_[lr])$/.exec(name) ?? [];
-  if (of) return [name, (name.startsWith('hand') ? 'middle_01' : 'upperarm') + of];
-  const [, finger, joint, hand] = /^(thumb|index|middle|ring|pinky)_0([123])(_[lr])$/.exec(name) ?? [];
-  return finger ? [`${finger}_0${Math.min(2, Number(joint))}${hand}`, `${finger}_0${Math.min(3, Number(joint) + 1)}${hand}`] : null;
+  const [, limb, side] = /^(thigh|calf)(?:_twist_\d+)?(_[lr])$/.exec(name) ?? [];
+  return limb ? [limb + side, (limb === 'thigh' ? 'calf' : 'foot') + side] : null;
 }
 
 function swingToSource(name: string, from: Map<string, Rest>, to: Map<string, Rest>): Quaternion {

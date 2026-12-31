@@ -478,6 +478,7 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
       hubBlendSec: typeof params.hubBlendSec === 'number' && params.hubBlendSec > 0 ? params.hubBlendSec : undefined,
       hubSnapFingers: params.hubSnapFingers === true,
       hubSnapLegs: params.hubSnapLegs === true,
+      legStretch: typeof params.legStretch === 'number' && params.legStretch > 0 ? Math.min(0.999, params.legStretch) : undefined,
       pinFeet: params.pinFeet !== false,
       footContacts: useExplicitContacts
         ? (existingEntry!.footContacts as { left?: FootContactInterval[]; right?: FootContactInterval[] })
