@@ -1,6 +1,6 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "updatedAt": "2026-12-31",
   "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
@@ -973,6 +973,36 @@
         "craft",
         "kimodo",
         "loop"
+      ]
+    },
+    {
+      "id": "villager.lift_crate",
+      "label": "Lifting a Crate off the Ground With Both Hands (Kimodo SOMA-77)",
+      "category": "carry",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.2,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_lift_crate.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 5, prompt \"A person bends their knees, takes hold of a heavy box on the floor in front of them with both hands, lifts it with a straight back and stands upright holding it.\" (villager_lift_crate.choreo.json). Frames 12 to 108, cut with cut_seed.py part --stands. The hands are lowest from 0.3 to 0.42 of it, some 0.35 m high and 0.5 m ahead, and the hips are at half their height there. Lead both hands to what is lifted. Played backwards it puts something down.",
+      "tags": [
+        "villager",
+        "carry",
+        "crate",
+        "lift",
+        "kimodo"
       ]
     },
     {

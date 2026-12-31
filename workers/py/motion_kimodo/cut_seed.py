@@ -12,7 +12,7 @@ moves, so a seed made with it has lost how the hips go down as somebody sits. Th
 A loop begins best where one foot passes the other under the body. What is left over at its seam is spread over the whole stride, and left and right
 are made alike, each half a stride after the other. Work is done over and over too, but each hand has its own part in it, so `again` leaves left and
 right as they are, and the head as well, since it looks at the work; for somebody who looks around --level brings it level. In a part the game moves the body, from where somebody stands to the seat for one, so only its height
-is left in it. Kimodo's people hold their heads higher than ours: a loop's head is brought level on the whole, and a part's is lowered by --nod degrees.
+is left in it, unless it is done with the feet in one place (--stands). Kimodo's people hold their heads higher than ours: a loop's head is brought level on the whole, and a part's is lowered by --nod degrees.
 """
 import argparse
 import json
@@ -198,14 +198,16 @@ def again(take, first, last):
     return root, turns, "Once over, made a loop where they stand"
 
 
-def part(take, first, last, lower):
+def part(take, first, last, lower, stands):
     hips = take.names.index("Hips")
     face = about_up(Rotation.from_quat(take.turns[[first, last], hips]).apply([0, 0, 1]).mean(0))
     root = np.zeros((last - first + 1, 3))
     root[:, 1] = take.places[first : last + 1, hips, 1]
+    if stands:
+        root[:, [0, 2]] = face.apply(take.places[first : last + 1, hips] - take.places[first, hips])[:, [0, 2]]
     turns = turned(face, take.turns[first : last + 1])
     nod(take, turns, lower)
-    return root, turns, f"The hips stay over the origin, and the head is {lower:g} degrees lower"
+    return root, turns, f"The {'feet stay where they are' if stands else 'hips stay over the origin'}, and the head is {lower:g} degrees lower"
 
 
 if __name__ == "__main__":
@@ -217,13 +219,14 @@ if __name__ == "__main__":
     asks.add_argument("id")
     asks.add_argument("out")
     asks.add_argument("--nod", type=float, default=11, help="for a part: how many degrees lower the head is held (default 11)")
+    asks.add_argument("--stands", action="store_true", help="for a part: the feet stay and the hips go back and ahead over them, as when somebody lifts something")
     asks.add_argument("--level", action="store_true", help="for work: the head is brought level on the whole, as a loop's always is")
     asks.add_argument("--arms", type=float, default=0, help="how many degrees further from the body the arms are held, for broader people")
     asks.add_argument("--lean", type=float, help="for a loop: how many degrees the back leans forward on the whole, if not as in the take")
     asked = asks.parse_args()
     take = Take(asked.take)
     if asked.makes == "part":
-        hips, turns, how = part(take, asked.first, asked.last, asked.nod)
+        hips, turns, how = part(take, asked.first, asked.last, asked.nod, asked.stands)
     else:
         hips, turns, how = (loop if asked.makes == "loop" else again)(take, asked.first, asked.last)
     if asked.lean is not None:

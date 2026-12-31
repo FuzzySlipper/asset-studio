@@ -1,0 +1,29 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_lift_crate",
+  "name": "Villager_Lift_Crate",
+  "duration": 4,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 4,
+      "text": "A person bends their knees, takes hold of a heavy box on the floor in front of them with both hands, lifts it with a straight back and stands upright holding it."
+    }
+  ],
+  "rootPath": [
+    {
+      "t": 0,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    },
+    {
+      "t": 4,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    }
+  ]
+}
