@@ -423,6 +423,16 @@ func runMotionCapture(args []string) error {
 		if fingerRigLAbs != "" {
 			finParams["fingerRigLPath"] = fingerRigLAbs
 		}
+		if strings.TrimSpace(*weaponRigArg) != "" {
+			if abs, err := filepath.Abs(strings.TrimSpace(*weaponRigArg)); err == nil {
+				finParams["weaponRigPath"] = abs
+			}
+		}
+		if strings.TrimSpace(*weaponRigLArg) != "" {
+			if abs, err := filepath.Abs(strings.TrimSpace(*weaponRigLArg)); err == nil {
+				finParams["weaponRigLPath"] = abs
+			}
+		}
 		ctxF, cancelF := context.WithTimeout(context.Background(), 180*time.Second)
 		err = worker.Call(ctxF, "motion.finish", finParams, &finishOut)
 		cancelF()
@@ -445,6 +455,23 @@ func runMotionCapture(args []string) error {
 		}
 		if refAbs != "" {
 			aParams["referenceRig"] = refAbs
+		}
+		if strings.TrimSpace(*stationArg) != "" {
+			aParams["stationPath"] = strings.TrimSpace(*stationArg)
+		}
+		if strings.TrimSpace(*weaponRigArg) != "" {
+			if abs, err := filepath.Abs(strings.TrimSpace(*weaponRigArg)); err == nil {
+				aParams["weaponRigPath"] = abs
+			}
+		} else if fingerRigResolved != "" {
+			aParams["weaponRigPath"] = fingerRigResolved
+		}
+		if strings.TrimSpace(*weaponRigLArg) != "" {
+			if abs, err := filepath.Abs(strings.TrimSpace(*weaponRigLArg)); err == nil {
+				aParams["weaponRigLPath"] = abs
+			}
+		} else if fingerRigLAbs != "" {
+			aParams["weaponRigLPath"] = fingerRigLAbs
 		}
 		var strictRes map[string]any
 		if aErr := worker.Call(ctxA, "motion.auditGlb", aParams, &strictRes); aErr == nil {

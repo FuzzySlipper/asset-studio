@@ -90,6 +90,7 @@ import {
   type WeaponRigSpec,
   type GripRecipeId,
   type GripStopRule,
+  type MountedPropAuditSpec,
   type MotionBakeRigProfile,
   type MotionClipMarks,
   type MotionMarksClipEntry,
@@ -762,9 +763,10 @@ export async function handleMotion(
         : undefined;
 
     const wr = params.weaponRig as WeaponRigSpec | undefined;
-    const manualSeat = pickPointLocal || handleAxisLocal || muzzleAxisLocal || params.flip || params.rollDeg ||
+    const manualSeat = pickPointLocal || handleAxisLocal || muzzleAxisLocal || params.flip || params.flipEdge || params.rollDeg ||
       params.pitchDeg || params.slideM || params.depthM || stopRule;
     const useSeed = !manualSeat && wr?.side === side && wr.recipe === recipeId && params.surfaceFit !== false;
+    const baseRollDeg = typeof params.rollDeg === 'number' ? params.rollDeg : 0;
     const solved = solveContactDrivenGrip(targetRoot, targetSkeleton, side, propObj, {
       recipe: recipeId,
       autoSeat: params.autoSeat !== false,
@@ -782,7 +784,7 @@ export async function handleMotion(
           : socketScale((params.weaponRig as WeaponMetadataSpec | undefined)?.socket),
       seat: {
         flip: params.flip === true,
-        rollDeg: typeof params.rollDeg === 'number' ? params.rollDeg : 0,
+        rollDeg: baseRollDeg + (params.flipEdge === true ? 180 : 0),
         pitchDeg: typeof params.pitchDeg === 'number' ? params.pitchDeg : 0,
         slideM: typeof params.slideM === 'number' ? params.slideM : 0,
         depthBiasM: typeof params.depthM === 'number' ? params.depthM : 0,
@@ -806,8 +808,17 @@ export async function handleMotion(
       movingParts: Object.keys(mergedMoving).length > 0 ? mergedMoving : undefined,
       sightLine: authoredMeta?.sightLine,
     });
-    if (params.flipEdge === true) {
-      weaponRig = flipWeaponCuttingEdge(weaponRig);
+    // For procedural hammer proxy, stamp exact striking-face center & normal (+Z) unless explicitly authored
+    if (propPresetRaw === 'hammer' && !authoredMeta?.parts?.cuttingEdge && weaponRig.parts) {
+      const s = typeof params.length === 'number' && params.length > 0 ? params.length / 0.38 : 1.0;
+      weaponRig.parts.cuttingEdge = {
+        point: [0, Math.round(0.30 * s * 10000) / 10000, Math.round(0.070 * s * 10000) / 10000],
+        start: [0, Math.round(0.276 * s * 10000) / 10000, Math.round(0.070 * s * 10000) / 10000],
+        end: [0, Math.round(0.324 * s * 10000) / 10000, Math.round(0.070 * s * 10000) / 10000],
+        dir: [0, 0, 1],
+        planeNormal: [1, 0, 0],
+        kind: 'blunt',
+      };
     }
 
     let gripOut: string | undefined;
@@ -926,6 +937,38 @@ export async function handleMotion(
       ? params.impactTimesSec.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
       : undefined;
     const strictHumanoid = params.strictHumanoid === true;
+    let stationSpec: StationSpec | null = null;
+    if (typeof params.stationPath === 'string' && params.stationPath.trim()) {
+      const stRaw = params.stationPath.trim();
+      const builtin = BUILTIN_STATION_SPECS[stRaw.toLowerCase()];
+      if (builtin) {
+        stationSpec = builtin;
+      } else {
+        const stAbs = path.resolve(stRaw);
+        stationSpec = JSON.parse(fs.readFileSync(stAbs, 'utf8')) as StationSpec;
+      }
+    }
+    const propTarget =
+      Array.isArray(params.propTarget) &&
+      params.propTarget.length === 3 &&
+      params.propTarget.every((v) => typeof v === 'number' && Number.isFinite(v))
+        ? ([params.propTarget[0], params.propTarget[1], params.propTarget[2]] as [number, number, number])
+        : undefined;
+    const mountedProps: MountedPropAuditSpec[] = [];
+    const loadPropRig = (rawPath: unknown, forcedSide?: 'L' | 'R') => {
+      if (typeof rawPath !== 'string' || !rawPath.trim()) return;
+      for (const piece of rawPath.split(',').map((s) => s.trim()).filter(Boolean)) {
+        const absRig = path.resolve(piece);
+        const doc = JSON.parse(fs.readFileSync(absRig, 'utf8')) as WeaponRigSpec | WeaponMetadataSpec;
+        mountedProps.push({
+          weaponRig: doc,
+          ...(forcedSide ? { side: forcedSide } : {}),
+          ...(propTarget ? { targetPoint: propTarget } : {}),
+        });
+      }
+    };
+    loadPropRig(params.weaponRigPath);
+    loadPropRig(params.weaponRigLPath, 'L');
     const report = await withSilentStdout(() =>
       auditGlbAnimation(buffer, {
         targetRig: typeof params.targetRig === 'string' && params.targetRig.trim() ? params.targetRig.trim() : 'mixamo-22',
@@ -938,6 +981,8 @@ export async function handleMotion(
         clipSpeedMps,
         impactTimesSec,
         strictHumanoid,
+        ...(mountedProps.length > 0 ? { props: mountedProps } : {}),
+        ...(stationSpec ? { station: stationSpec } : {}),
       }),
     );
     return {

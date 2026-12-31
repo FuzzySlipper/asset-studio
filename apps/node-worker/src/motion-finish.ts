@@ -15,17 +15,21 @@ import {
   loadGlbAsset,
   normalizeBakeRigProfile,
   parseSocketDocument,
+  resolveWeaponParts,
   validateStationSpec,
   type FinishHumanoidClipOptions,
   type FinishHumanoidClipSummary,
   type FootContactInterval,
   type HandTargetPin,
+  type MountedPropAuditSpec,
   type MotionBakeRigProfile,
   type MotionMarksClipEntry,
   type PropCarrySpec,
   type QuatTuple,
   type StationSpec,
   type TwoHandPropLock,
+  type WeaponMetadataSpec,
+  type WeaponRigSpec,
 } from '@asset-studio/motion';
 import type { AnimationClip, Object3D, Skeleton } from 'three';
 import { Quaternion, Vector3 } from 'three';
@@ -73,17 +77,88 @@ function resolveWeaponRigPartInHandLocal(
   return [p.x, p.y, p.z];
 }
 
-function parseHandPinString(raw: string, weaponRigDoc?: Record<string, unknown>): HandTargetPin {
-  // Format: "R@0.58:0.04,0.90,0.54" or "R@0.58:0.04,0.90,0.54|tip=0,0.28,0|in=0.22|hold=0.04|out=0.24"
-  // Also supports named weapon-rig part offsets: `tip=cuttingEdge` | `tip=tip` | `tip=muzzle` | `tip=face`.
+function resolveWeaponRigAxesInHandLocal(
+  weaponRigDoc: Record<string, unknown> | undefined,
+): { shaftInHand?: [number, number, number]; faceInHand?: [number, number, number] } {
+  if (!weaponRigDoc) return {};
+  const sock = weaponRigDoc.socket as { quaternion?: number[] } | undefined;
+  if (!sock?.quaternion || sock.quaternion.length !== 4) return {};
+  const q = new Quaternion(sock.quaternion[0], sock.quaternion[1], sock.quaternion[2], sock.quaternion[3]).normalize();
+  const parts = resolveWeaponParts(weaponRigDoc as Partial<WeaponRigSpec>);
+  const aim = weaponRigDoc.aim as { axis?: number[]; up?: number[] } | undefined;
+
+  const shaftArr = parts.primaryGrip?.axis ?? aim?.axis ?? [0, 1, 0];
+  const shaftV = new Vector3(shaftArr[0], shaftArr[1], shaftArr[2]).normalize();
+  const faceRaw =
+    parts.cuttingEdge?.dir ??
+    parts.primaryGrip?.facing ??
+    (aim?.up ? [-aim.up[0], -aim.up[1], -aim.up[2]] : [0, 0, 1]);
+  const faceV = new Vector3(faceRaw[0], faceRaw[1], faceRaw[2]);
+  faceV.addScaledVector(shaftV, -faceV.dot(shaftV));
+  if (faceV.lengthSq() > 1e-6) faceV.normalize();
+
+  const sH = shaftV.clone().applyQuaternion(q).normalize();
+  const fH = faceV.lengthSq() > 1e-6 ? faceV.clone().applyQuaternion(q).normalize() : null;
+  return {
+    shaftInHand: [sH.x, sH.y, sH.z],
+    ...(fH ? { faceInHand: [fH.x, fH.y, fH.z] } : {}),
+  };
+}
+
+function parseDirectionToken(raw: string): [number, number, number] | undefined {
+  const s = raw.trim().toLowerCase();
+  switch (s) {
+    case 'down':
+    case '-y':
+      return [0, -1, 0];
+    case 'up':
+    case '+y':
+    case 'y':
+      return [0, 1, 0];
+    case 'forward':
+    case 'fwd':
+    case '+z':
+    case 'z':
+      return [0, 0, 1];
+    case 'back':
+    case '-z':
+      return [0, 0, -1];
+    case 'left':
+    case '+x':
+    case 'x':
+      return [1, 0, 0];
+    case 'right':
+    case '-x':
+      return [-1, 0, 0];
+  }
+  const nums = raw.split(',').map(Number);
+  if (nums.length === 3 && nums.every(Number.isFinite)) {
+    const v = new Vector3(nums[0], nums[1], nums[2]);
+    if (v.lengthSq() > 1e-8) {
+      v.normalize();
+      return [v.x, v.y, v.z];
+    }
+  }
+  return undefined;
+}
+
+function parseHandPinString(
+  raw: string,
+  weaponRigBySide?: { L?: Record<string, unknown>; R?: Record<string, unknown> },
+): HandTargetPin {
+  // Format: "R@0.58:0.04,0.90,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.22|hold=0.04|out=0.24|w=1|ow=1|pw=1"
   const parts = raw.split('|').map((s) => s.trim()).filter(Boolean);
   const head = parts[0] ?? '';
   const m = /^([LRlr])@([0-9.]+):([-0-9.]+),([-0-9.]+),([-0-9.]+)$/.exec(head);
   if (!m) {
-    throw new Error(`Invalid --hand-pin "${raw}" (expected R@0.58:x,y,z[|tip=tx,ty,tz|cuttingEdge][|in=0.22][|hold=0.04][|out=0.24][|w=1])`);
+    throw new Error(
+      `Invalid --hand-pin "${raw}" (expected R@0.58:x,y,z[|tip=tx,ty,tz|cuttingEdge][|face=down|nx,ny,nz][|shaft=horiz|to-target|ax,ay,az][|in=0.22][|hold=0.04][|out=0.24][|w=1][|ow=1][|pw=1])`,
+    );
   }
+  const side: 'L' | 'R' = m[1].toUpperCase() === 'L' ? 'L' : 'R';
+  const weaponRigDoc = weaponRigBySide?.[side] ?? weaponRigBySide?.R ?? weaponRigBySide?.L;
   const pin: HandTargetPin = {
-    side: m[1].toUpperCase() === 'L' ? 'L' : 'R',
+    side,
     timeSec: Number(m[2]),
     target: [Number(m[3]), Number(m[4]), Number(m[5])],
   };
@@ -99,6 +174,27 @@ function parseHandPinString(raw: string, weaponRigDoc?: Record<string, unknown>)
         const resolved = resolveWeaponRigPartInHandLocal(weaponRigDoc, v);
         if (resolved) pin.toolTipLocal = resolved;
       }
+    } else if (key === 'face' || key === 'edge') {
+      const dir = parseDirectionToken(v);
+      if (dir) pin.targetFaceWorld = dir;
+    } else if (key === 'shaft' || key === 'aim') {
+      const low = v.trim().toLowerCase();
+      if (low === 'horiz' || low === 'horizontal' || low === 'level') {
+        pin.targetShaftWorld = 'horiz';
+      } else if (low === 'to-target' || low === 'target' || low === 'point') {
+        pin.targetShaftWorld = 'to-target';
+      } else {
+        const dir = parseDirectionToken(v);
+        if (dir) pin.targetShaftWorld = dir;
+      }
+    } else if (key === 'plane' || key === 'swing-plane') {
+      const low = v.trim().toLowerCase();
+      if (low === 'vertical' || low === 'vert' || low === 'sagittal') {
+        pin.targetPlaneNormalWorld = 'vertical';
+      } else {
+        const dir = parseDirectionToken(v);
+        if (dir) pin.targetPlaneNormalWorld = dir;
+      }
     } else if (key === 'in') {
       pin.easeInSec = Number(v);
     } else if (key === 'hold') {
@@ -107,7 +203,16 @@ function parseHandPinString(raw: string, weaponRigDoc?: Record<string, unknown>)
       pin.easeOutSec = Number(v);
     } else if (key === 'w' || key === 'weight') {
       pin.weight = Number(v);
+    } else if (key === 'ow' || key === 'orient-weight') {
+      pin.orientWeight = Number(v);
+    } else if (key === 'pw' || key === 'pos-weight') {
+      pin.positionWeight = Number(v);
     }
+  }
+  if (pin.targetFaceWorld || pin.targetShaftWorld || pin.targetPlaneNormalWorld) {
+    const axes = resolveWeaponRigAxesInHandLocal(weaponRigDoc);
+    if (axes.shaftInHand && !pin.toolShaftInHandLocal) pin.toolShaftInHandLocal = axes.shaftInHand;
+    if (axes.faceInHand && !pin.toolFaceInHandLocal) pin.toolFaceInHandLocal = axes.faceInHand;
   }
   return pin;
 }
@@ -256,27 +361,31 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
   // Optional finger grip lock (`weapon-rig/1`): supports comma-separated paths or `fingerRigLPath`
   // so both right (e.g. hammer) and left (e.g. tongs) hands can be locked simultaneously.
   let fingerQuaternions: Record<string, QuatTuple> | undefined;
-  let weaponRigDoc: Record<string, unknown> | undefined;
-  const fingerRigPaths: string[] = [];
-  if (typeof params.fingerRigPath === 'string' && params.fingerRigPath.trim()) {
-    for (const part of params.fingerRigPath.split(',')) {
-      if (part.trim()) fingerRigPaths.push(part.trim());
+  const weaponRigBySide: { L?: Record<string, unknown>; R?: Record<string, unknown> } = {};
+  const mountedPropAudits: MountedPropAuditSpec[] = [];
+  const loadRigEntry = (rawPath: unknown, lockFingers: boolean, forcedSide?: 'L' | 'R') => {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return;
+    for (const fp of rawPath.split(',').map((s) => s.trim()).filter(Boolean)) {
+      const doc = JSON.parse(fs.readFileSync(path.resolve(fp), 'utf8')) as Record<string, unknown>;
+      const parsedWr = parseSocketDocument(doc);
+      const side: 'L' | 'R' =
+        forcedSide ?? (parsedWr?.side === 'L' || String(doc.side ?? '').toUpperCase() === 'L' ? 'L' : 'R');
+      weaponRigBySide[side] = doc;
+      if (!mountedPropAudits.some((p) => p.side === side)) {
+        mountedPropAudits.push({ side, weaponRig: doc as Partial<WeaponRigSpec> | WeaponMetadataSpec });
+      }
+      if (lockFingers && parsedWr?.fingerQuaternions) {
+        fingerQuaternions = {
+          ...(fingerQuaternions ?? {}),
+          ...(parsedWr.fingerQuaternions as Record<string, QuatTuple>),
+        };
+      }
     }
-  }
-  if (typeof params.fingerRigLPath === 'string' && params.fingerRigLPath.trim()) {
-    fingerRigPaths.push(params.fingerRigLPath.trim());
-  }
-  for (const fp of fingerRigPaths) {
-    const doc = JSON.parse(fs.readFileSync(path.resolve(fp), 'utf8')) as Record<string, unknown>;
-    if (!weaponRigDoc) weaponRigDoc = doc;
-    const parsedWr = parseSocketDocument(doc);
-    if (parsedWr?.fingerQuaternions) {
-      fingerQuaternions = {
-        ...(fingerQuaternions ?? {}),
-        ...(parsedWr.fingerQuaternions as Record<string, QuatTuple>),
-      };
-    }
-  }
+  };
+  loadRigEntry(params.fingerRigPath, true);
+  loadRigEntry(params.fingerRigLPath, true, 'L');
+  loadRigEntry(params.weaponRigPath, false);
+  loadRigEntry(params.weaponRigLPath, false, 'L');
 
   // Optional station spec
   let stationSpec: StationSpec | undefined;
@@ -311,7 +420,7 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
   const handPins: HandTargetPin[] = [];
   if (Array.isArray(params.handPins)) {
     for (const item of params.handPins) {
-      if (typeof item === 'string' && item.trim()) handPins.push(parseHandPinString(item.trim(), weaponRigDoc));
+      if (typeof item === 'string' && item.trim()) handPins.push(parseHandPinString(item.trim(), weaponRigBySide));
       else if (item && typeof item === 'object') handPins.push(item as HandTargetPin);
     }
   }
@@ -411,6 +520,8 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
     fps,
     loop,
     referenceGlbBuffer: refBuf,
+    ...(mountedPropAudits.length > 0 ? { props: mountedPropAudits } : {}),
+    ...(stationSpec ? { station: stationSpec } : {}),
   });
 
   let marksOut: string | undefined;

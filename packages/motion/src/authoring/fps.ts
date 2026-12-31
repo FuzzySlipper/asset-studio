@@ -593,20 +593,24 @@ export function buildFpsWeaponProxy(config: FpsPropMountConfig): Group {
     g.add(haft, head);
   } else if (config.preset === 'hammer') {
     const scale = L / 0.38;
-    const haft = new Mesh(new CylinderGeometry(0.014, 0.017, 0.35 * scale, 10), woodMat);
-    haft.name = 'haft';
-    haft.position.set(0, 0.14 * scale, 0);
+    // Split handle into lower-third `grip` (auto-detected by grip solver for proper forging leverage) + upper `neck`.
+    const grip = new Mesh(new CylinderGeometry(0.0155, 0.017, 0.13 * scale, 10), woodMat);
+    grip.name = 'grip';
+    grip.position.set(0, 0.045 * scale, 0);
+    const neck = new Mesh(new CylinderGeometry(0.014, 0.0155, 0.20 * scale, 10), woodMat);
+    neck.name = 'neck';
+    neck.position.set(0, 0.205 * scale, 0);
     const head = new Mesh(new BoxGeometry(0.044, 0.048, 0.105 * scale), darkMetalMat);
     head.name = 'head';
     head.position.set(0, 0.30 * scale, 0.008 * scale);
     const face = new Mesh(new CylinderGeometry(0.024, 0.024, 0.016 * scale, 12), steelMat);
-    face.name = 'face';
+    face.name = 'striking_face';
     face.rotation.x = Math.PI * 0.5;
     face.position.set(0, 0.30 * scale, 0.062 * scale);
     const peen = new Mesh(new BoxGeometry(0.042, 0.018, 0.032 * scale), darkMetalMat);
     peen.name = 'peen';
     peen.position.set(0, 0.30 * scale, -0.056 * scale);
-    g.add(haft, head, face, peen);
+    g.add(grip, neck, head, face, peen);
   } else if (config.preset === 'tongs') {
     const scale = L / 0.44;
     const reinA = new Mesh(new CylinderGeometry(0.007, 0.007, 0.30 * scale, 8), steelMat);

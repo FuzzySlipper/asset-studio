@@ -53,14 +53,38 @@ export interface HandTargetPin {
   target: Vec3Tuple;
   /** Optional offset in `hand_{l|r}` local space (e.g. hammer face `[0, 0.32, 0.04]`). */
   toolTipLocal?: Vec3Tuple;
+  /** Optional unit prop shaft/aim axis rotated into `hand_{l|r}` local space (`socket * aim.axis`). */
+  toolShaftInHandLocal?: Vec3Tuple;
+  /** Optional unit prop striking-face/cutting-edge normal rotated into `hand_{l|r}` local space (`socket * cuttingEdge.dir`). */
+  toolFaceInHandLocal?: Vec3Tuple;
+  /** Optional desired world-space striking face / edge normal (e.g. `[0, -1, 0]` flat down onto anvil). */
+  targetFaceWorld?: Vec3Tuple;
+  /**
+   * Optional desired world-space handle/shaft direction:
+   * - explicit `[x, y, z]` unit vector (e.g. `[0, 0, 1]` forward),
+   * - `'horiz'` (keeps handle level perpendicular to `targetFaceWorld` while preserving natural horizontal bearing),
+   * - `'to-target'` (aims tool shaft from hand directly toward `target`, e.g. forging tongs / torch).
+   */
+  targetShaftWorld?: Vec3Tuple | 'horiz' | 'to-target';
+  /**
+   * Optional world swing-plane normal (`sideW = shaftW × faceW`) to keep melee tools (hammers,
+   * axes, swords) strictly in-plane across an entire swing while preserving captured pitch:
+   * - `'vertical'` keeps the blade/hammer face rotating cleanly in a vertical plane (no sideways cheek roll),
+   * - explicit `[nx, ny, nz]` locks the tool's side normal to a specific world normal (e.g. `[0.96, 0, -0.28]` for slightly angled anvil strike plane).
+   */
+  targetPlaneNormalWorld?: Vec3Tuple | 'vertical';
   /** Smooth ease-in window before `timeSec` (seconds, default 0.22). */
   easeInSec?: number;
   /** Dwell duration holding peak contact around `timeSec` (seconds, default 0.04). */
   holdSec?: number;
   /** Smooth ease-out window after `timeSec + holdSec` (seconds, default 0.24). */
   easeOutSec?: number;
-  /** Blend strength 0..1 (default 1.0). */
+  /** Overall blend strength 0..1 (default 1.0). */
   weight?: number;
+  /** Optional separate wrist orientation blend strength 0..1 (defaults to `weight`). */
+  orientWeight?: number;
+  /** Optional separate wrist position IK blend strength 0..1 (defaults to `weight`; set `0` for orient-only pass). */
+  positionWeight?: number;
 }
 
 export interface TwoHandPropLock {
@@ -1518,8 +1542,118 @@ export function finishHumanoidClip(
       const hold = Math.max(0, pin.holdSec ?? 0.04);
       const easeOut = Math.max(0.02, pin.easeOutSec ?? 0.24);
       const peakWeight = clamp01(pin.weight ?? 1.0);
+      const peakPosWeight = clamp01(pin.positionWeight ?? peakWeight);
+      const peakOrientWeight = clamp01(pin.orientWeight ?? peakWeight);
       const targetPos = new Vector3(pin.target[0], pin.target[1], pin.target[2]);
       const tipLocal = pin.toolTipLocal ? new Vector3(...pin.toolTipLocal) : null;
+      const shaftLocal = pin.toolShaftInHandLocal
+        ? new Vector3(...pin.toolShaftInHandLocal).normalize()
+        : null;
+      let faceLocal: Vector3 | null = null;
+      if (pin.toolFaceInHandLocal) {
+        faceLocal = new Vector3(...pin.toolFaceInHandLocal);
+        if (shaftLocal) faceLocal.addScaledVector(shaftLocal, -faceLocal.dot(shaftLocal));
+        if (faceLocal.lengthSq() > 1e-6) faceLocal.normalize();
+        else faceLocal = null;
+      }
+      const wantsOrient =
+        Boolean(pin.targetFaceWorld || pin.targetShaftWorld || pin.targetPlaneNormalWorld) &&
+        Boolean(shaftLocal || faceLocal) &&
+        peakOrientWeight > 1e-4;
+
+      const computeTargetHandQuat = (curHandW: Quaternion, curHandP: Vector3): Quaternion | null => {
+        const curShaftW = shaftLocal ? shaftLocal.clone().applyQuaternion(curHandW).normalize() : null;
+        const curFaceW = faceLocal ? faceLocal.clone().applyQuaternion(curHandW).normalize() : null;
+
+        // Case 0: Swing-plane lock only (`plane=vertical|nx,ny,nz` without hard `face`/`shaft`):
+        // aligns tool side/cheek normal (`shaft × face`) to desired plane normal while preserving
+        // the captured pitch swing inside that plane!
+        if (pin.targetPlaneNormalWorld && !pin.targetFaceWorld && !pin.targetShaftWorld && shaftLocal && faceLocal) {
+          const sideLocal = new Vector3().crossVectors(shaftLocal, faceLocal).normalize();
+          const curSideW = sideLocal.clone().applyQuaternion(curHandW).normalize();
+          let desSideW: Vector3;
+          if (pin.targetPlaneNormalWorld === 'vertical') {
+            desSideW = new Vector3(curSideW.x, 0, curSideW.z);
+            if (desSideW.lengthSq() < 1e-5) desSideW.set(1, 0, 0);
+            else desSideW.normalize();
+          } else {
+            desSideW = new Vector3(...pin.targetPlaneNormalWorld).normalize();
+          }
+          // Project current shaft into the target plane (perp to desSideW), then derive in-plane face = desSideW × shaftInPlane
+          // so the tool NEVER rolls sideways AND the striking face strictly leads forward-down!
+          const shaftInPlane = (curShaftW ?? new Vector3(0, 0, 1)).clone();
+          shaftInPlane.addScaledVector(desSideW, -shaftInPlane.dot(desSideW));
+          if (shaftInPlane.lengthSq() < 1e-5) {
+            shaftInPlane.set(0, 0, 1);
+            shaftInPlane.addScaledVector(desSideW, -shaftInPlane.dot(desSideW));
+          }
+          shaftInPlane.normalize();
+          // Ensure shaft points generally forward/up (not flipped backwards into wrist)
+          if (shaftInPlane.z < -0.55 && shaftInPlane.y < 0.2) shaftInPlane.negate();
+          // Right-handed: side = shaft × face => face = side × shaft!
+          const faceInPlane = new Vector3().crossVectors(desSideW, shaftInPlane).normalize();
+          const mDes = new Matrix4().makeBasis(shaftInPlane, faceInPlane, desSideW);
+          const mLoc = new Matrix4().makeBasis(shaftLocal, faceLocal, sideLocal);
+          const mRot = mDes.clone().multiply(mLoc.clone().transpose());
+          return new Quaternion().setFromRotationMatrix(mRot).normalize();
+        }
+
+        let desFaceW = pin.targetFaceWorld ? new Vector3(...pin.targetFaceWorld).normalize() : null;
+        let desShaftW: Vector3 | null = null;
+        if (pin.targetShaftWorld === 'horiz') {
+          const refNormal = desFaceW ?? new Vector3(0, -1, 0);
+          const base = curShaftW ? curShaftW.clone() : new Vector3(0, 0, 1);
+          base.addScaledVector(refNormal, -base.dot(refNormal));
+          if (base.lengthSq() < 1e-5) {
+            base.set(0, 0, 1);
+            base.addScaledVector(refNormal, -base.dot(refNormal));
+          }
+          desShaftW = base.normalize();
+        } else if (pin.targetShaftWorld === 'to-target') {
+          const toTgt = targetPos.clone().sub(curHandP);
+          if (toTgt.lengthSq() > 1e-6) desShaftW = toTgt.normalize();
+        } else if (Array.isArray(pin.targetShaftWorld)) {
+          desShaftW = new Vector3(...pin.targetShaftWorld).normalize();
+        }
+
+        // Case 1: Both shaft and face directions resolved -> exact orthonormal basis alignment M_des * M_loc^T
+        if (shaftLocal && faceLocal && desShaftW && desFaceW) {
+          let sDes: Vector3;
+          let fDes: Vector3;
+          if (pin.targetShaftWorld === 'to-target') {
+            // Aiming tool (tongs/torch): prioritize shaft pointing at target, orthogonalize face
+            sDes = desShaftW.clone().normalize();
+            fDes = desFaceW.clone().addScaledVector(sDes, -desFaceW.dot(sDes));
+            if (fDes.lengthSq() < 1e-6) return null;
+            fDes.normalize();
+          } else {
+            // Striking tool (hammer/axe): prioritize flat striking face normal, orthogonalize shaft
+            fDes = desFaceW.clone().normalize();
+            sDes = desShaftW.clone().addScaledVector(fDes, -desShaftW.dot(fDes));
+            if (sDes.lengthSq() < 1e-6) return null;
+            sDes.normalize();
+          }
+          const bDes = new Vector3().crossVectors(sDes, fDes).normalize();
+          const bLoc = new Vector3().crossVectors(shaftLocal, faceLocal).normalize();
+          const mDes = new Matrix4().makeBasis(sDes, fDes, bDes);
+          const mLoc = new Matrix4().makeBasis(shaftLocal, faceLocal, bLoc);
+          const mRot = mDes.clone().multiply(mLoc.clone().transpose());
+          return new Quaternion().setFromRotationMatrix(mRot).normalize();
+        }
+
+        // Case 2: Only striking face constrained -> shortest-arc rotation aligning curFaceW -> desFaceW
+        if (curFaceW && desFaceW) {
+          const qDelta = new Quaternion().setFromUnitVectors(curFaceW, desFaceW);
+          return qDelta.multiply(curHandW).normalize();
+        }
+
+        // Case 3: Only shaft constrained (e.g. tongs shaft=to-target) -> shortest-arc aligning curShaftW -> desShaftW
+        if (curShaftW && desShaftW) {
+          const qDelta = new Quaternion().setFromUnitVectors(curShaftW, desShaftW);
+          return qDelta.multiply(curHandW).normalize();
+        }
+        return null;
+      };
 
       const peakF = Math.max(0, Math.min(frameCount - 1, Math.round(pin.timeSec * fps)));
       applyFrameToScene(peakF);
@@ -1539,21 +1673,35 @@ export function finishHumanoidClip(
         } else if (t > pin.timeSec + hold && t < pin.timeSec + hold + easeOut) {
           env = quintic(1 - (t - (pin.timeSec + hold)) / easeOut);
         }
-        const w = env * peakWeight;
-        if (w <= 1e-4) continue;
+        const wPos = env * peakPosWeight;
+        const wOri = env * peakOrientWeight;
+        if (wPos <= 1e-4 && wOri <= 1e-4) continue;
 
         applyFrameToScene(f);
         const curHandW = hand.getWorldQuaternion(new Quaternion()).normalize();
         const curHandP = hand.getWorldPosition(new Vector3());
-        const desiredWristP = tipLocal
-          ? targetPos.clone().sub(tipLocal.clone().applyQuaternion(curHandW))
-          : targetPos.clone();
-        const blendedWristP = curHandP.clone().lerp(desiredWristP, w);
 
-        const elbowPole = new Vector3(s === 'l' ? 0.45 : -0.45, -0.25, -0.85);
-        solveTwoBoneLimbIk(uArm, lArm, hand, blendedWristP, elbowPole, 0.985);
-        // Preserve natural hand world orientation (position-only IK!)
-        setBoneWorldQuaternion(hand, curHandW);
+        // Solve desired world hand orientation FIRST so tipLocal offset reflects the aligned tool head!
+        let targetHandW = curHandW.clone();
+        if (wantsOrient && wOri > 1e-4) {
+          const qGoal = computeTargetHandQuat(curHandW, curHandP);
+          if (qGoal) {
+            if (curHandW.dot(qGoal) < 0) qGoal.set(-qGoal.x, -qGoal.y, -qGoal.z, -qGoal.w);
+            targetHandW.copy(curHandW).slerp(qGoal, wOri).normalize();
+          }
+        }
+
+        if (wPos > 1e-4) {
+          const desiredWristP = tipLocal
+            ? targetPos.clone().sub(tipLocal.clone().applyQuaternion(targetHandW))
+            : targetPos.clone();
+          const blendedWristP = curHandP.clone().lerp(desiredWristP, wPos);
+          const elbowPole = new Vector3(s === 'l' ? 0.45 : -0.45, -0.25, -0.85);
+          solveTwoBoneLimbIk(uArm, lArm, hand, blendedWristP, elbowPole, 0.985);
+        }
+
+        // Apply aligned (or preserved) hand world orientation and re-distribute forearm/upperarm twist!
+        setBoneWorldQuaternion(hand, targetHandW);
         solveMpfbLimbTwistHelpers(bonesByName, restLocalQ);
         captureFrameFromScene(f);
       }

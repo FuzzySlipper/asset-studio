@@ -1167,6 +1167,10 @@ func runMotion(args []string) error {
 			"--plants-feet": true, "-plants-feet": true,
 			"--clip-speed": true, "-clip-speed": true,
 			"--impact-times": true, "-impact-times": true,
+			"--weapon-rig": true, "-weapon-rig": true,
+			"--weapon-rig-l": true, "-weapon-rig-l": true,
+			"--station": true, "-station": true,
+			"--prop-target": true, "-prop-target": true,
 			"--fps": true, "-fps": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
@@ -1179,6 +1183,10 @@ func runMotion(args []string) error {
 		plantsFeet := fs.String("plants-feet", "auto", "Creature foot-planting audit override (auto|true|false)")
 		clipSpeed := fs.Float64("clip-speed", 0, "Optional forward locomotion speed (m/s) for travel-relative foot-slide checks")
 		impactTimesStr := fs.String("impact-times", "", "Comma-separated declared impact timestamps (s) excluded from humanoid jerk/HF penalties")
+		weaponRigPath := fs.String("weapon-rig", "", "Optional primary weapon-rig/1 JSON(s) (comma-separated) for held-prop orientation & clearance checks")
+		weaponRigLPath := fs.String("weapon-rig-l", "", "Optional secondary left-hand weapon-rig/1 JSON for held-prop orientation & clearance checks")
+		stationArg := fs.String("station", "", "Optional station-spec/1 path or built-in ID (anvil_work|chair_table|crate_2h|workbench_standing) for prop contact checks")
+		propTargetStr := fs.String("prop-target", "", "Optional explicit world target x,y,z (metres) for prop strike/aim checks")
 		strictHumanoid := fs.Bool("strict-humanoid", false, "Escalate calibrated humanoid smoothness/HF warnings to errors")
 		loopCheck := fs.Bool("loop", false, "Force loop seam checks on all audited clips")
 		fps := fs.Float64("fps", 30, "Sampling FPS for FK checks")
@@ -1236,6 +1244,46 @@ func runMotion(args []string) error {
 		}
 		if *strictHumanoid {
 			params["strictHumanoid"] = true
+		}
+		if strings.TrimSpace(*weaponRigPath) != "" {
+			var resolved []string
+			for _, part := range strings.Split(*weaponRigPath, ",") {
+				p := strings.TrimSpace(part)
+				if p == "" {
+					continue
+				}
+				abs, err := filepath.Abs(p)
+				if err != nil {
+					return err
+				}
+				resolved = append(resolved, abs)
+			}
+			if len(resolved) > 0 {
+				params["weaponRigPath"] = strings.Join(resolved, ",")
+			}
+		}
+		if strings.TrimSpace(*weaponRigLPath) != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*weaponRigLPath))
+			if err != nil {
+				return err
+			}
+			params["weaponRigLPath"] = abs
+		}
+		if strings.TrimSpace(*stationArg) != "" {
+			st := strings.TrimSpace(*stationArg)
+			if _, statErr := os.Stat(st); statErr == nil {
+				if abs, err := filepath.Abs(st); err == nil {
+					st = abs
+				}
+			}
+			params["stationPath"] = st
+		}
+		if strings.TrimSpace(*propTargetStr) != "" {
+			pt, err := parseFloatList(strings.TrimSpace(*propTargetStr))
+			if err != nil || len(pt) != 3 {
+				return fmt.Errorf("motion audit-glb --prop-target must be x,y,z (got %q)", *propTargetStr)
+			}
+			params["propTarget"] = pt
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
@@ -1331,7 +1379,7 @@ func runMotion(args []string) error {
 		for _, k := range []string{
 			"out", "clip", "rename", "reference-rig", "rig",
 			"loop-blend-sec", "loop-travel", "hub-in", "hub-out", "hub-blend-sec",
-			"hand-pin", "two-hand-lock", "prop-carry", "root-offset", "finger-rig", "finger-rig-l", "station", "marks", "fps",
+			"hand-pin", "two-hand-lock", "prop-carry", "root-offset", "finger-rig", "finger-rig-l", "weapon-rig", "weapon-rig-l", "station", "marks", "fps",
 		} {
 			takes["--"+k], takes["-"+k] = true, true
 		}
@@ -1359,6 +1407,8 @@ func runMotion(args []string) error {
 		rootOffset := fs.String("root-offset", "", "Optional constant world root translation offset x,y,z in metres (e.g. 0,0,0.16)")
 		fingerRig := fs.String("finger-rig", "", "Optional weapon-rig/1 JSON(s) (comma-separated) whose fingerQuaternions stay locked")
 		fingerRigL := fs.String("finger-rig-l", "", "Optional secondary/left-hand weapon-rig/1 JSON whose fingerQuaternions stay locked")
+		weaponRig := fs.String("weapon-rig", "", "Optional primary weapon-rig/1 JSON for --hand-pin tip/face/shaft orientation & prop audit")
+		weaponRigL := fs.String("weapon-rig-l", "", "Optional left-hand weapon-rig/1 JSON for --hand-pin tip/face/shaft orientation & prop audit")
 		station := fs.String("station", "", "Optional station-spec/1 path or built-in ID")
 		marks := fs.String("marks", "", "Optional input motion-marks/1 JSON path")
 		upperBody := fs.Bool("upper-body", false, "Clip is upper-body only (skip foot pinning & pelvis loop closure)")
@@ -1450,6 +1500,20 @@ func runMotion(args []string) error {
 				return err
 			}
 			params["fingerRigLPath"] = abs
+		}
+		if *weaponRig != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*weaponRig))
+			if err != nil {
+				return err
+			}
+			params["weaponRigPath"] = abs
+		}
+		if *weaponRigL != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*weaponRigL))
+			if err != nil {
+				return err
+			}
+			params["weaponRigLPath"] = abs
 		}
 		if *station != "" {
 			if _, stErr := os.Stat(*station); stErr == nil {
@@ -2576,6 +2640,31 @@ func printMotionAuditGlb(out map[string]any) {
 				}
 				if len(parts) > 0 {
 					fmt.Printf("       humanoid: %s\n", strings.Join(parts, " · "))
+				}
+			}
+			if propsList, ok := c["props"].([]any); ok && len(propsList) > 0 {
+				for _, pi := range propsList {
+					pm, ok := pi.(map[string]any)
+					if !ok {
+						continue
+					}
+					segs := []string{fmt.Sprintf("%v(%v,%v)", pm["id"], pm["side"], pm["role"])}
+					if v, ok := pm["worstFaceAngleDeg"].(float64); ok {
+						segs = append(segs, fmt.Sprintf("faceErr=%.1fdeg", v))
+					}
+					if v, ok := pm["worstImpactShaftPitchDeg"].(float64); ok {
+						segs = append(segs, fmt.Sprintf("shaftPitch=%.1fdeg", v))
+					}
+					if v, ok := pm["holdAimAngleDeg"].(float64); ok {
+						segs = append(segs, fmt.Sprintf("aimErr=%.1fdeg", v))
+					}
+					if v, ok := pm["maxStationClipMm"].(float64); ok && v > 0 {
+						segs = append(segs, fmt.Sprintf("stationClip=%.1fmm(%v)", v, pm["worstStationClipProxy"]))
+					}
+					if v, ok := pm["minHeadClearanceCm"].(float64); ok {
+						segs = append(segs, fmt.Sprintf("headClr=%.1fcm", v))
+					}
+					fmt.Printf("           prop: %s\n", strings.Join(segs, " · "))
 				}
 			}
 			if cc, ok := c["creature"].(map[string]any); ok {

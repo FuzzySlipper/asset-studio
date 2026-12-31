@@ -33,6 +33,12 @@ import {
   type HumanoidAuditThresholds,
   type HumanoidClipAuditMetrics,
 } from './humanoid-audit.js';
+import type { StationSpec } from './foundry-schemas.js';
+import {
+  auditMountedProps,
+  type MountedPropAuditResult,
+  type MountedPropAuditSpec,
+} from './prop-audit.js';
 import {
   buildCanonicalMixamo22Skeleton,
   extractSkeletonFromGlbScene,
@@ -88,6 +94,8 @@ export interface ClipAuditSummary {
   creature?: CreatureClipAuditMetrics;
   /** Zoned skinned-foot, C1 loop seam, smoothness, and root-motion metrics (populated for humanoid profiles). */
   humanoid?: HumanoidClipAuditMetrics;
+  /** Held-prop orientation, striking-face alignment, station clipping, and self-clearance checks (when `props` passed). */
+  props?: MountedPropAuditResult[];
 }
 
 export interface AuditGlbReport {
@@ -165,6 +173,10 @@ export interface AuditGlbOptions {
   humanoidThresholds?: Partial<HumanoidAuditThresholds>;
   /** Escalate calibrated humanoid smoothness/HF warnings to errors. */
   strictHumanoid?: boolean;
+  /** Optional held props (`weapon-rig/1`) to audit for striking-face orientation, shaft pitch, station clipping, and self-clearance. */
+  props?: MountedPropAuditSpec[];
+  /** Optional workstation context (`station-spec/1`) used by prop contact & clearance checks. */
+  station?: StationSpec | null;
 }
 
 interface RawGlbDoc {
@@ -1190,6 +1202,21 @@ export async function auditGlbAnimation(
       );
     }
 
+    let propAuditResults: MountedPropAuditResult[] | undefined;
+    if (options.props && options.props.length > 0) {
+      const propSpecs = options.props.map((p) =>
+        p.impactTimesSec || !options.impactTimesSec ? p : { ...p, impactTimesSec: options.impactTimesSec },
+      );
+      const propRep = auditMountedProps(loaded.scene, clip, propSpecs, {
+        fps,
+        station: options.station ?? null,
+        strict: true,
+      });
+      propAuditResults = propRep.props;
+      issues.push(...propRep.issues);
+      restoreSceneRest();
+    }
+
     clipSummaries.push({
       name: clip.name,
       duration: r3(duration),
@@ -1211,6 +1238,7 @@ export async function auditGlbAnimation(
       antipodalFlips,
       creature: creatureClipMetrics,
       humanoid: humanoidClipMetrics,
+      ...(propAuditResults ? { props: propAuditResults } : {}),
     });
   }
 
