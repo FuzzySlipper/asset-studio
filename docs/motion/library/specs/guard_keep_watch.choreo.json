@@ -1,0 +1,29 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "guard_keep_watch",
+  "name": "Guard_Keep_Watch",
+  "duration": 6,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 6,
+      "text": "A soldier on guard duty stands tall and straight, hands clasped behind his back, calmly looking around from one side to the other, shifting his weight a little. He stays in place."
+    }
+  ],
+  "rootPath": [
+    {
+      "t": 0,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    },
+    {
+      "t": 6,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    }
+  ]
+}

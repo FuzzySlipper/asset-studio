@@ -1,6 +1,6 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "updatedAt": "2026-12-31",
   "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
@@ -457,7 +457,7 @@
         "strictHumanoid": true,
         "loop": true
       },
-      "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 bartender/shopkeeper reach across the 0.90 m counter to serve or hand a mug/item cleanly to a patron (0.0 mm foot pen, 0.9 mm/s slide).",
+      "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 bartender/shopkeeper reach across the 0.90 m counter to serve or hand a mug/item cleanly to a patron (0.0 mm foot pen, 0.9 mm/s slide). Correction of 2026-12-31: the take is seed 3 of tavern_pour_loop.choreo.json, whose prompt asks for a drink poured from a pitcher, and nobody hands anything across in it.",
       "tags": ["tavern", "innkeeper", "merchant", "serve", "counter", "kimodo", "loop"]
     },
     {
@@ -565,7 +565,7 @@
         "strictHumanoid": true,
         "loop": true
       },
-      "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 alert watchman stance shifting weight subtly while scanning left, forward, and right (0.0 mm foot pen, 0.7 mm/s slide, 2.5 deg max spike).",
+      "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 alert watchman stance shifting weight subtly while scanning left, forward, and right (0.0 mm foot pen, 0.7 mm/s slide, 2.5 deg max spike). Correction of 2026-12-31: on Crossroads' bodies it looks like somebody who crouches and sneaks. guard.keep_watch stands upright.",
       "tags": ["guard", "watch", "patrol", "idle", "kimodo", "loop"]
     },
     {
@@ -861,6 +861,58 @@
         "loop",
         "in_place"
       ]
+    },
+    {
+      "id": "villager.hammer_loop",
+      "label": "Hammering at an Anvil, One Blow (Kimodo SOMA-77)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.2,
+      "loop": true,
+      "station": "anvil_work",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_hammer_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 4, prompt \"A blacksmith stands at an anvil and strikes it again and again with a hammer in the right hand, holding a piece of iron on it with the left hand.\" (villager_hammer_loop.choreo.json), led by two poses: villager_hammer_loop.strike.npz is one frame of an earlier Kimodo take for the same smith, and .up.npz another frame of it with the right arm of a second such take. Frames 36 to 72, cut with workers/py/motion_kimodo/cut_seed.py again. The hammer is down at 0 and highest at 0.62. A blind critic passed it with notes: it comes down no faster than it goes up, so play 0 to 0.62 in 0.73 of the time; the left hand drifts by some centimetres, so lead it to the tongs; and the hand passes close to the cheek, so turn the arm out by about 0.6 rad when it holds a hammer.",
+      "tags": ["blacksmith", "anvil", "hammer", "craft", "kimodo", "loop"]
+    },
+    {
+      "id": "guard.keep_watch",
+      "label": "Keeping Watch, Hands Behind the Back (Kimodo SOMA-77)",
+      "category": "idle",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 5.667,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/guard_keep_watch.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 3, prompt \"A soldier on guard duty stands tall and straight, hands clasped behind his back, calmly looking around from one side to the other, shifting his weight a little. He stays in place.\" (guard_keep_watch.choreo.json). Frames 5 to 175, cut with workers/py/motion_kimodo/cut_seed.py again --lean 1 --level. A blind critic passed it with notes: from the side and from behind one sees that the hands are open and come apart once.",
+      "tags": ["guard", "watch", "idle", "kimodo", "loop"]
     },
     {
       "id": "villager.sit_down",

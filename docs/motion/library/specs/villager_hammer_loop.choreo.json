@@ -1,0 +1,65 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_hammer_loop",
+  "name": "Villager_Hammer_Loop",
+  "duration": 6,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 6,
+      "text": "A blacksmith stands at an anvil and strikes it again and again with a hammer in the right hand, holding a piece of iron on it with the left hand."
+    }
+  ],
+  "rootPath": [
+    {
+      "t": 0,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    }
+  ],
+  "poseKeyframes": [
+    {
+      "t": 1.2,
+      "path": "docs/motion/library/specs/villager_hammer_loop.strike.npz",
+      "sourceFrame": 0
+    },
+    {
+      "t": 1.944,
+      "path": "docs/motion/library/specs/villager_hammer_loop.up.npz",
+      "sourceFrame": 0
+    },
+    {
+      "t": 2.4,
+      "path": "docs/motion/library/specs/villager_hammer_loop.strike.npz",
+      "sourceFrame": 0
+    },
+    {
+      "t": 3.144,
+      "path": "docs/motion/library/specs/villager_hammer_loop.up.npz",
+      "sourceFrame": 0
+    },
+    {
+      "t": 3.6,
+      "path": "docs/motion/library/specs/villager_hammer_loop.strike.npz",
+      "sourceFrame": 0
+    },
+    {
+      "t": 4.344,
+      "path": "docs/motion/library/specs/villager_hammer_loop.up.npz",
+      "sourceFrame": 0
+    },
+    {
+      "t": 4.8,
+      "path": "docs/motion/library/specs/villager_hammer_loop.strike.npz",
+      "sourceFrame": 0
+    },
+    {
+      "t": 5.544,
+      "path": "docs/motion/library/specs/villager_hammer_loop.up.npz",
+      "sourceFrame": 0
+    }
+  ]
+}

@@ -3,13 +3,15 @@
 Cuts a seed out of a take by Kimodo, as soma-motion/1 with the hips as its root.
 
     cut_seed.py loop TAKE.bvh FIRST LAST ID OUT.soma.json   one stride, made a seamless loop on the spot
+    cut_seed.py again TAKE.bvh FIRST LAST ID OUT.soma.json  one blow or one stroke of work, made a seamless loop where they stand
     cut_seed.py part TAKE.bvh FIRST LAST ID OUT.soma.json   a part, with the hips over the origin all the time
 
 `studio motion retarget --emit-soma-seed` keeps the place of the outermost bone only. In Kimodo's takes that is one above the hips which never
 moves, so a seed made with it has lost how the hips go down as somebody sits. This one keeps it. Frames are the take's own. Needs numpy and scipy.
 
 A loop begins best where one foot passes the other under the body. What is left over at its seam is spread over the whole stride, and left and right
-are made alike, each half a stride after the other. In a part the game moves the body, from where somebody stands to the seat for one, so only its height
+are made alike, each half a stride after the other. Work is done over and over too, but each hand has its own part in it, so `again` leaves left and
+right as they are, and the head as well, since it looks at the work; for somebody who looks around --level brings it level. In a part the game moves the body, from where somebody stands to the seat for one, so only its height
 is left in it. Kimodo's people hold their heads higher than ours: a loop's head is brought level on the whole, and a part's is lowered by --nod degrees.
 """
 import argparse
@@ -115,6 +117,11 @@ def nod(take, turns, by):
         turns[:, joint] = turned(Rotation.from_rotvec(np.radians(by * much) * ears), turns[:, joint])
 
 
+def level(take, turns):
+    looks = Rotation.from_quat(turns[:, take.names.index("Head")]).apply([0, 0, 1])[:, 1]
+    nod(take, turns, np.degrees(np.arcsin(looks)).mean() - LEVEL)
+
+
 def hold_out(take, turns, by):
     """Holds both arms so many degrees further from the body, for people who are broader than Kimodo's."""
     ahead = Rotation.from_quat(turns[:, take.names.index("Chest")]).apply([0, 0, 1])
@@ -174,9 +181,21 @@ def loop(take, first, last):
     mirror[:, 0] = 2 * root[:many, 0].mean() - mirror[:, 0]
     root = (root[:many] + mirror) / 2
     root[:, [0, 2]] -= root[:, [0, 2]].mean(0)
-    looks = Rotation.from_quat(even[:, take.names.index("Head")]).apply([0, 0, 1])[:, 1]
-    nod(take, even, np.degrees(np.arcsin(looks)).mean() - LEVEL)
+    level(take, even)
     return np.concatenate([root, root[:1]]), np.concatenate([even, even[:1]]), f"One stride of {far:.2f} m on the spot, left and right made alike and the head level"
+
+
+def again(take, first, last):
+    hips, many = take.names.index("Hips"), last - first
+    face, along = about_up(Rotation.from_quat(take.turns[first:last, hips]).apply([0, 0, 1]).mean(0)), np.linspace(0, 1, many + 1)
+    root = face.apply(take.places[first : last + 1, hips])
+    root -= along[:, None] * (root[-1] - root[0])
+    root[:, [0, 2]] -= root[:many, [0, 2]].mean(0)
+    turns = turned(face, take.turns[first : last + 1])
+    for joint in range(len(take.names)):
+        over = (Rotation.from_quat(turns[0, joint]) * Rotation.from_quat(turns[many, joint]).inv()).as_rotvec()
+        turns[:, joint] = (Rotation.from_rotvec(over[None] * along[:, None]) * Rotation.from_quat(turns[:, joint])).as_quat()
+    return root, turns, "Once over, made a loop where they stand"
 
 
 def part(take, first, last, lower):
@@ -191,21 +210,28 @@ def part(take, first, last, lower):
 
 if __name__ == "__main__":
     asks = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    asks.add_argument("makes", choices=["loop", "part"])
+    asks.add_argument("makes", choices=["loop", "again", "part"])
     asks.add_argument("take")
     asks.add_argument("first", type=int)
     asks.add_argument("last", type=int)
     asks.add_argument("id")
     asks.add_argument("out")
     asks.add_argument("--nod", type=float, default=11, help="for a part: how many degrees lower the head is held (default 11)")
+    asks.add_argument("--level", action="store_true", help="for work: the head is brought level on the whole, as a loop's always is")
     asks.add_argument("--arms", type=float, default=0, help="how many degrees further from the body the arms are held, for broader people")
     asks.add_argument("--lean", type=float, help="for a loop: how many degrees the back leans forward on the whole, if not as in the take")
     asked = asks.parse_args()
     take = Take(asked.take)
-    hips, turns, how = loop(take, asked.first, asked.last) if asked.makes == "loop" else part(take, asked.first, asked.last, asked.nod)
+    if asked.makes == "part":
+        hips, turns, how = part(take, asked.first, asked.last, asked.nod)
+    else:
+        hips, turns, how = (loop if asked.makes == "loop" else again)(take, asked.first, asked.last)
     if asked.lean is not None:
         lean(take, turns, (asked.lean - leans(take, turns)) / 0.85)
         how += f", leaning {asked.lean:g} degrees forward"
+    if asked.level:
+        level(take, turns)
+        how += ", the head level"
     hold_out(take, turns, asked.arms)
     how += f", the arms {asked.arms:g} degrees further out" if asked.arms else ""
     with open(asked.out, "w") as file:
