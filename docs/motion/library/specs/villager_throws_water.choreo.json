@@ -1,0 +1,15 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_throws_water",
+  "name": "villager_throws_water",
+  "duration": 4,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 4,
+      "text": "A person holding a bucket of water with both hands swings it back and throws the water forward at a fire."
+    }
+  ]
+}

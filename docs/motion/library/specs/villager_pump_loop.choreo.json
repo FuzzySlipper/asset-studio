@@ -1,0 +1,15 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_pump_loop",
+  "name": "villager_pump_loop",
+  "duration": 6,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 6,
+      "text": "A person lifts a barbell from the thighs to the chest with both hands and lowers it again, over and over in a quick rhythm, leaning forward each time it goes down."
+    }
+  ]
+}

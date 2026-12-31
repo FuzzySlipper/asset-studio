@@ -1363,6 +1363,65 @@
         "pull_up",
         "kimodo"
       ]
+    },
+    {
+      "id": "villager.pump_loop",
+      "label": "Pumping With Both Hands, One Stroke (Kimodo SOMA-77)",
+      "category": "craft",
+      "quality": "verified",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.067,
+      "loop": true,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_pump_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": true
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 3, prompt \"A person lifts a barbell from the thighs to the chest with both hands and lowers it again, over and over in a quick rhythm, leaning forward each time it goes down.\" (villager_pump_loop.choreo.json). Frames 29 to 61, cut with cut_seed.py again --level. The bar is down at 0.3 and up at 0.8, 25 cm in all, and the knees and the back go with it. The hands are 39 cm apart. The left arm is held a little higher than the right, so lead both hands to the bar.",
+      "tags": [
+        "villager",
+        "fire",
+        "pump",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.throws_water",
+      "label": "Throwing Water From a Bucket (Kimodo SOMA-77)",
+      "category": "craft",
+      "quality": "verified",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.333,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_throws_water.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 1, prompt \"A person holding a bucket of water with both hands swings it back and throws the water forward at a fire.\" (villager_throws_water.choreo.json). Frames 0 to 70, cut with cut_seed.py part --stands. The bucket is furthest back beside the right hip at 0.4 and ahead at 0.75. It comes ahead slowly, so play that part about twice as fast, and lead both hands to the bucket.",
+      "tags": [
+        "villager",
+        "fire",
+        "bucket",
+        "throw",
+        "kimodo"
+      ]
     }
   ]
 }
