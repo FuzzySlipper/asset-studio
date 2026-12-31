@@ -1,0 +1,283 @@
+{
+  "schema": "motion-bank/1",
+  "id": "village-starter",
+  "version": "1.0.0",
+  "title": "Village-Life Starter Motion Bank (Offline-Ready, Redistributable)",
+  "description": "Portable starter motion-bank/1 manifest demonstrating how a game groups its cast frames, offline Golden Seed profession packs, domain activities, prop sockets, and Astra/MotionBricks handoff interactions into one reproducible build.",
+  "rig": "mpfb-123",
+  "fps": 30,
+  "licensePolicy": "redistributable-only",
+  "lod": {
+    "near": {
+      "triangles": 24000,
+      "picture": 2048,
+      "cleanFace": true,
+      "keepCoveredAuto": true
+    },
+    "far": {
+      "triangles": 5500,
+      "picture": 512,
+      "cleanFace": false,
+      "plainFar": true
+    }
+  },
+  "frames": {
+    "adult_neutral": {
+      "description": "Standard standing adult frame (~1.75 m). Copy this block per distinct body build (e.g. adult_woman, adult_man, elder) when proportions differ.",
+      "referenceBody": "starter_villager",
+      "heightM": 1.75,
+      "packs": [
+        "villager_social",
+        "villager_locomotion",
+        "blacksmith",
+        "carpenter",
+        "tavern_keeper",
+        "village_laborer"
+      ]
+    }
+  },
+  "bodies": {
+    "starter_villager": {
+      "frame": "adult_neutral",
+      "model": "starter_villager.glb",
+      "far": "starter_villager-far.glb",
+      "license": "Apache-2.0",
+      "attribution": "Asset Studio Parahuman (MPFB2 CC0/Apache-2.0 base)"
+    }
+  },
+  "cast": {
+    "Villager": "starter_villager"
+  },
+  "activities": {
+    "stand": {
+      "description": "Relaxed standing idle loop.",
+      "mode": "loop",
+      "clip": "Villager_Standing_Idle",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.25,
+      "morphs": { "blinkLoop": true },
+      "tags": ["idle", "baseline"]
+    },
+    "breathe": {
+      "description": "Compact breathing idle loop for short pauses.",
+      "mode": "loop",
+      "clip": "Villager_Idle_Breathe",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.2,
+      "tags": ["idle"]
+    },
+    "walk": {
+      "description": "Steady upright walk cycle driven by Engine Crowd travel distance.",
+      "mode": "locomotion",
+      "clip": "Villager_Walk_Loop",
+      "blendSec": 0.22,
+      "locomotion": {
+        "driveMode": "crowd_matched",
+        "plantFeet": true
+      },
+      "tags": ["locomotion", "walk"]
+    },
+    "run": {
+      "description": "Phase-aligned jog/run cycle for smooth blend from walk.",
+      "mode": "locomotion",
+      "clip": "Villager_Run_Loop",
+      "blendSec": 0.2,
+      "locomotion": {
+        "driveMode": "crowd_matched",
+        "plantFeet": true
+      },
+      "tags": ["locomotion", "run"]
+    },
+    "social.talk": {
+      "description": "Expressive conversational explanation loop.",
+      "mode": "loop",
+      "clip": "Villager_Dialogue_Talk_Explain",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.25,
+      "morphs": { "blinkLoop": true },
+      "tags": ["social", "dialogue"]
+    },
+    "social.listen": {
+      "description": "Attentive listening posture loop.",
+      "mode": "loop",
+      "clip": "Villager_Dialogue_Listen",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.25,
+      "tags": ["social", "dialogue"]
+    },
+    "social.greet": {
+      "description": "Friendly overhead wave returning to stand_neutral.",
+      "mode": "oneshot",
+      "clip": "Villager_Wave_Greeting",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.22,
+      "tags": ["social", "greet"]
+    },
+    "social.nod": {
+      "description": "Brief affirming nod.",
+      "mode": "oneshot",
+      "clip": "Villager_Nod",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.18,
+      "tags": ["social", "gesture"]
+    },
+    "sit.in": {
+      "description": "Transition from standing onto a 0.45 m chair/bench.",
+      "mode": "oneshot",
+      "clip": "Villager_Sit_Down",
+      "station": "chair_table",
+      "hubIn": "stand_neutral",
+      "hubOut": "sit_chair",
+      "blendSec": 0.22,
+      "tags": ["seated", "transition"]
+    },
+    "sit.out": {
+      "description": "Rise from a 0.45 m chair/bench back to standing.",
+      "mode": "oneshot",
+      "clip": "Villager_Stand_Up",
+      "station": "chair_table",
+      "hubIn": "sit_chair",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.22,
+      "tags": ["seated", "transition"]
+    },
+    "handoff.give": {
+      "description": "Hold out a small prop with the right hand for a standing handoff.",
+      "mode": "oneshot",
+      "clip": "Villager_Handoff_Give",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.2,
+      "handIntents": [{ "side": "R", "mode": "hold", "prop": "cup" }],
+      "tags": ["social", "handoff"]
+    },
+    "handoff.take": {
+      "description": "Reach out with the right hand to accept a handed prop.",
+      "mode": "oneshot",
+      "clip": "Villager_Handoff_Take",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.2,
+      "handIntents": [{ "side": "R", "mode": "reach", "prop": "cup" }],
+      "tags": ["social", "handoff"]
+    },
+    "work.anvil": {
+      "description": "Complete blacksmith anvil station lifecycle (in -> strike loop -> customer ack -> out).",
+      "mode": "station",
+      "inClip": "Blacksmith_Forge_In",
+      "loopClip": "Blacksmith_Forge_Strike_Loop",
+      "ackClip": "Blacksmith_Forge_Ack",
+      "outClip": "Blacksmith_Forge_Out",
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.18,
+      "tags": ["craft", "blacksmith", "station"]
+    },
+    "work.saw": {
+      "description": "Standing workbench sawing loop.",
+      "mode": "station",
+      "loopClip": "Carpenter_Saw_Loop",
+      "station": "workbench_standing",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.24,
+      "tags": ["craft", "carpenter", "station"]
+    },
+    "work.counter": {
+      "description": "Wiping a 0.90 m bar or shop counter.",
+      "mode": "station",
+      "loopClip": "Tavern_Wipe_Counter_Loop",
+      "station": "workbench_standing",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.24,
+      "tags": ["tavern", "shop", "station"]
+    },
+    "work.serve": {
+      "description": "Serving or presenting a mug/item across a 0.90 m counter.",
+      "mode": "station",
+      "loopClip": "Tavern_Serve_Counter",
+      "station": "workbench_standing",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.24,
+      "tags": ["tavern", "shop", "station"]
+    },
+    "work.inspect": {
+      "description": "Examining goods or crafted work over a counter.",
+      "mode": "station",
+      "loopClip": "Tavern_Inspect_Goods",
+      "station": "workbench_standing",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.24,
+      "tags": ["merchant", "craft", "station"]
+    },
+    "work.chop": {
+      "description": "Two-handed wood chopping loop.",
+      "mode": "loop",
+      "clip": "Laborer_Chop_Wood_Loop",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.24,
+      "tags": ["labor", "craft"]
+    },
+    "carry.crate_in": {
+      "description": "Squat and pick up a heavy crate into canonical stand_carry_2h.",
+      "mode": "oneshot",
+      "clip": "Laborer_Carry_Crate_In",
+      "station": "crate_2h",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_carry_2h",
+      "blendSec": 0.2,
+      "tags": ["labor", "carry"]
+    },
+    "work.watch": {
+      "description": "Vigilant watchman idle scan loop.",
+      "mode": "loop",
+      "clip": "Laborer_Guard_Patrol_Idle",
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "blendSec": 0.25,
+      "tags": ["guard", "idle"]
+    }
+  },
+  "interactions": {
+    "handoff.standing_cup": {
+      "description": "Calibrated two-actor standing cup/item handoff matching Astra / RustyEngine #13241 rendezvous parameters.",
+      "kind": "handoff_standing",
+      "prop": "cup",
+      "giverActivity": "handoff.give",
+      "receiverActivity": "handoff.take",
+      "refuseActivity": "social.nod",
+      "formation": {
+        "giverOffset": [0.0, -0.45],
+        "giverYawDeg": 0.0,
+        "receiverOffset": [0.0, 0.45],
+        "receiverYawDeg": 180.0,
+        "propHeightM": 1.04,
+        "laneSeparationM": 0.90
+      },
+      "timing": {
+        "contactStartNorm": 0.28,
+        "transferNorm": 0.45,
+        "contactEndNorm": 0.60,
+        "secureSec": 0.22,
+        "timeoutSec": 4.5
+      },
+      "tolerances": {
+        "stopPosM": 0.08,
+        "stopYawDeg": 10.0,
+        "maxReachShortfallM": 0.06
+      }
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "schema": "motion-pack/1",
+  "id": "villager_locomotion",
+  "version": "1.0.0",
+  "description": "Offline-ready baseline villager locomotion, seating, and item handoff pack (Kimodo SOMA-77 in-place walk/run cycles, chair sit/stand transitions, and synchronized give/take handoff clips).",
+  "rig": "mpfb-123",
+  "fps": 30,
+  "clips": [
+    {
+      "id": "walk_loop",
+      "name": "Villager_Walk_Loop",
+      "description": "Relaxed steady upright one-stride walk loop on the spot (phase-aligned with run_loop).",
+      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
+      "finish": { "loop": true, "pinFeet": false, "loopTravel": "in_place" },
+      "audit": { "strictHumanoid": false, "loop": true }
+    },
+    {
+      "id": "run_loop",
+      "name": "Villager_Run_Loop",
+      "description": "Easy one-stride jog/run loop on the spot (phase-aligned with walk_loop).",
+      "source": { "kind": "seed", "seedId": "villager.run_loop" },
+      "finish": { "loop": true, "pinFeet": false, "loopTravel": "in_place" },
+      "audit": { "strictHumanoid": false, "loop": true }
+    },
+    {
+      "id": "sit_down",
+      "name": "Villager_Sit_Down",
+      "description": "Seated transition lowering onto a 0.45 m chair/bench.",
+      "source": { "kind": "seed", "seedId": "villager.sit_down" },
+      "finish": { "loop": false, "pinFeet": false },
+      "audit": { "strictHumanoid": false, "loop": false }
+    },
+    {
+      "id": "stand_up",
+      "name": "Villager_Stand_Up",
+      "description": "Rise cleanly from a 0.45 m chair/bench back to standing.",
+      "source": { "kind": "seed", "seedId": "villager.stand_up" },
+      "finish": { "loop": false, "pinFeet": false },
+      "audit": { "strictHumanoid": false, "loop": false }
+    },
+    {
+      "id": "handoff_give",
+      "name": "Villager_Handoff_Give",
+      "description": "Present a small item forward with the right hand at chest height, wait for transfer, and lower arm.",
+      "source": { "kind": "seed", "seedId": "villager.give" },
+      "finish": { "loop": false, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": false }
+    },
+    {
+      "id": "handoff_take",
+      "name": "Villager_Handoff_Take",
+      "description": "Reach forward with the right hand to receive an item presented at chest height and draw back.",
+      "source": { "kind": "seed", "seedId": "villager.take" },
+      "finish": { "loop": false, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": false }
+    }
+  ]
+}

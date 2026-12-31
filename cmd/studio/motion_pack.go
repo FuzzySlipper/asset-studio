@@ -182,6 +182,7 @@ type motionSeedEntry struct {
 	OfflineReady      bool                  `json:"offlineReady"`
 	Posture           string                `json:"posture"`
 	DurationSec       float64               `json:"durationSec,omitempty"`
+	StrideM           float64               `json:"strideM,omitempty"`
 	Loop              bool                  `json:"loop,omitempty"`
 	HubIn             string                `json:"hubIn,omitempty"`
 	HubOut            string                `json:"hubOut,omitempty"`
@@ -919,20 +920,101 @@ func runMotionBuildPack(args []string) error {
 	if len(pos) != 1 {
 		return fmt.Errorf("motion build-pack: expected one <pack.json> path\n\n%s", usage)
 	}
-	packAbs, err := filepath.Abs(pos[0])
+	report, err := executeMotionBuildPack(motionBuildPackOpts{
+		PackPath:        pos[0],
+		OutDir:          *outDirFlag,
+		ReferenceRig:    *refRigFlag,
+		RigOverride:     *rigOverride,
+		Only:            *onlyFlag,
+		Force:           *force,
+		DryRun:          *dryRun,
+		HostOverride:    *hostOverride,
+		ColabHost:       *colabHost,
+		ColabSession:    *colabSession,
+		WantCritique:    *wantCritique,
+		WantCritiqueSeq: *wantCritiqueSeq,
+		NoMerge:         *noMerge,
+		FailFast:        *failFast,
+		LibraryPath:     *libPath,
+		Quiet:           *asJSON,
+	})
 	if err != nil {
 		return err
 	}
+	if *asJSON {
+		if err := writeJSON(report); err != nil {
+			return err
+		}
+	} else {
+		printPackBuildReport(report)
+	}
+	if !report.OK {
+		return fmt.Errorf("motion build-pack %q failed (%d error(s))", report.PackID, len(report.Errors))
+	}
+	return nil
+}
+
+type motionBuildPackOpts struct {
+	PackPath        string
+	OutDir          string
+	ReferenceRig    string
+	RigOverride     string
+	Only            string
+	Force           bool
+	DryRun          bool
+	HostOverride    string
+	ColabHost       string
+	ColabSession    string
+	WantCritique    bool
+	WantCritiqueSeq bool
+	NoMerge         bool
+	FailFast        bool
+	LibraryPath     string
+	Quiet           bool
+	Worker          *nodeworker.Client
+}
+
+func executeMotionBuildPack(opts motionBuildPackOpts) (*packBuildReport, error) {
+	repoRoot := findRepoRoot()
+	if strings.TrimSpace(opts.LibraryPath) == "" {
+		opts.LibraryPath = defaultSeedLibraryPath(repoRoot)
+	}
+	if strings.TrimSpace(opts.ColabHost) == "" {
+		opts.ColabHost = "colab-bake"
+	}
+	if strings.TrimSpace(opts.ColabSession) == "" {
+		opts.ColabSession = "motion-gpu"
+	}
+	outDirFlag := &opts.OutDir
+	refRigFlag := &opts.ReferenceRig
+	rigOverride := &opts.RigOverride
+	onlyFlag := &opts.Only
+	force := &opts.Force
+	dryRun := &opts.DryRun
+	hostOverride := &opts.HostOverride
+	colabHost := &opts.ColabHost
+	colabSession := &opts.ColabSession
+	wantCritique := &opts.WantCritique
+	wantCritiqueSeq := &opts.WantCritiqueSeq
+	noMerge := &opts.NoMerge
+	failFast := &opts.FailFast
+	libPath := &opts.LibraryPath
+	asJSON := &opts.Quiet
+
+	packAbs, err := filepath.Abs(opts.PackPath)
+	if err != nil {
+		return nil, err
+	}
 	rawPack, err := os.ReadFile(packAbs)
 	if err != nil {
-		return fmt.Errorf("motion build-pack: read %s: %w", packAbs, err)
+		return nil, fmt.Errorf("motion build-pack: read %s: %w", packAbs, err)
 	}
 	var pack motionPackSpec
 	if err := json.Unmarshal(rawPack, &pack); err != nil {
-		return fmt.Errorf("motion build-pack: parse %s: %w", packAbs, err)
+		return nil, fmt.Errorf("motion build-pack: parse %s: %w", packAbs, err)
 	}
 	if valErrs := validateMotionPackGo(&pack); len(valErrs) > 0 {
-		return fmt.Errorf("motion build-pack: invalid pack %s:\n  - %s", packAbs, strings.Join(valErrs, "\n  - "))
+		return nil, fmt.Errorf("motion build-pack: invalid pack %s:\n  - %s", packAbs, strings.Join(valErrs, "\n  - "))
 	}
 
 	outDir := strings.TrimSpace(*outDirFlag)
@@ -940,26 +1022,26 @@ func runMotionBuildPack(args []string) error {
 		if *dryRun {
 			outDir = filepath.Join(repoRoot, "local", "motion-packs", pack.ID)
 		} else {
-			return fmt.Errorf("motion build-pack: --out-dir DIR is required")
+			return nil, fmt.Errorf("motion build-pack: --out-dir DIR is required")
 		}
 	}
 	outAbs, err := filepath.Abs(outDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var refAbs, refHash string
 	if strings.TrimSpace(*refRigFlag) != "" {
 		refAbs, err = filepath.Abs(strings.TrimSpace(*refRigFlag))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := os.Stat(refAbs); err != nil {
-			return fmt.Errorf("motion build-pack: --reference-rig %s: %w", refAbs, err)
+			return nil, fmt.Errorf("motion build-pack: --reference-rig %s: %w", refAbs, err)
 		}
 		refHash, err = sha256File(refAbs)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -987,7 +1069,7 @@ func runMotionBuildPack(args []string) error {
 	// Topological sort
 	orderedClips, err := topoSortPackClipsGo(pack.Clips)
 	if err != nil {
-		return fmt.Errorf("motion build-pack: %w", err)
+		return nil, fmt.Errorf("motion build-pack: %w", err)
 	}
 
 	// Optional `--only` filter with automatic transitive dependency closure
@@ -1004,7 +1086,7 @@ func runMotionBuildPack(args []string) error {
 				continue
 			}
 			if _, ok := clipMap[id]; !ok {
-				return fmt.Errorf("motion build-pack: --only references unknown clip id %q", id)
+				return nil, fmt.Errorf("motion build-pack: --only references unknown clip id %q", id)
 			}
 			if !selectedSet[id] {
 				selectedSet[id] = true
@@ -1053,7 +1135,7 @@ func runMotionBuildPack(args []string) error {
 	for i, c := range activeClips {
 		ec, err := expandPackClipSeed(c, seedByID, packDir, repoRoot)
 		if err != nil {
-			return fmt.Errorf("motion build-pack: clip %q: %w", c.ID, err)
+			return nil, fmt.Errorf("motion build-pack: clip %q: %w", c.ID, err)
 		}
 		expandedClips[i] = ec
 	}
@@ -1121,23 +1203,22 @@ func runMotionBuildPack(args []string) error {
 			})
 		}
 		report.ElapsedSec = round2(time.Since(startTime).Seconds())
-		if *asJSON {
-			return writeJSON(report)
-		}
-		printPackBuildReport(&report)
-		return nil
+		return &report, nil
 	}
 
 	// Real execution
 	if err := os.MkdirAll(filepath.Join(outAbs, "props"), 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Join(outAbs, "clips"), 0o755); err != nil {
-		return err
+		return nil, err
 	}
 
-	worker := nodeworker.New(repoRoot)
-	defer func() { _ = worker.Close() }()
+	worker := opts.Worker
+	if worker == nil {
+		worker = nodeworker.New(repoRoot)
+		defer func() { _ = worker.Close() }()
+	}
 
 	// Step 1: Resolve / auto-fit prop weapon-rigs
 	propRigPath := map[string]string{}
@@ -1148,7 +1229,7 @@ func runMotionBuildPack(args []string) error {
 			abs := resolvePathRelOrRepo(ps.WeaponRig, packDir, repoRoot)
 			h, err := sha256File(abs)
 			if err != nil {
-				return fmt.Errorf("motion build-pack: prop %q weaponRig %s: %w", pk, abs, err)
+				return nil, fmt.Errorf("motion build-pack: prop %q weaponRig %s: %w", pk, abs, err)
 			}
 			propRigPath[pk] = abs
 			propRigHash[pk] = h
@@ -1231,7 +1312,7 @@ func runMotionBuildPack(args []string) error {
 		err := worker.Call(ctxG, "motion.grip", params, &gOut)
 		cancelG()
 		if err != nil {
-			return fmt.Errorf("motion build-pack: auto-fit prop %q failed: %w", pk, err)
+			return nil, fmt.Errorf("motion build-pack: auto-fit prop %q failed: %w", pk, err)
 		}
 		_ = os.WriteFile(shaPath, []byte(cacheKey+"\n"), 0o644)
 		metaBytes, _ := json.MarshalIndent(map[string]any{
@@ -1265,7 +1346,7 @@ func runMotionBuildPack(args []string) error {
 		clipStart := time.Now()
 		clipDir := filepath.Join(outAbs, "clips", c.ID)
 		if err := os.MkdirAll(clipDir, 0o755); err != nil {
-			return err
+			return nil, err
 		}
 		finalGlb := filepath.Join(clipDir, "final.glb")
 		finalMarks := filepath.Join(clipDir, "final.marks.json")
@@ -1348,7 +1429,7 @@ func runMotionBuildPack(args []string) error {
 			}
 		} else {
 			if err := copyFile(rawGlb, finishedGlb); err != nil {
-				return err
+				return nil, err
 			}
 			_ = copyFileIfExists(strings.TrimSuffix(rawGlb, ".glb")+".marks.json", strings.TrimSuffix(finishedGlb, ".glb")+".marks.json")
 		}
@@ -1393,7 +1474,7 @@ func runMotionBuildPack(args []string) error {
 			_ = copyFileIfExists(strings.TrimSuffix(finishedGlb, ".glb")+".marks.json", finalMarks)
 		} else {
 			if err := copyFile(finishedGlb, finalGlb); err != nil {
-				return err
+				return nil, err
 			}
 			_ = copyFileIfExists(strings.TrimSuffix(finishedGlb, ".glb")+".marks.json", finalMarks)
 		}
@@ -1577,18 +1658,7 @@ func runMotionBuildPack(args []string) error {
 	if rb, err := json.MarshalIndent(report, "", "  "); err == nil {
 		_ = os.WriteFile(reportPath, append(rb, '\n'), 0o644)
 	}
-
-	if *asJSON {
-		if err := writeJSON(report); err != nil {
-			return err
-		}
-	} else {
-		printPackBuildReport(&report)
-	}
-	if !report.OK {
-		return fmt.Errorf("motion build-pack %q failed (%d error(s))", pack.ID, len(report.Errors))
-	}
-	return nil
+	return &report, nil
 }
 
 // ── Internal Build-Pack Helpers ──────────────────────────────────────────────────────────────

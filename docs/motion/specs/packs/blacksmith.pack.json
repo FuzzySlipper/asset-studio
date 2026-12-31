@@ -55,8 +55,8 @@
         "lockPropFingers": true,
         "handPins": [
           "R@0.00:0.04,0.88,0.54|plane=vertical|pw=0|ow=0.90|in=0.00|hold=1.50|out=0.00",
-          "R@0.50:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.24|hold=0.03|out=0.22",
-          "R@1.00:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.24|hold=0.03|out=0.22",
+          "R@0.50:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.20|hold=0.06|out=0.20",
+          "R@1.00:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.20|hold=0.06|out=0.20",
           "L@0.00:-0.05,0.885,0.54|tip=tip|shaft=to-target|in=0.00|hold=1.50|out=0.00"
         ]
       },

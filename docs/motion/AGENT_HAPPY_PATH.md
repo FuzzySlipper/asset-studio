@@ -1,5 +1,7 @@
 # Parahuman Motion Foundry — Agent Happy-Path Playbook
 
+> **Grouping packs into a game & attaching them in `RustyEngine`?** Start with the canonical front door: **[`docs/motion/PIPELINE.md`](PIPELINE.md)** (`motion-bank/1` → `studio motion build-bank` → `motion-bank-runtime/1`).
+
 This guide is the **fast, opinionated happy path** for agents authoring reusable village-life & NPC humanoid animation packs in `asset-studio`. Follow this flow to ship clean, physically grounded, prop-aligned animation packs on the first try — **without** hand-keyframing wonky procedural body motions.
 
 ---
@@ -16,9 +18,9 @@ This guide is the **fast, opinionated happy path** for agents authoring reusable
 
 ---
 
-**The sample clips in NVIDIA's MotionBricks repo (`assets/motions/`) must not become seeds, packs or game files.** Their licence, `assets/motions/LICENSE.txt` there, is for evaluating NVIDIA technology internally. It forbids passing on the clips and anything derived from them. The licence of that repo's code doesn't cover them. Read the licence of the clips themselves before you add a seed, and name it in the seed's entry.
+**The sample clips in NVIDIA's MotionBricks repo (`assets/motions/`) must not become seeds, packs or game files.** Their licence, `assets/motions/LICENSE.txt` there, is for evaluating NVIDIA technology internally. It forbids passing on the clips and anything derived from them. The licence of that repo's code doesn't cover them. Read the licence of the clips themselves before you add a seed, and name it in the seed's entry. `studio motion build-bank` enforces `licensePolicy: "redistributable-only"` by default to block unlicensed or eval-only assets automatically.
 
-The library has no walk and no chair motions until there are some from another source. `villager.walk_loop`, `villager.sit_chair_in`, `villager.sit_chair_loop`, `villager.sit_chair_out` and the pack `tavern_patron` were removed for this reason on 2026-12-31.
+Fresh, clean Kimodo-SOMA-RP-v1.2 (`NVIDIA-Open-Model-License`) walk, run, flee, chair sit/stand, bed in/out, and paired give/take handoff seeds are now in the library and packaged in `docs/motion/specs/packs/villager_locomotion.pack.json`.
 
 ---
 
@@ -41,6 +43,7 @@ If an existing starter pack matches (or is close), bake it directly onto your pr
 | --- | :---: | --- | --- |
 | `docs/motion/specs/packs/blacksmith.pack.json` | 5 | `anvil_work` | Upright 2-beat forge + hammer/tongs tool-IK |
 | `docs/motion/specs/packs/villager_social.pack.json` | 6 | — | Kimodo talk/wave + attentive listen + idles/nod |
+| `docs/motion/specs/packs/villager_locomotion.pack.json` | 6 | `chair_table` | Kimodo phase-aligned walk/run loops, sit/stand, paired give/take handoffs |
 | `docs/motion/specs/packs/carpenter.pack.json` | 4 | `workbench_standing` | Kimodo saw & work inspection + idle/listen |
 | `docs/motion/specs/packs/tavern_keeper.pack.json` | 6 | `workbench_standing` | Kimodo wipe counter, serve across bar, inspect goods & talk |
 | `docs/motion/specs/packs/village_laborer.pack.json` | 5 | `crate_2h` | Kimodo axe chop, rigid 2H crate pickup, guard watch idle, wave |

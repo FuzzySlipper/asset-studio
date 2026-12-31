@@ -251,6 +251,124 @@ function writeFileEnsuringDir(file: string, bytes: Uint8Array | string): string 
   return abs;
 }
 
+/**
+ * Strip morph targets, mesh/node morph weights, and embedded animations from a GLB and compact
+ * unused accessors & bufferViews so far-LOD crowd bodies carry zero unused facial/clip bytes.
+ */
+function stripGlbMorphsAndClips(bytes: Buffer): Buffer {
+  if (bytes.length < 28 || bytes.readUInt32LE(0) !== 0x46546c67) {
+    throw new Error('stripGlbMorphsAndClips: input is not a valid GLB');
+  }
+  const jsonLen = bytes.readUInt32LE(12);
+  const jsonType = bytes.readUInt32LE(16);
+  if (jsonType !== 0x4e4f534a) throw new Error('stripGlbMorphsAndClips: missing JSON chunk');
+  const doc = JSON.parse(bytes.subarray(20, 20 + jsonLen).toString('utf8')) as Record<string, unknown>;
+  const binOff = 20 + jsonLen;
+  const binLen = binOff + 8 <= bytes.length ? bytes.readUInt32LE(binOff) : 0;
+  const binChunk = binLen > 0 ? bytes.subarray(binOff + 8, binOff + 8 + binLen) : Buffer.alloc(0);
+
+  delete doc.animations;
+  const nodes = Array.isArray(doc.nodes) ? (doc.nodes as Record<string, unknown>[]) : [];
+  for (const n of nodes) delete n.weights;
+  const meshes = Array.isArray(doc.meshes) ? (doc.meshes as Record<string, unknown>[]) : [];
+  for (const m of meshes) {
+    delete m.weights;
+    if (m.extras && typeof m.extras === 'object') {
+      const ex = m.extras as Record<string, unknown>;
+      delete ex.targetNames;
+      if (Object.keys(ex).length === 0) delete m.extras;
+    }
+    const prims = Array.isArray(m.primitives) ? (m.primitives as Record<string, unknown>[]) : [];
+    for (const p of prims) delete p.targets;
+  }
+
+  const oldAccessors = Array.isArray(doc.accessors) ? (doc.accessors as Record<string, unknown>[]) : [];
+  const oldViews = Array.isArray(doc.bufferViews) ? (doc.bufferViews as Record<string, unknown>[]) : [];
+  const newAccessors: Record<string, unknown>[] = [];
+  const newViews: Record<string, unknown>[] = [];
+  const binParts: Buffer[] = [];
+  let binCursor = 0;
+
+  const viewMap = new Map<number, number>();
+  const keepView = (oldIdx: unknown): number | undefined => {
+    if (typeof oldIdx !== 'number' || oldIdx < 0 || oldIdx >= oldViews.length) return undefined;
+    const hit = viewMap.get(oldIdx);
+    if (hit !== undefined) return hit;
+    const v = oldViews[oldIdx];
+    const start = typeof v.byteOffset === 'number' ? v.byteOffset : 0;
+    const len = typeof v.byteLength === 'number' ? v.byteLength : 0;
+    const slice = binChunk.subarray(start, start + len);
+    const pad = -len & 3;
+    const nextIdx = newViews.length;
+    newViews.push({ ...v, buffer: 0, byteOffset: binCursor, byteLength: len });
+    binParts.push(slice);
+    if (pad > 0) binParts.push(Buffer.alloc(pad));
+    binCursor += len + pad;
+    viewMap.set(oldIdx, nextIdx);
+    return nextIdx;
+  };
+
+  const accMap = new Map<number, number>();
+  const keepAcc = (oldIdx: unknown): number | undefined => {
+    if (typeof oldIdx !== 'number' || oldIdx < 0 || oldIdx >= oldAccessors.length) return undefined;
+    const hit = accMap.get(oldIdx);
+    if (hit !== undefined) return hit;
+    const a = structuredClone(oldAccessors[oldIdx]);
+    if (typeof a.bufferView === 'number') a.bufferView = keepView(a.bufferView);
+    if (a.sparse && typeof a.sparse === 'object') {
+      const sp = a.sparse as Record<string, Record<string, unknown>>;
+      if (sp.indices && typeof sp.indices.bufferView === 'number') sp.indices.bufferView = keepView(sp.indices.bufferView);
+      if (sp.values && typeof sp.values.bufferView === 'number') sp.values.bufferView = keepView(sp.values.bufferView);
+    }
+    const nextIdx = newAccessors.length;
+    newAccessors.push(a);
+    accMap.set(oldIdx, nextIdx);
+    return nextIdx;
+  };
+
+  for (const m of meshes) {
+    const prims = Array.isArray(m.primitives) ? (m.primitives as Record<string, unknown>[]) : [];
+    for (const p of prims) {
+      if (p.attributes && typeof p.attributes === 'object') {
+        const attrs = p.attributes as Record<string, unknown>;
+        for (const k of Object.keys(attrs)) attrs[k] = keepAcc(attrs[k]);
+      }
+      if (typeof p.indices === 'number') p.indices = keepAcc(p.indices);
+    }
+  }
+  const skins = Array.isArray(doc.skins) ? (doc.skins as Record<string, unknown>[]) : [];
+  for (const s of skins) {
+    if (typeof s.inverseBindMatrices === 'number') s.inverseBindMatrices = keepAcc(s.inverseBindMatrices);
+  }
+  const images = Array.isArray(doc.images) ? (doc.images as Record<string, unknown>[]) : [];
+  for (const img of images) {
+    if (typeof img.bufferView === 'number') img.bufferView = keepView(img.bufferView);
+  }
+
+  doc.accessors = newAccessors;
+  doc.bufferViews = newViews;
+  doc.buffers = [{ byteLength: binCursor }];
+
+  const jsonRaw = Buffer.from(JSON.stringify(doc), 'utf8');
+  const jsonPad = -jsonRaw.length & 3;
+  const jsonPadded = jsonPad > 0 ? Buffer.concat([jsonRaw, Buffer.alloc(jsonPad, 0x20)]) : jsonRaw;
+  const binBuf = Buffer.concat(binParts, binCursor);
+  const totalLen = 12 + 8 + jsonPadded.length + 8 + binBuf.length;
+
+  const out = Buffer.allocUnsafe(totalLen);
+  out.writeUInt32LE(0x46546c67, 0);
+  out.writeUInt32LE(2, 4);
+  out.writeUInt32LE(totalLen, 8);
+  out.writeUInt32LE(jsonPadded.length, 12);
+  out.writeUInt32LE(0x4e4f534a, 16);
+  jsonPadded.copy(out, 20);
+  const binHead = 20 + jsonPadded.length;
+  out.writeUInt32LE(binBuf.length, binHead);
+  out.writeUInt32LE(0x004e4942, binHead + 4);
+  binBuf.copy(out, binHead + 8);
+  return out;
+}
+
 /** The skin style a request names (a JSON file), or the bundled default. */
 function loadSkinStyle(req: Record<string, unknown>): SkinStyle {
   const file = typeof req.style === 'string' ? req.style.trim() : '';
@@ -394,13 +512,18 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         if (data.length !== 4 * p.width * p.height) throw new Error(`Picture ${p.index} is not ${p.width} by ${p.height} RGBA pixels`);
         pictures.set(p.index, { width: p.width, height: p.height, channels: 4, data });
       }
+      const keepCovered = Array.isArray(params.keepCovered)
+        ? (params.keepCovered as unknown[]).map((s) => String(s)).filter(Boolean)
+        : undefined;
       const { glb, report } = await makeLightCopy(new Uint8Array(fs.readFileSync(figure)), {
         triangles: Number(params.triangles) || undefined,
         picture: Number(params.picture) || undefined,
         cleanFace: params.cleanFace !== false,
+        keepCovered,
         pictures,
       });
-      fs.writeFileSync(outPath, glb);
+      fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+      fs.writeFileSync(outPath, params.plainFar ? stripGlbMorphsAndClips(Buffer.from(glb)) : glb);
       return report;
     }
 

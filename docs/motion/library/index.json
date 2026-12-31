@@ -1,6 +1,6 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "updatedAt": "2026-12-31",
   "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
@@ -12,19 +12,33 @@
       "workSurfaceHeightM": 0.85,
       "hubIn": "stand_neutral",
       "hubOut": "stand_neutral",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "description": "Standing smithing station with 0.85 m anvil top, stump blockout, hot iron billet, and windup/impact/recovery interrupt windows.",
-      "tags": ["blacksmith", "craft", "standing", "dual-prop"]
+      "tags": [
+        "blacksmith",
+        "craft",
+        "standing",
+        "dual-prop"
+      ]
     },
     {
       "id": "workbench_standing",
       "label": "Standing Workbench / Counter",
       "path": "docs/motion/library/stations/workbench_standing.station.json",
-      "workSurfaceHeightM": 0.90,
+      "workSurfaceHeightM": 0.9,
       "hubIn": "stand_neutral",
       "hubOut": "stand_neutral",
       "description": "General 0.90 m standing counter for carpentry, alchemy, cooking, tailoring, and tavern/shopkeeping.",
-      "tags": ["carpenter", "tavern", "craft", "shop", "standing"]
+      "tags": [
+        "carpenter",
+        "tavern",
+        "craft",
+        "shop",
+        "standing"
+      ]
     },
     {
       "id": "chair_table",
@@ -34,7 +48,12 @@
       "hubIn": "stand_neutral",
       "hubOut": "stand_neutral",
       "description": "Standard 0.45 m seated station supporting front/side approach and exit back to stand_neutral.",
-      "tags": ["seated", "tavern", "social", "rest"]
+      "tags": [
+        "seated",
+        "tavern",
+        "social",
+        "rest"
+      ]
     },
     {
       "id": "crate_2h",
@@ -44,7 +63,12 @@
       "hubIn": "stand_neutral",
       "hubOut": "stand_carry_2h",
       "description": "Waist-to-ground crate pickup/set-down anchored to the stand_carry_2h two-hand carry hub.",
-      "tags": ["carry", "labor", "hauling", "two-hand"]
+      "tags": [
+        "carry",
+        "labor",
+        "hauling",
+        "two-hand"
+      ]
     }
   ],
   "packs": [
@@ -56,7 +80,12 @@
       "clipCount": 5,
       "station": "anvil_work",
       "description": "Complete offline-ready village blacksmith state machine (forge_in, forge_strike loop, forge_ack, forge_out, standing_idle) with auto-fitted hammer + tongs, tool-orientation IK, strict humanoid & 6-check prop audit, and stitched work cycle sequence.",
-      "tags": ["blacksmith", "craft", "offline-ready", "village"]
+      "tags": [
+        "blacksmith",
+        "craft",
+        "offline-ready",
+        "village"
+      ]
     },
     {
       "id": "villager_social",
@@ -65,7 +94,31 @@
       "offlineReady": true,
       "clipCount": 6,
       "description": "Reusable civilian baseline pack (Kimodo dialogue talk & friendly wave, attentive listening, standing/breathing idles, nod) with zero wonky hand-keyed body gestures.",
-      "tags": ["villager", "social", "locomotion", "offline-ready", "baseline"]
+      "tags": [
+        "villager",
+        "social",
+        "locomotion",
+        "offline-ready",
+        "baseline"
+      ]
+    },
+    {
+      "id": "villager_locomotion",
+      "label": "Baseline Villager Locomotion, Seating & Handoff Pack (Offline-Ready)",
+      "path": "docs/motion/specs/packs/villager_locomotion.pack.json",
+      "offlineReady": true,
+      "clipCount": 6,
+      "description": "Offline-ready village locomotion and coupled-action pack (phase-aligned Kimodo walk & run loops, chair sit/stand transitions, and paired standing give/take handoff clips).",
+      "tags": [
+        "villager",
+        "locomotion",
+        "walk",
+        "run",
+        "sit",
+        "handoff",
+        "offline-ready",
+        "baseline"
+      ]
     },
     {
       "id": "carpenter",
@@ -75,7 +128,12 @@
       "clipCount": 4,
       "station": "workbench_standing",
       "description": "Offline-ready workbench craftsman pack combining Golden Kimodo sawing & item inspection seeds with standing idle and attentive listening.",
-      "tags": ["carpenter", "craft", "workbench", "offline-ready"]
+      "tags": [
+        "carpenter",
+        "craft",
+        "workbench",
+        "offline-ready"
+      ]
     },
     {
       "id": "tavern_keeper",
@@ -85,7 +143,13 @@
       "clipCount": 6,
       "station": "workbench_standing",
       "description": "Offline-ready innkeeper & merchant counter pack combining Kimodo counter wiping, serving across the bar, inspecting goods, and conversational talking with baseline idles.",
-      "tags": ["tavern", "merchant", "shop", "counter", "offline-ready"]
+      "tags": [
+        "tavern",
+        "merchant",
+        "shop",
+        "counter",
+        "offline-ready"
+      ]
     },
     {
       "id": "village_laborer",
@@ -94,7 +158,13 @@
       "offlineReady": true,
       "clipCount": 5,
       "description": "Offline-ready outdoor labor & guard pack combining Kimodo two-handed wood chopping, rigid two-hand crate pickup (crate_2h), vigilant watch patrol idle, and greeting wave.",
-      "tags": ["labor", "lumberjack", "carry", "guard", "offline-ready"]
+      "tags": [
+        "labor",
+        "lumberjack",
+        "carry",
+        "guard",
+        "offline-ready"
+      ]
     },
     {
       "id": "blacksmith_live",
@@ -104,7 +174,12 @@
       "clipCount": 5,
       "station": "anvil_work",
       "description": "Hybrid GPU-powered blacksmith pack combining GVHMR video capture seed + pose-chained Kimodo _in/_out/interrupt clips via dependsOn + endPoseFromClip/startPoseFromClip.",
-      "tags": ["blacksmith", "kimodo", "capture", "hybrid"]
+      "tags": [
+        "blacksmith",
+        "kimodo",
+        "capture",
+        "hybrid"
+      ]
     }
   ],
   "seeds": [
@@ -118,10 +193,15 @@
       "durationSec": 1.333,
       "loop": true,
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "spec",
-        "path": "docs/motion/specs/foundry/blacksmith_forge_strike.motion.json"
+        "path": "docs/motion/specs/foundry/blacksmith_forge_strike.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -130,19 +210,29 @@
         "lockPropFingers": true,
         "handPins": [
           "R@0.00:0.04,0.88,0.54|plane=vertical|pw=0|ow=0.90|in=0.00|hold=1.50|out=0.00",
-          "R@0.50:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.24|hold=0.03|out=0.22",
-          "R@1.00:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.24|hold=0.03|out=0.22",
+          "R@0.50:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.20|hold=0.06|out=0.20",
+          "R@1.00:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.20|hold=0.06|out=0.20",
           "L@0.00:-0.05,0.885,0.54|tip=tip|shaft=to-target|in=0.00|hold=1.50|out=0.00"
         ]
       },
       "recommendedAudit": {
         "strictHumanoid": true,
         "loop": true,
-        "impactTimesSec": [0.5, 1.0],
+        "impactTimesSec": [
+          0.5,
+          1
+        ],
         "auditProps": true
       },
       "captureNotes": "Athletic upright split stance calibrated to the 0.85 m anvil_work station. Two rhythmic strikes at 0.50s (heavy) and 1.00s (planish) with continuous vertical swing plane and zero anvil clipping.",
-      "tags": ["blacksmith", "hammer", "tongs", "anvil", "loop", "craft"]
+      "tags": [
+        "blacksmith",
+        "hammer",
+        "tongs",
+        "anvil",
+        "loop",
+        "craft"
+      ]
     },
     {
       "id": "blacksmith.forge_in",
@@ -155,10 +245,15 @@
       "loop": false,
       "hubIn": "stand_neutral",
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "spec",
-        "path": "docs/motion/library/specs/blacksmith_forge_in.motion.json"
+        "path": "docs/motion/library/specs/blacksmith_forge_in.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
       "recommendedFinish": {
         "hubIn": "stand_neutral",
@@ -173,7 +268,13 @@
         "auditProps": false
       },
       "captureNotes": "Matches t=0.0 stance of blacksmith.forge_strike_loop so forge_in -> forge_strike blends seamlessly.",
-      "tags": ["blacksmith", "transition", "in", "anvil", "craft"]
+      "tags": [
+        "blacksmith",
+        "transition",
+        "in",
+        "anvil",
+        "craft"
+      ]
     },
     {
       "id": "blacksmith.forge_ack",
@@ -185,10 +286,15 @@
       "durationSec": 1.8,
       "loop": false,
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "spec",
-        "path": "docs/motion/library/specs/blacksmith_forge_ack.motion.json"
+        "path": "docs/motion/library/specs/blacksmith_forge_ack.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
       "recommendedFinish": {
         "pinFeet": true,
@@ -202,7 +308,13 @@
         "auditProps": false
       },
       "captureNotes": "Commit-then-ack station interruption: pauses hammer low, turns head/shoulders toward customer with a polite nod, then settles back to ready forge poise.",
-      "tags": ["blacksmith", "interrupt", "social", "anvil", "craft"]
+      "tags": [
+        "blacksmith",
+        "interrupt",
+        "social",
+        "anvil",
+        "craft"
+      ]
     },
     {
       "id": "blacksmith.forge_out",
@@ -215,10 +327,15 @@
       "loop": false,
       "hubOut": "stand_neutral",
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "spec",
-        "path": "docs/motion/library/specs/blacksmith_forge_out.motion.json"
+        "path": "docs/motion/library/specs/blacksmith_forge_out.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
       "recommendedFinish": {
         "hubOut": "stand_neutral",
@@ -230,7 +347,13 @@
         "auditProps": false
       },
       "captureNotes": "Exits cleanly from anvil forging ready poise back into canonical stand_neutral so NPCs can transition straight into walk or dialogue.",
-      "tags": ["blacksmith", "transition", "out", "anvil", "craft"]
+      "tags": [
+        "blacksmith",
+        "transition",
+        "out",
+        "anvil",
+        "craft"
+      ]
     },
     {
       "id": "villager.standing_idle",
@@ -239,13 +362,15 @@
       "quality": "golden",
       "offlineReady": true,
       "posture": "upright",
-      "durationSec": 8.0,
+      "durationSec": 8,
       "loop": true,
       "hubIn": "stand_neutral",
       "hubOut": "stand_neutral",
       "source": {
         "kind": "spec",
-        "path": "docs/motion/specs/standing-idle.motion.json"
+        "path": "docs/motion/specs/standing-idle.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -255,7 +380,13 @@
         "strictHumanoid": true,
         "loop": true
       },
-      "tags": ["villager", "idle", "loop", "baseline", "stand_neutral"]
+      "tags": [
+        "villager",
+        "idle",
+        "loop",
+        "baseline",
+        "stand_neutral"
+      ]
     },
     {
       "id": "villager.idle_breathe",
@@ -264,13 +395,15 @@
       "quality": "golden",
       "offlineReady": true,
       "posture": "upright",
-      "durationSec": 4.0,
+      "durationSec": 4,
       "loop": true,
       "hubIn": "stand_neutral",
       "hubOut": "stand_neutral",
       "source": {
         "kind": "spec",
-        "path": "docs/motion/specs/idle-breathe.motion.json"
+        "path": "docs/motion/specs/idle-breathe.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -280,7 +413,13 @@
         "strictHumanoid": true,
         "loop": true
       },
-      "tags": ["villager", "idle", "breathe", "loop", "baseline"]
+      "tags": [
+        "villager",
+        "idle",
+        "breathe",
+        "loop",
+        "baseline"
+      ]
     },
     {
       "id": "villager.dialogue_listen_attentive",
@@ -295,7 +434,9 @@
       "hubOut": "stand_neutral",
       "source": {
         "kind": "spec",
-        "path": "docs/motion/library/specs/dialogue_listen_attentive.motion.json"
+        "path": "docs/motion/library/specs/dialogue_listen_attentive.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -305,7 +446,13 @@
         "strictHumanoid": true,
         "loop": true
       },
-      "tags": ["villager", "dialogue", "social", "listen", "loop"]
+      "tags": [
+        "villager",
+        "dialogue",
+        "social",
+        "listen",
+        "loop"
+      ]
     },
     {
       "id": "villager.dialogue_talk_explain",
@@ -314,13 +461,15 @@
       "quality": "golden",
       "offlineReady": true,
       "posture": "upright",
-      "durationSec": 3.0,
+      "durationSec": 3,
       "loop": true,
       "hubIn": "stand_neutral",
       "hubOut": "stand_neutral",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/dialogue_talk_explain.soma.json"
+        "path": "docs/motion/library/specs/dialogue_talk_explain.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -332,7 +481,14 @@
         "loop": true
       },
       "captureNotes": "Visually verified 10/10 GPU Kimodo-SOMA-RP-v1.2 conversational gesturing seed (0.0 mm foot pen, 0.2 mm/s slide, 13.5 deg max spike, 0.007 HF).",
-      "tags": ["villager", "dialogue", "social", "talk", "kimodo", "loop"]
+      "tags": [
+        "villager",
+        "dialogue",
+        "social",
+        "talk",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "villager.wave_greeting",
@@ -347,7 +503,9 @@
       "hubOut": "stand_neutral",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_wave_greeting.soma.json"
+        "path": "docs/motion/library/specs/villager_wave_greeting.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -361,7 +519,14 @@
         "loop": false
       },
       "captureNotes": "Visually verified GPU Kimodo-SOMA-RP-v1.2 friendly overhead wave returning cleanly to stand_neutral (0.0 mm foot pen, 0.7 mm/s slide). Replaces stiff legacy hand-keyed wave.motion.json.",
-      "tags": ["villager", "social", "gesture", "greet", "wave", "kimodo"]
+      "tags": [
+        "villager",
+        "social",
+        "gesture",
+        "greet",
+        "wave",
+        "kimodo"
+      ]
     },
     {
       "id": "villager.nod",
@@ -376,11 +541,22 @@
       "hubOut": "stand_neutral",
       "source": {
         "kind": "spec",
-        "path": "docs/motion/specs/nod.motion.json"
+        "path": "docs/motion/specs/nod.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
-      "recommendedFinish": { "pinFeet": true },
-      "recommendedAudit": { "strictHumanoid": true },
-      "tags": ["villager", "social", "gesture", "nod"]
+      "recommendedFinish": {
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true
+      },
+      "tags": [
+        "villager",
+        "social",
+        "gesture",
+        "nod"
+      ]
     },
     {
       "id": "merchant.inspect_goods",
@@ -394,7 +570,9 @@
       "station": "workbench_standing",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/merchant_inspect_goods.soma.json"
+        "path": "docs/motion/library/specs/merchant_inspect_goods.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -406,7 +584,15 @@
         "loop": true
       },
       "captureNotes": "Visually verified 10/10 GPU Kimodo-SOMA-RP-v1.2 shopkeeper/craftsman seed: picks up item from 0.90 m counter with both hands, turns & examines it, sets it back cleanly (0.0 mm foot pen, 0.7 mm/s slide, 9.2 deg max spike).",
-      "tags": ["merchant", "shop", "craft", "workbench", "inspect", "kimodo", "loop"]
+      "tags": [
+        "merchant",
+        "shop",
+        "craft",
+        "workbench",
+        "inspect",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "tavern.wipe_counter_loop",
@@ -420,7 +606,9 @@
       "station": "workbench_standing",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/tavern_wipe_counter_loop.soma.json"
+        "path": "docs/motion/library/specs/tavern_wipe_counter_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -432,7 +620,15 @@
         "loop": true
       },
       "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 bar counter wiping seed (0.0 mm foot pen, 0.8 mm/s slide, 8.3 deg max spike, 0.007 HF).",
-      "tags": ["tavern", "innkeeper", "counter", "wipe", "craft", "kimodo", "loop"]
+      "tags": [
+        "tavern",
+        "innkeeper",
+        "counter",
+        "wipe",
+        "craft",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "tavern.serve_counter",
@@ -446,7 +642,9 @@
       "station": "workbench_standing",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/tavern_serve_counter.soma.json"
+        "path": "docs/motion/library/specs/tavern_serve_counter.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -458,7 +656,15 @@
         "loop": true
       },
       "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 bartender/shopkeeper reach across the 0.90 m counter to serve or hand a mug/item cleanly to a patron (0.0 mm foot pen, 0.9 mm/s slide). Correction of 2026-12-31: the take is seed 3 of tavern_pour_loop.choreo.json, whose prompt asks for a drink poured from a pitcher, and nobody hands anything across in it.",
-      "tags": ["tavern", "innkeeper", "merchant", "serve", "counter", "kimodo", "loop"]
+      "tags": [
+        "tavern",
+        "innkeeper",
+        "merchant",
+        "serve",
+        "counter",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "carpenter.saw_loop",
@@ -472,7 +678,9 @@
       "station": "workbench_standing",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/carpenter_saw_loop.soma.json"
+        "path": "docs/motion/library/specs/carpenter_saw_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -484,7 +692,14 @@
         "loop": true
       },
       "captureNotes": "Visually verified GPU Kimodo-SOMA-RP-v1.2 workbench sawing seed: left hand braces lumber on 0.90 m bench while right hand drives rhythmic push-pull sawing strokes (0.0 mm foot pen, 0.5 mm/s slide, 7.8 deg max spike).",
-      "tags": ["carpenter", "craft", "workbench", "saw", "kimodo", "loop"]
+      "tags": [
+        "carpenter",
+        "craft",
+        "workbench",
+        "saw",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "labor.chop_wood_loop",
@@ -497,7 +712,9 @@
       "loop": true,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/lumberjack_chop_loop.soma.json"
+        "path": "docs/motion/library/specs/lumberjack_chop_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -509,7 +726,16 @@
         "loop": true
       },
       "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 wide grounded two-handed overhead-to-diagonal wood chopping loop (0.0 mm foot pen, 2.4 mm/s slide, 18.7 deg max spike).",
-      "tags": ["labor", "lumberjack", "woodcutter", "axe", "chop", "craft", "kimodo", "loop"]
+      "tags": [
+        "labor",
+        "lumberjack",
+        "woodcutter",
+        "axe",
+        "chop",
+        "craft",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "carry.crate_in",
@@ -525,7 +751,9 @@
       "station": "crate_2h",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/carry_crate_in.soma.json"
+        "path": "docs/motion/library/specs/carry_crate_in.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -539,7 +767,13 @@
         "loop": false
       },
       "captureNotes": "Visually verified 9.5/10 GPU Kimodo-SOMA-RP-v1.2 squat-and-lift crate pickup paired with rigid two-hand box-carry solver (propCarry) achieving 0 mm crate grip drift, 0.0 mm foot pen, and 1.1 mm/s slide.",
-      "tags": ["carry", "crate", "two-hand", "kimodo", "labor"]
+      "tags": [
+        "carry",
+        "crate",
+        "two-hand",
+        "kimodo",
+        "labor"
+      ]
     },
     {
       "id": "guard.patrol_idle",
@@ -554,7 +788,9 @@
       "hubOut": "stand_neutral",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/guard_patrol_idle.soma.json"
+        "path": "docs/motion/library/specs/guard_patrol_idle.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -566,7 +802,14 @@
         "loop": true
       },
       "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 alert watchman stance shifting weight subtly while scanning left, forward, and right (0.0 mm foot pen, 0.7 mm/s slide, 2.5 deg max spike). Correction of 2026-12-31: on Crossroads' bodies it looks like somebody who crouches and sneaks. guard.keep_watch stands upright.",
-      "tags": ["guard", "watch", "patrol", "idle", "kimodo", "loop"]
+      "tags": [
+        "guard",
+        "watch",
+        "patrol",
+        "idle",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "blacksmith.mohkon_hammer_capture",
@@ -578,17 +821,20 @@
       "durationSec": 5.5,
       "loop": true,
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "capture_recipe",
         "videoUrl": "https://upload.wikimedia.org/wikipedia/commons/transcoded/9/9e/Blacksmith_at_M%C3%B6hk%C3%B6n_ruukki.webm/Blacksmith_at_M%C3%B6hk%C3%B6n_ruukki.webm.480p.vp9.webm",
         "license": "CC-BY-SA-4.0",
         "attribution": "Wikimedia Commons — Blacksmith at Möhkön ruukki",
         "startSec": 3.5,
-        "endSec": 9.0,
+        "endSec": 9,
         "fps": 30,
         "staticCam": true,
-        "smoothHz": 8.0,
+        "smoothHz": 8,
         "alignFacing": "+Z",
         "yawOffsetDeg": 0
       },
@@ -597,7 +843,11 @@
         "loopBlendSec": 0.25,
         "pinFeet": true,
         "lockPropFingers": true,
-        "rootOffset": [0, 0, -0.06],
+        "rootOffset": [
+          0,
+          0,
+          -0.06
+        ],
         "handPins": [
           "R@1.00:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|plane=vertical|in=0.22|hold=0.04|out=0.22",
           "R@2.70:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|plane=vertical|in=0.22|hold=0.04|out=0.22",
@@ -608,18 +858,30 @@
       "recommendedAudit": {
         "strictHumanoid": true,
         "loop": true,
-        "impactTimesSec": [1.0, 2.7, 4.35],
+        "impactTimesSec": [
+          1,
+          2.7,
+          4.35
+        ],
         "auditProps": true
       },
       "captureNotes": "Proven live on Colab T4 (165 frames in 1m52s) with 0.0 deg hammer faceErr, 0.0 deg shaftPitch, 24.4 cm headClr, and 7.6 deg tongs aimErr. Caveat: the real Möhkön anvil stump sits lower than 85 cm, so the performer bends ~35 deg forward; replace with an upright tripod take following CAPTURE_GUIDE.md for tall NPC posture.",
       "verifiedMetrics": {
-        "faceErrDeg": 0.0,
-        "shaftPitchDeg": 0.0,
+        "faceErrDeg": 0,
+        "shaftPitchDeg": 0,
         "headClearanceCm": 24.4,
         "tongsAimErrDeg": 7.6,
-        "stationClipMm": 0.0
+        "stationClipMm": 0
       },
-      "tags": ["blacksmith", "gvhmr", "capture", "video", "hammer", "tongs", "loop"]
+      "tags": [
+        "blacksmith",
+        "gvhmr",
+        "capture",
+        "video",
+        "hammer",
+        "tongs",
+        "loop"
+      ]
     },
     {
       "id": "blacksmith.kimodo_hammer_in",
@@ -632,17 +894,28 @@
       "loop": false,
       "hubIn": "stand_neutral",
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "kimodo",
-        "path": "docs/motion/specs/foundry/blacksmith_hammer_in.choreo.json"
+        "path": "docs/motion/specs/foundry/blacksmith_hammer_in.choreo.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (Kimodo choreography spec; generated outputs under NVIDIA-Open-Model-License)"
       },
       "recommendedFinish": {
         "hubIn": "stand_neutral",
         "pinFeet": true,
         "lockPropFingers": true
       },
-      "tags": ["blacksmith", "kimodo", "transition", "in", "anvil"]
+      "tags": [
+        "blacksmith",
+        "kimodo",
+        "transition",
+        "in",
+        "anvil"
+      ]
     },
     {
       "id": "blacksmith.kimodo_hammer_loop_a",
@@ -654,10 +927,15 @@
       "durationSec": 1.5,
       "loop": true,
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "kimodo",
-        "path": "docs/motion/specs/foundry/blacksmith_hammer_loop_a.choreo.json"
+        "path": "docs/motion/specs/foundry/blacksmith_hammer_loop_a.choreo.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (Kimodo choreography spec; generated outputs under NVIDIA-Open-Model-License)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -665,7 +943,12 @@
         "pinFeet": true,
         "lockPropFingers": true
       },
-      "tags": ["blacksmith", "kimodo", "loop", "anvil"]
+      "tags": [
+        "blacksmith",
+        "kimodo",
+        "loop",
+        "anvil"
+      ]
     },
     {
       "id": "blacksmith.kimodo_hammer_loop_b",
@@ -677,10 +960,15 @@
       "durationSec": 2.4,
       "loop": true,
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "kimodo",
-        "path": "docs/motion/specs/foundry/blacksmith_hammer_loop_b.choreo.json"
+        "path": "docs/motion/specs/foundry/blacksmith_hammer_loop_b.choreo.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (Kimodo choreography spec; generated outputs under NVIDIA-Open-Model-License)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -688,7 +976,13 @@
         "pinFeet": true,
         "lockPropFingers": true
       },
-      "tags": ["blacksmith", "kimodo", "loop", "variation", "anvil"]
+      "tags": [
+        "blacksmith",
+        "kimodo",
+        "loop",
+        "variation",
+        "anvil"
+      ]
     },
     {
       "id": "blacksmith.kimodo_hammer_out",
@@ -701,17 +995,28 @@
       "loop": false,
       "hubOut": "stand_neutral",
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "kimodo",
-        "path": "docs/motion/specs/foundry/blacksmith_hammer_out.choreo.json"
+        "path": "docs/motion/specs/foundry/blacksmith_hammer_out.choreo.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (Kimodo choreography spec; generated outputs under NVIDIA-Open-Model-License)"
       },
       "recommendedFinish": {
         "hubOut": "stand_neutral",
         "pinFeet": true,
         "lockPropFingers": true
       },
-      "tags": ["blacksmith", "kimodo", "transition", "out", "anvil"]
+      "tags": [
+        "blacksmith",
+        "kimodo",
+        "transition",
+        "out",
+        "anvil"
+      ]
     },
     {
       "id": "blacksmith.kimodo_interrupt_ack",
@@ -723,16 +1028,27 @@
       "durationSec": 2.2,
       "loop": false,
       "station": "anvil_work",
-      "props": { "R": "hammer", "L": "tongs" },
+      "props": {
+        "R": "hammer",
+        "L": "tongs"
+      },
       "source": {
         "kind": "kimodo",
-        "path": "docs/motion/specs/foundry/blacksmith_interrupt_ack.choreo.json"
+        "path": "docs/motion/specs/foundry/blacksmith_interrupt_ack.choreo.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (Kimodo choreography spec; generated outputs under NVIDIA-Open-Model-License)"
       },
       "recommendedFinish": {
         "pinFeet": true,
         "lockPropFingers": true
       },
-      "tags": ["blacksmith", "kimodo", "interrupt", "social", "anvil"]
+      "tags": [
+        "blacksmith",
+        "kimodo",
+        "interrupt",
+        "social",
+        "anvil"
+      ]
     },
     {
       "id": "tavern.pour_loop",
@@ -746,7 +1062,9 @@
       "station": "workbench_standing",
       "source": {
         "kind": "kimodo",
-        "path": "docs/motion/library/specs/tavern_pour_loop.choreo.json"
+        "path": "docs/motion/library/specs/tavern_pour_loop.choreo.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (Kimodo choreography spec; generated outputs under NVIDIA-Open-Model-License)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -754,7 +1072,15 @@
         "pinFeet": true
       },
       "captureNotes": "GPU Kimodo template with explicit high/low RightHand pour pins over workbench_standing. Run via `studio motion generate --host gpu-lab|colab` and visually verify before promoting.",
-      "tags": ["tavern", "innkeeper", "craft", "counter", "pour", "kimodo", "loop"]
+      "tags": [
+        "tavern",
+        "innkeeper",
+        "craft",
+        "counter",
+        "pour",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "villager.broom_sweep_loop",
@@ -767,7 +1093,9 @@
       "loop": true,
       "source": {
         "kind": "kimodo",
-        "path": "docs/motion/library/specs/broom_sweep_loop.choreo.json"
+        "path": "docs/motion/library/specs/broom_sweep_loop.choreo.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (Kimodo choreography spec; generated outputs under NVIDIA-Open-Model-License)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -775,7 +1103,14 @@
         "pinFeet": true
       },
       "captureNotes": "GPU Kimodo template with waist-height push-broom pins to keep hands below chest. Visually verify before promoting (or capture real sweeping via `studio motion capture`).",
-      "tags": ["villager", "chores", "broom", "sweep", "kimodo", "loop"]
+      "tags": [
+        "villager",
+        "chores",
+        "broom",
+        "sweep",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "farmer.hoe_loop",
@@ -788,7 +1123,9 @@
       "loop": true,
       "source": {
         "kind": "kimodo",
-        "path": "docs/motion/library/specs/farmer_hoe_loop.choreo.json"
+        "path": "docs/motion/library/specs/farmer_hoe_loop.choreo.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (Kimodo choreography spec; generated outputs under NVIDIA-Open-Model-License)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -796,7 +1133,15 @@
         "pinFeet": true
       },
       "captureNotes": "GPU Kimodo template with raised-and-downswing two-hand pins. Visually verify before promoting.",
-      "tags": ["farmer", "chores", "hoe", "dig", "craft", "kimodo", "loop"]
+      "tags": [
+        "farmer",
+        "chores",
+        "hoe",
+        "dig",
+        "craft",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "villager.walk_loop",
@@ -809,7 +1154,9 @@
       "loop": true,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_walk_loop.soma.json"
+        "path": "docs/motion/library/specs/villager_walk_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -828,7 +1175,8 @@
         "kimodo",
         "loop",
         "in_place"
-      ]
+      ],
+      "strideM": 1.44
     },
     {
       "id": "villager.run_loop",
@@ -841,7 +1189,9 @@
       "loop": true,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_run_loop.soma.json"
+        "path": "docs/motion/library/specs/villager_run_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -860,7 +1210,8 @@
         "kimodo",
         "loop",
         "in_place"
-      ]
+      ],
+      "strideM": 2.3
     },
     {
       "id": "villager.hammer_loop",
@@ -874,7 +1225,9 @@
       "station": "anvil_work",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_hammer_loop.soma.json"
+        "path": "docs/motion/library/specs/villager_hammer_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -885,7 +1238,14 @@
         "loop": true
       },
       "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 4, prompt \"A blacksmith stands at an anvil and strikes it again and again with a hammer in the right hand, holding a piece of iron on it with the left hand.\" (villager_hammer_loop.choreo.json), led by two poses: villager_hammer_loop.strike.npz is one frame of an earlier Kimodo take for the same smith, and .up.npz another frame of it with the right arm of a second such take. Frames 36 to 72, cut with workers/py/motion_kimodo/cut_seed.py again. The hammer is down at 0 and highest at 0.62. A blind critic passed it with notes: it comes down no faster than it goes up, so play 0 to 0.62 in 0.73 of the time; the left hand drifts by some centimetres, so lead it to the tongs; and the hand passes close to the cheek, so turn the arm out by about 0.6 rad when it holds a hammer.",
-      "tags": ["blacksmith", "anvil", "hammer", "craft", "kimodo", "loop"]
+      "tags": [
+        "blacksmith",
+        "anvil",
+        "hammer",
+        "craft",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "guard.keep_watch",
@@ -900,7 +1260,9 @@
       "hubOut": "stand_neutral",
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/guard_keep_watch.soma.json"
+        "path": "docs/motion/library/specs/guard_keep_watch.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -912,7 +1274,13 @@
         "loop": true
       },
       "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 3, prompt \"A soldier on guard duty stands tall and straight, hands clasped behind his back, calmly looking around from one side to the other, shifting his weight a little. He stays in place.\" (guard_keep_watch.choreo.json). Frames 5 to 175, cut with workers/py/motion_kimodo/cut_seed.py again --lean 1 --level. A blind critic passed it with notes: from the side and from behind one sees that the hands are open and come apart once.",
-      "tags": ["guard", "watch", "idle", "kimodo", "loop"]
+      "tags": [
+        "guard",
+        "watch",
+        "idle",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "villager.chop_loop",
@@ -921,11 +1289,13 @@
       "quality": "golden",
       "offlineReady": true,
       "posture": "upright",
-      "durationSec": 2.0,
+      "durationSec": 2,
       "loop": true,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_chop_loop.soma.json"
+        "path": "docs/motion/library/specs/villager_chop_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -955,7 +1325,9 @@
       "loop": true,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_saw_loop.soma.json"
+        "path": "docs/motion/library/specs/villager_saw_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -986,7 +1358,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_lift_crate.soma.json"
+        "path": "docs/motion/library/specs/villager_lift_crate.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1016,7 +1390,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_sit_down.soma.json"
+        "path": "docs/motion/library/specs/villager_sit_down.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1046,7 +1422,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_stand_up.soma.json"
+        "path": "docs/motion/library/specs/villager_stand_up.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1074,9 +1452,16 @@
       "posture": "additive",
       "source": {
         "kind": "hand_layer",
-        "path": "docs/motion/specs/hands/settle-tool.hand.json"
+        "path": "docs/motion/specs/hands/settle-tool.hand.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
-      "tags": ["hands", "fingers", "tool", "overlay"]
+      "tags": [
+        "hands",
+        "fingers",
+        "tool",
+        "overlay"
+      ]
     },
     {
       "id": "hand.signal",
@@ -1087,9 +1472,16 @@
       "posture": "additive",
       "source": {
         "kind": "hand_layer",
-        "path": "docs/motion/specs/hands/signal.hand.json"
+        "path": "docs/motion/specs/hands/signal.hand.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
       },
-      "tags": ["hands", "fingers", "gesture", "overlay"]
+      "tags": [
+        "hands",
+        "fingers",
+        "gesture",
+        "overlay"
+      ]
     },
     {
       "id": "villager.give",
@@ -1102,7 +1494,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_give.soma.json"
+        "path": "docs/motion/library/specs/villager_give.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1132,7 +1526,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_take.soma.json"
+        "path": "docs/motion/library/specs/villager_take.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1162,7 +1558,9 @@
       "loop": true,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_flee_loop.soma.json"
+        "path": "docs/motion/library/specs/villager_flee_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -1183,7 +1581,8 @@
         "loop",
         "in_place",
         "kimodo"
-      ]
+      ],
+      "strideM": 2.4
     },
     {
       "id": "villager.bed_in",
@@ -1196,7 +1595,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_bed_in.soma.json"
+        "path": "docs/motion/library/specs/villager_bed_in.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1226,7 +1627,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_bed_in_other.soma.json"
+        "path": "docs/motion/library/specs/villager_bed_in_other.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1256,7 +1659,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_bed_out.soma.json"
+        "path": "docs/motion/library/specs/villager_bed_out.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1286,7 +1691,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_bed_out_other.soma.json"
+        "path": "docs/motion/library/specs/villager_bed_out_other.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1316,7 +1723,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_pulled_up.soma.json"
+        "path": "docs/motion/library/specs/villager_pulled_up.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1346,7 +1755,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_pulls_up.soma.json"
+        "path": "docs/motion/library/specs/villager_pulls_up.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,
@@ -1375,7 +1786,9 @@
       "loop": true,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_pump_loop.soma.json"
+        "path": "docs/motion/library/specs/villager_pump_loop.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": true,
@@ -1404,7 +1817,9 @@
       "loop": false,
       "source": {
         "kind": "glb",
-        "path": "docs/motion/library/specs/villager_throws_water.soma.json"
+        "path": "docs/motion/library/specs/villager_throws_water.soma.json",
+        "license": "NVIDIA-Open-Model-License",
+        "attribution": "Generated with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License; no ownership claimed on outputs)"
       },
       "recommendedFinish": {
         "loop": false,

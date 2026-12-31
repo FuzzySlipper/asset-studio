@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|library|build-pack|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|library|build-pack|build-bank|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -104,6 +104,8 @@ func runMotion(args []string) error {
       Browse, inspect, and verify the Golden Motion Seed Library (docs/motion/library/index.json).
   build-pack <pack.json> --out-dir <dir> [--reference-rig char.glb] [--only id1,id2] [--force] [--dry-run] [--critique] [--critique-sequences] [--host gpu-lab|colab|local] [--json]
       Run a declarative motion-pack/1 profession manifest end-to-end: auto-fit props, build clips in DAG order with SHA-256 caching, finish, audit, merge, and emit pack-report.json.
+  build-bank <bank.json> --out-dir <dir> [--reference-rig char.glb] [--motions-only] [--only pack,...] [--force] [--dry-run] [--critique] [--host gpu-lab|colab|local] [--json]
+      Build a complete game motion-bank/1: enforce licensePolicy, optionally export near/far bodies, verify sameFrame rest skeletons, build per-frame packs, and emit bank.runtime.json + LICENSES.md.
   retarget <in.glb> --out <out.glb> [--clip NAME | --clips a,b | --all-clips]
            [--rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
            [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
@@ -148,6 +150,9 @@ func runMotion(args []string) error {
 	}
 	if sub == "build-pack" {
 		return runMotionBuildPack(subArgs)
+	}
+	if sub == "build-bank" {
+		return runMotionBuildBank(subArgs)
 	}
 
 	repoRoot := findRepoRoot()

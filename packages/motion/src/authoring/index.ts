@@ -26,6 +26,7 @@ export * from './creature-audit.js';
 export * from './creature-clip/index.js';
 export * from './foundry-schemas.js';
 export * from './pack-schemas.js';
+export * from './bank-schemas.js';
 export * from './humanoid-audit.js';
 export * from './additive-layer.js';
 export * from './sequence.js';
