@@ -8,11 +8,17 @@ This guide is the **fast, opinionated happy path** for agents authoring reusable
 
 | What you need | Use this (Happy Path) | Do NOT do this |
 | --- | --- | --- |
-| **Walking, sitting, carrying, sweeping, sawing, pouring, chopping, waving, talking** | 1. **Golden Seed Library** (`studio motion library list`)<br>2. **Kimodo SOMA-77** (`studio motion generate --host gpu-lab\|colab`)<br>3. **GVHMR Video Capture** (`studio motion capture`)<br>4. **Optical Mocap SOMA-30** (`--emit-soma-seed`) | Hand-authoring full-body locomotion, sitting, tool swings, or expressive gestures in `motion-spec/1` |
+| **Walking, sitting, carrying, sweeping, sawing, pouring, chopping, waving, talking** | 1. **Golden Seed Library** (`studio motion library list`)<br>2. **Kimodo SOMA-77** (`studio motion generate --host gpu-lab\|colab`)<br>3. **GVHMR Video Capture** (`studio motion capture`)<br>4. **Optical mocap** (`--emit-soma-seed`), only from clips whose own licence allows passing them on | Hand-authoring full-body locomotion, sitting, tool swings, or expressive gestures in `motion-spec/1` |
 | **Subtle standing micro-idles / head nods** | `motion-spec/1` (`villager.standing_idle`, `villager.idle_breathe`, `villager.dialogue_listen_attentive`, `villager.nod`) | — |
 | **Non-destructive tweaks on top of mocap / Kimodo / GVHMR** | `motion-spec/1` via `--additive-spec` | Round-tripping a mocap/Kimodo clip through `motion extract` (~65 mm reconstruction loss!) |
 | **First-person viewmodel weapon animations** | `motion-spec/1` with `weaponIk` + `studio motion init-fps` + `--first-person` | Hand-rotating shoulder/elbow Euler angles for FPS sights |
 | **Held tools & props (hammer, tongs, saw, mug, broom, crate)** | `studio motion grip` (`weapon-rig/1`) + Clip Finisher `--hand-pin` tool-orientation IK + `audit-glb` 6-check prop audit | Eyeballing static prop offsets or ignoring cheek/peen strike angles |
+
+---
+
+**The sample clips in NVIDIA's MotionBricks repo (`assets/motions/`) must not become seeds, packs or game files.** Their licence, `assets/motions/LICENSE.txt` there, is for evaluating NVIDIA technology internally. It forbids passing on the clips and anything derived from them. The licence of that repo's code doesn't cover them. Read the licence of the clips themselves before you add a seed, and name it in the seed's entry.
+
+The library has no walk and no chair motions until there are some from another source. `villager.walk_loop`, `villager.sit_chair_in`, `villager.sit_chair_loop`, `villager.sit_chair_out` and the pack `tavern_patron` were removed for this reason on 2026-12-31.
 
 ---
 
@@ -25,7 +31,7 @@ Before generating anything new, browse existing verified seeds, stations, and st
 ```bash
 ./bin/studio motion library list
 ./bin/studio motion library list --offline                 # zero-GPU local seeds
-./bin/studio motion library describe villager.walk_loop    # exact source + recommended finish/audit
+./bin/studio motion library describe carpenter.saw_loop    # exact source + recommended finish/audit
 ./bin/studio motion library verify                         # validate entire catalog
 ```
 
@@ -33,17 +39,16 @@ If an existing starter pack matches (or is close), bake it directly onto your pr
 
 | Offline-Ready Starter Pack | Clips | Station | Built From |
 | --- | :---: | --- | --- |
-| `docs/motion/specs/packs/blacksmith.pack.json` | 6 | `anvil_work` | Upright 2-beat forge + hammer/tongs tool-IK + SOMA-30 walk |
-| `docs/motion/specs/packs/villager_social.pack.json` | 7 | — | SOMA-30 walk + Kimodo talk/wave + attentive listen + idles/nod |
-| `docs/motion/specs/packs/tavern_patron.pack.json` | 7 | `chair_table` | SOMA-30 `sit_in`/`sit_loop`/`sit_out` & walk + Kimodo talk + listen |
-| `docs/motion/specs/packs/carpenter.pack.json` | 5 | `workbench_standing` | Kimodo saw & work inspection + SOMA-30 walk + idle/listen |
-| `docs/motion/specs/packs/tavern_keeper.pack.json` | 7 | `workbench_standing` | Kimodo wipe counter, serve across bar, inspect goods & talk + walk |
-| `docs/motion/specs/packs/village_laborer.pack.json` | 6 | `crate_2h` | Kimodo axe chop, rigid 2H crate pickup, guard watch idle, wave + walk |
+| `docs/motion/specs/packs/blacksmith.pack.json` | 5 | `anvil_work` | Upright 2-beat forge + hammer/tongs tool-IK |
+| `docs/motion/specs/packs/villager_social.pack.json` | 6 | — | Kimodo talk/wave + attentive listen + idles/nod |
+| `docs/motion/specs/packs/carpenter.pack.json` | 4 | `workbench_standing` | Kimodo saw & work inspection + idle/listen |
+| `docs/motion/specs/packs/tavern_keeper.pack.json` | 6 | `workbench_standing` | Kimodo wipe counter, serve across bar, inspect goods & talk |
+| `docs/motion/specs/packs/village_laborer.pack.json` | 5 | `crate_2h` | Kimodo axe chop, rigid 2H crate pickup, guard watch idle, wave |
 
 ```bash
-./bin/studio motion build-pack docs/motion/specs/packs/tavern_patron.pack.json \
+./bin/studio motion build-pack docs/motion/specs/packs/tavern_keeper.pack.json \
   --reference-rig /path/to/character.glb \
-  --out-dir out/tavern_patron/ \
+  --out-dir out/tavern_keeper/ \
   --critique-sequences --json
 ```
 
@@ -131,7 +136,7 @@ Every clip in a `motion-pack/1` manifest automatically passes through:
 ## Coordinate & Authoring Cheat Sheet (Top 8 Traps Avoided)
 
 1. **Handedness (`parahuman-mpfb-123-v1` / SOMA):** `+Y` up, `+Z` forward, **`+X` is character's LEFT**, **`-X` is character's RIGHT**. Put `LeftHand` pins at positive X (`+0.14`) and `RightHand` pins at negative X (`-0.14`).
-2. **Never hand-author locomotion in `motion-spec/1`:** In `parahuman-mpfb-123-v1`, `arm.direction = 0°` is T-pose sideways (`+90°` forward, `-60°` back), so hand-keyed arm swings easily flare sideways and legs misalign with torso balance. Always use the optical-mocap `villager.walk_loop` seed or Kimodo/GVHMR.
+2. **Never hand-author locomotion in `motion-spec/1`:** In `parahuman-mpfb-123-v1`, `arm.direction = 0°` is T-pose sideways (`+90°` forward, `-60°` back), so hand-keyed arm swings easily flare sideways and legs misalign with torso balance. Always use Kimodo or GVHMR.
 3. **Treadmill walk loop seam placement:** Never place frame `0` of an in-place walk loop on initial heel-strike — phase-shift the cycle so frame `0` sits in smooth mid-stance (constant belt velocity, zero heel-impact deceleration at the seam).
 4. **Station height matching:** When capturing or prompting standing work (anvil `0.85 m`, workbench `0.90 m`), keep the source posture upright rather than hunched over a low table.
 5. **Non-strike transition clips holding tools:** For `_in` / `_out` / `_ack` clips where a character carries a hammer/tongs without swinging, bind `"props": { "R": "hammer", "L": "tongs" }` (so fingers stay locked and critiques show both props) and set `"audit": { "auditProps": false }` so the strike-impact auto-detector doesn't false-fire while lowering the arm.

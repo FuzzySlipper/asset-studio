@@ -1,8 +1,8 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "updatedAt": "2026-12-31",
-  "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from studio optical mocap (SOMA-30), GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
+  "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
   "stations": [
     {
@@ -53,9 +53,9 @@
       "label": "Village Blacksmith Pack (Offline-Ready)",
       "path": "docs/motion/specs/packs/blacksmith.pack.json",
       "offlineReady": true,
-      "clipCount": 6,
+      "clipCount": 5,
       "station": "anvil_work",
-      "description": "Complete offline-ready village blacksmith state machine (forge_in, forge_strike loop, forge_ack, forge_out, standing_idle, walk) with auto-fitted hammer + tongs, tool-orientation IK, strict humanoid & 6-check prop audit, and stitched work cycle sequence.",
+      "description": "Complete offline-ready village blacksmith state machine (forge_in, forge_strike loop, forge_ack, forge_out, standing_idle) with auto-fitted hammer + tongs, tool-orientation IK, strict humanoid & 6-check prop audit, and stitched work cycle sequence.",
       "tags": ["blacksmith", "craft", "offline-ready", "village"]
     },
     {
@@ -63,28 +63,18 @@
       "label": "Baseline Villager Social & Locomotion Pack (Offline-Ready)",
       "path": "docs/motion/specs/packs/villager_social.pack.json",
       "offlineReady": true,
-      "clipCount": 7,
-      "description": "Reusable civilian baseline pack (SOMA-30 walk, Kimodo dialogue talk & friendly wave, attentive listening, standing/breathing idles, nod) with zero wonky hand-keyed body gestures.",
+      "clipCount": 6,
+      "description": "Reusable civilian baseline pack (Kimodo dialogue talk & friendly wave, attentive listening, standing/breathing idles, nod) with zero wonky hand-keyed body gestures.",
       "tags": ["villager", "social", "locomotion", "offline-ready", "baseline"]
-    },
-    {
-      "id": "tavern_patron",
-      "label": "Village Tavern Patron Seated Pack (Offline-Ready)",
-      "path": "docs/motion/specs/packs/tavern_patron.pack.json",
-      "offlineReady": true,
-      "clipCount": 7,
-      "station": "chair_table",
-      "description": "Offline-ready seated tavern/dining pack built from studio optical-mocap SOMA-30 sit_in/sit_loop/sit_out & walk plus Kimodo conversation talk & attentive listening.",
-      "tags": ["tavern", "seated", "social", "offline-ready", "mocap"]
     },
     {
       "id": "carpenter",
       "label": "Village Carpenter & Craftsman Pack (Offline-Ready)",
       "path": "docs/motion/specs/packs/carpenter.pack.json",
       "offlineReady": true,
-      "clipCount": 5,
+      "clipCount": 4,
       "station": "workbench_standing",
-      "description": "Offline-ready workbench craftsman pack combining Golden Kimodo sawing & item inspection seeds with SOMA-30 walk, standing idle, and attentive listening.",
+      "description": "Offline-ready workbench craftsman pack combining Golden Kimodo sawing & item inspection seeds with standing idle and attentive listening.",
       "tags": ["carpenter", "craft", "workbench", "offline-ready"]
     },
     {
@@ -92,9 +82,9 @@
       "label": "Village Tavern Keeper & Shopkeeper Pack (Offline-Ready)",
       "path": "docs/motion/specs/packs/tavern_keeper.pack.json",
       "offlineReady": true,
-      "clipCount": 7,
+      "clipCount": 6,
       "station": "workbench_standing",
-      "description": "Offline-ready innkeeper & merchant counter pack combining Kimodo counter wiping, serving across the bar, inspecting goods, and conversational talking with SOMA-30 walk and baseline idles.",
+      "description": "Offline-ready innkeeper & merchant counter pack combining Kimodo counter wiping, serving across the bar, inspecting goods, and conversational talking with baseline idles.",
       "tags": ["tavern", "merchant", "shop", "counter", "offline-ready"]
     },
     {
@@ -102,8 +92,8 @@
       "label": "Village Laborer, Woodsman & Watchman Pack (Offline-Ready)",
       "path": "docs/motion/specs/packs/village_laborer.pack.json",
       "offlineReady": true,
-      "clipCount": 6,
-      "description": "Offline-ready outdoor labor & guard pack combining Kimodo two-handed wood chopping, rigid two-hand crate pickup (crate_2h), vigilant watch patrol idle, and greeting wave with SOMA-30 walk.",
+      "clipCount": 5,
+      "description": "Offline-ready outdoor labor & guard pack combining Kimodo two-handed wood chopping, rigid two-hand crate pickup (crate_2h), vigilant watch patrol idle, and greeting wave.",
       "tags": ["labor", "lumberjack", "carry", "guard", "offline-ready"]
     },
     {
@@ -291,120 +281,6 @@
         "loop": true
       },
       "tags": ["villager", "idle", "breathe", "loop", "baseline"]
-    },
-    {
-      "id": "villager.walk_loop",
-      "label": "Relaxed Village Walk Cycle (SOMA-30 Optical Mocap)",
-      "category": "locomotion",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "upright",
-      "durationSec": 1.2,
-      "loop": true,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "glb",
-        "path": "docs/motion/library/specs/village_walk_loop.soma.json"
-      },
-      "recommendedFinish": {
-        "loop": true,
-        "loopBlendSec": 0.28,
-        "loopTravel": "in_place",
-        "pinFeet": false
-      },
-      "recommendedAudit": {
-        "strictHumanoid": true,
-        "loop": true
-      },
-      "captureNotes": "Mirror-symmetrized 45 KB SOMA-30 optical-mocap stride phase-shifted to smooth mid-stance seam (0.0 mm floor pen, 13.0 deg max spike).",
-      "tags": ["villager", "walk", "locomotion", "loop", "baseline", "mocap", "soma-30"]
-    },
-    {
-      "id": "villager.sit_chair_in",
-      "label": "Sit Down on Chair (SOMA-30 Optical Mocap)",
-      "category": "social",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "seated",
-      "durationSec": 2.3,
-      "loop": false,
-      "hubIn": "stand_neutral",
-      "hubOut": "sit_chair",
-      "station": "chair_table",
-      "source": {
-        "kind": "glb",
-        "path": "docs/motion/library/specs/sit_chair_in.soma.json"
-      },
-      "recommendedFinish": {
-        "loop": false,
-        "hubIn": "stand_neutral",
-        "hubBlendSec": 0.26,
-        "pinFeet": true
-      },
-      "recommendedAudit": {
-        "strictHumanoid": true,
-        "loop": false
-      },
-      "captureNotes": "Studio optical-mocap SOMA-30 transition aligned squarely to chair_table (0.45 m seat, standOrigin z=+0.38 m; 0.0 mm foot pen, 0.8 mm/s slide).",
-      "tags": ["villager", "sit", "chair", "tavern", "transition", "in", "mocap", "soma-30"]
-    },
-    {
-      "id": "villager.sit_chair_loop",
-      "label": "Seated Chair Idle Loop (SOMA-30 Optical Mocap)",
-      "category": "social",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "seated",
-      "durationSec": 2.4,
-      "loop": true,
-      "hubIn": "sit_chair",
-      "hubOut": "sit_chair",
-      "station": "chair_table",
-      "source": {
-        "kind": "glb",
-        "path": "docs/motion/library/specs/sit_chair_loop.soma.json"
-      },
-      "recommendedFinish": {
-        "loop": true,
-        "loopBlendSec": 0.28,
-        "pinFeet": true
-      },
-      "recommendedAudit": {
-        "strictHumanoid": true,
-        "loop": true
-      },
-      "captureNotes": "Relaxed studio optical-mocap SOMA-30 seated idle loop calibrated to chair_table (0.0 mm foot pen, 0.2 mm/s slide, 2.5 deg max spike, 0 deg/0 cm seam).",
-      "tags": ["villager", "sit", "chair", "tavern", "idle", "loop", "mocap", "soma-30"]
-    },
-    {
-      "id": "villager.sit_chair_out",
-      "label": "Stand Up from Chair (SOMA-30 Optical Mocap)",
-      "category": "social",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "seated",
-      "durationSec": 2.2,
-      "loop": false,
-      "hubIn": "sit_chair",
-      "hubOut": "stand_neutral",
-      "station": "chair_table",
-      "source": {
-        "kind": "glb",
-        "path": "docs/motion/library/specs/sit_chair_out.soma.json"
-      },
-      "recommendedFinish": {
-        "loop": false,
-        "hubOut": "stand_neutral",
-        "hubBlendSec": 0.26,
-        "pinFeet": true
-      },
-      "recommendedAudit": {
-        "strictHumanoid": true,
-        "loop": false
-      },
-      "captureNotes": "Studio optical-mocap SOMA-30 rise-to-stand aligned squarely to chair_table (0.0 mm foot pen, 0.6 mm/s slide); stitches seamlessly with sit_chair_in and sit_chair_loop.",
-      "tags": ["villager", "sit", "chair", "tavern", "transition", "out", "mocap", "soma-30"]
     },
     {
       "id": "villager.dialogue_listen_attentive",

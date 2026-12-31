@@ -2,7 +2,7 @@
   "schema": "motion-pack/1",
   "id": "blacksmith",
   "version": "1.0.0",
-  "description": "Offline-ready village blacksmith NPC animation pack: entry -> rhythmic two-beat forge strike loop -> customer interrupt acknowledgment -> exit, plus baseline standing idle and walk. Auto-fits hammer & tongs per target character body and enforces strict humanoid + 6-check prop orientation gates.",
+  "description": "Offline-ready village blacksmith NPC animation pack: entry -> rhythmic two-beat forge strike loop -> customer interrupt acknowledgment -> exit, plus baseline standing idle. Auto-fits hammer & tongs per target character body and enforces strict humanoid + 6-check prop orientation gates.",
   "rig": "mpfb-123",
   "fps": 30,
   "station": "anvil_work",
@@ -116,23 +116,6 @@
       "finish": {
         "loop": true,
         "pinFeet": true
-      },
-      "audit": {
-        "strictHumanoid": true,
-        "loop": true
-      }
-    },
-    {
-      "id": "walk",
-      "name": "Blacksmith_Walk",
-      "description": "Off-station village walk cycle for approaching and leaving the smithy.",
-      "station": "none",
-      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
-      "finish": {
-        "loop": true,
-        "loopBlendSec": 0.28,
-        "loopTravel": "in_place",
-        "pinFeet": false
       },
       "audit": {
         "strictHumanoid": true,

@@ -6,7 +6,7 @@ Can a villager walk up to a fixed chair from different directions, turn, sit, wa
 
 Use Node 24 and the normal Studio pnpm install. Set `PEOPLE` to the directory containing `man.glb`, `woman.glb`, `keeper.glb` and `maid.glb` from the Chaos people content. Run these commands from this study directory. On den-agents, `art-tools resources agents-motionbricks-chair` identifies the reusable CPU inputs. Set `LAB` to that path, use a separate new `OUT` directory and skip the download steps.
 
-On another machine, prepare the [NVIDIA MotionBricks](https://github.com/NVlabs/motionbricks) example with Git LFS. The graph and sample BVHs stay outside version control here.
+On another machine, prepare the [NVIDIA MotionBricks](https://github.com/NVlabs/motionbricks) example with Git LFS. The graph and sample BVHs stay outside version control here. The BVHs are under NVIDIA's Sample Data Evaluation License (`assets/motions/LICENSE.txt` there): internal evaluation only, and neither they nor anything derived from them may be passed on. Don't put this study's takes into the seed library, a game or a public repo.
 
 ```sh
 LAB=$(mktemp -d)

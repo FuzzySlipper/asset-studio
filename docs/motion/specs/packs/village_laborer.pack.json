@@ -2,7 +2,7 @@
   "schema": "motion-pack/1",
   "id": "village_laborer",
   "version": "1.0.0",
-  "description": "Offline-ready village laborer, woodsman, hauler & watchman pack combining Kimodo two-handed wood chopping, rigid two-hand crate pickup, vigilant watch idle, and friendly greeting wave with SOMA-30 walk and baseline standing idle.",
+  "description": "Offline-ready village laborer, woodsman, hauler & watchman pack combining Kimodo two-handed wood chopping, rigid two-hand crate pickup, vigilant watch idle, and friendly greeting wave with baseline standing idle.",
   "rig": "mpfb-123",
   "fps": 30,
   "clips": [
@@ -76,13 +76,6 @@
       "name": "Laborer_Standing_Idle",
       "source": { "kind": "seed", "seedId": "villager.standing_idle" },
       "finish": { "loop": true, "pinFeet": true },
-      "audit": { "strictHumanoid": true, "loop": true }
-    },
-    {
-      "id": "walk",
-      "name": "Laborer_Walk",
-      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
-      "finish": { "loop": true, "loopBlendSec": 0.28, "loopTravel": "in_place", "pinFeet": false },
       "audit": { "strictHumanoid": true, "loop": true }
     }
   ]

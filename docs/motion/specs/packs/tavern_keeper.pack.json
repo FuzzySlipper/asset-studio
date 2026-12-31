@@ -2,7 +2,7 @@
   "schema": "motion-pack/1",
   "id": "tavern_keeper",
   "version": "1.0.0",
-  "description": "Offline-ready village tavern keeper & shopkeeper pack combining Kimodo counter wiping, drink/item serving, merchandise inspection, and dialogue gesturing with SOMA-30 walk and baseline idles.",
+  "description": "Offline-ready village tavern keeper & shopkeeper pack combining Kimodo counter wiping, drink/item serving, merchandise inspection, and dialogue gesturing with baseline idles.",
   "rig": "mpfb-123",
   "fps": 30,
   "station": "workbench_standing",
@@ -85,14 +85,6 @@
       "station": "none",
       "source": { "kind": "seed", "seedId": "villager.standing_idle" },
       "finish": { "loop": true, "pinFeet": true },
-      "audit": { "strictHumanoid": true, "loop": true }
-    },
-    {
-      "id": "walk",
-      "name": "Tavern_Walk",
-      "station": "none",
-      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
-      "finish": { "loop": true, "loopBlendSec": 0.28, "loopTravel": "in_place", "pinFeet": false },
       "audit": { "strictHumanoid": true, "loop": true }
     }
   ],
