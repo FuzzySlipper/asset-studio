@@ -757,8 +757,8 @@ func runMotionPreview(args []string) error {
 	lowerOut := strings.ToLower(strings.TrimSpace(*outPath))
 	videoMode := *videoFlag || strings.HasSuffix(lowerOut, ".mp4") || strings.HasSuffix(lowerOut, ".webm")
 	if videoMode {
-		if !visited["timeout"] && *timeoutSec < 240 {
-			*timeoutSec = 240
+		if !visited["timeout"] && *timeoutSec < 420 {
+			*timeoutSec = 420
 		}
 		if _, err := exec.LookPath("ffmpeg"); err != nil {
 			return fmt.Errorf("motion preview --video requires ffmpeg on PATH: %w", err)

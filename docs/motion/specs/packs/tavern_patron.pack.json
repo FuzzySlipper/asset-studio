@@ -1,0 +1,138 @@
+{
+  "schema": "motion-pack/1",
+  "id": "tavern_patron",
+  "version": "1.0.0",
+  "description": "Offline-ready village tavern/dining pack built from studio optical-mocap SOMA-30 chair sitting & walking seeds plus Kimodo conversational speaking & attentive listening clips.",
+  "rig": "mpfb-123",
+  "fps": 30,
+  "station": "chair_table",
+  "clips": [
+    {
+      "id": "sit_in",
+      "name": "Tavern_Sit_In",
+      "description": "Stand in front of chair_table and sit smoothly onto the 0.45 m seat.",
+      "station": "chair_table",
+      "source": { "kind": "seed", "seedId": "villager.sit_chair_in" },
+      "finish": {
+        "loop": false,
+        "hubIn": "stand_neutral",
+        "hubBlendSec": 0.26,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": false
+      }
+    },
+    {
+      "id": "sit_loop",
+      "name": "Tavern_Sit_Loop",
+      "description": "Relaxed seated tavern/dining idle loop anchored to chair_table.",
+      "station": "chair_table",
+      "source": { "kind": "seed", "seedId": "villager.sit_chair_loop" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "sit_out",
+      "name": "Tavern_Sit_Out",
+      "description": "Rise smoothly from chair_table back to upright stand_neutral.",
+      "station": "chair_table",
+      "source": { "kind": "seed", "seedId": "villager.sit_chair_out" },
+      "finish": {
+        "loop": false,
+        "hubOut": "stand_neutral",
+        "hubBlendSec": 0.26,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": false
+      }
+    },
+    {
+      "id": "talk_explain",
+      "name": "Tavern_Talk_Explain",
+      "description": "Natural standing conversational gesturing loop.",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.dialogue_talk_explain" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "listen",
+      "name": "Tavern_Listen_Attentive",
+      "description": "Attentive standing conversation listening loop.",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.dialogue_listen_attentive" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "standing_idle",
+      "name": "Tavern_Standing_Idle",
+      "description": "Relaxed standing idle before sitting or after standing up.",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.standing_idle" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.30,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "walk",
+      "name": "Tavern_Walk",
+      "description": "Optical-mocap SOMA-30 relaxed village walk cycle.",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "loopTravel": "in_place",
+        "pinFeet": false
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    }
+  ],
+  "sequences": [
+    {
+      "id": "sit_cycle",
+      "name": "Tavern_Sit_Cycle",
+      "station": "chair_table",
+      "segments": [
+        { "clip": "Tavern_Sit_In", "loops": 1, "blendSec": 0.0, "rootAlign": "none" },
+        { "clip": "Tavern_Sit_Loop", "loops": 1, "blendSec": 0.22, "rootAlign": "none" },
+        { "clip": "Tavern_Sit_Out", "loops": 1, "blendSec": 0.22, "rootAlign": "none" }
+      ]
+    }
+  ]
+}

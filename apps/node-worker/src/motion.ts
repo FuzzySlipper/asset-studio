@@ -39,6 +39,7 @@ import {
   flipWeaponCuttingEdge,
   FPS_STARTER_ANCHORS,
   FPS_STARTER_TEMPLATES,
+  exportCompactSomaMotionDoc,
   generateCreatureClips,
   getCreatureClipGenerator,
   GRIP_RECIPES,
@@ -1461,6 +1462,29 @@ export async function handleMotion(
         fs.writeFileSync(marksOut, JSON.stringify(buildMotionMarksDocument(rigProfile, markEntries), null, 2) + '\n', 'utf8');
       }
 
+      // Optional compact soma-motion/1 seed export (~40-90 KB portable Golden Seed JSON)
+      let somaSeedOut: string | undefined;
+      if (typeof params.emitSomaSeed === 'string' && params.emitSomaSeed.trim() && chosen.length > 0) {
+        const seedAbs = path.resolve(params.emitSomaSeed.trim());
+        const centerMode =
+          params.seedCenterXZ === 'mean' || params.seedCenterXZ === 'initial' || params.seedCenterXZ === 'none'
+            ? params.seedCenterXZ
+            : 'none';
+        const seedDoc = exportCompactSomaMotionDoc(loaded.scene, extracted.skeleton, chosen[0], {
+          name: chosen[0].name,
+          fps,
+          startSec: typeof params.seedStartSec === 'number' ? params.seedStartSec : undefined,
+          endSec: typeof params.seedEndSec === 'number' ? params.seedEndSec : undefined,
+          keepFingers: params.seedKeepFingers === true,
+          alignFacing: params.seedAlignFacing === true,
+          centerXZ: centerMode,
+          inPlace: params.seedInPlace === true,
+        });
+        fs.mkdirSync(path.dirname(seedAbs), { recursive: true });
+        fs.writeFileSync(seedAbs, JSON.stringify(seedDoc), 'utf8');
+        somaSeedOut = seedAbs;
+      }
+
       return {
         ok: audit.ok,
         inGlb: inAbs,
@@ -1468,6 +1492,7 @@ export async function handleMotion(
         out: outAbs,
         marksOut,
         dualMixamoOut,
+        somaSeedOut,
         rig: rigProfile,
         bytes: outGlb.byteLength,
         clips: bakedEntries.map((e) => ({

@@ -1,0 +1,89 @@
+{
+  "schema": "motion-pack/1",
+  "id": "village_laborer",
+  "version": "1.0.0",
+  "description": "Offline-ready village laborer, woodsman, hauler & watchman pack combining Kimodo two-handed wood chopping, rigid two-hand crate pickup, vigilant watch idle, and friendly greeting wave with SOMA-30 walk and baseline standing idle.",
+  "rig": "mpfb-123",
+  "fps": 30,
+  "clips": [
+    {
+      "id": "chop_wood",
+      "name": "Laborer_Chop_Wood_Loop",
+      "description": "Wide grounded stance swinging a two-handed axe overhead and diagonally downward in a clean chopping cycle.",
+      "source": { "kind": "seed", "seedId": "labor.chop_wood_loop" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "carry_crate_in",
+      "name": "Laborer_Carry_Crate_In",
+      "description": "Squat, grip a waist-sized crate cleanly with both hands, and lift into canonical stand_carry_2h.",
+      "station": "crate_2h",
+      "source": { "kind": "seed", "seedId": "carry.crate_in" },
+      "finish": {
+        "loop": false,
+        "hubIn": "stand_neutral",
+        "hubOut": "stand_carry_2h",
+        "pinFeet": true,
+        "propCarry": "box:0.44,0.36,0.38@0,0.18,0.52|grab=0.78|lift=0.94..1.66|carry=0,0.92,0.34|pad=0.035"
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": false
+      }
+    },
+    {
+      "id": "guard_patrol_idle",
+      "name": "Laborer_Guard_Patrol_Idle",
+      "description": "Grounded vigilant watch stance scanning left, forward, and right with subtle weight shift.",
+      "source": { "kind": "seed", "seedId": "guard.patrol_idle" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "wave",
+      "name": "Laborer_Wave_Greeting",
+      "description": "Natural friendly overhead greeting wave returning smoothly to stand_neutral.",
+      "source": { "kind": "seed", "seedId": "villager.wave_greeting" },
+      "finish": {
+        "loop": false,
+        "hubIn": "stand_neutral",
+        "hubOut": "stand_neutral",
+        "hubBlendSec": 0.24,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": false
+      }
+    },
+    {
+      "id": "standing_idle",
+      "name": "Laborer_Standing_Idle",
+      "source": { "kind": "seed", "seedId": "villager.standing_idle" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "walk",
+      "name": "Laborer_Walk",
+      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
+      "finish": { "loop": true, "loopBlendSec": 0.28, "loopTravel": "in_place", "pinFeet": false },
+      "audit": { "strictHumanoid": true, "loop": true }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "farmer_hoe_loop",
+  "name": "Farmer_Hoe_Loop",
+  "duration": 2.4,
+  "fps": 30,
+  "loop": true,
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 2.4,
+      "text": "A farmer stands in a wide grounded stance gripping a heavy garden hoe with both hands, raising the tool up to shoulder height and swinging it firmly down into the soil in front of their feet, lifting and chopping the dirt smoothly."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 2.4, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ],
+  "endEffectorPins": [
+    { "t": 0.7, "joint": "RightHand", "position": [-0.10, 1.32, 0.36] },
+    { "t": 0.7, "joint": "LeftHand", "position": [0.10, 1.20, 0.42] },
+    { "t": 1.4, "joint": "RightHand", "position": [-0.08, 0.78, 0.56] },
+    { "t": 1.4, "joint": "LeftHand", "position": [0.08, 0.86, 0.48] }
+  ]
+}

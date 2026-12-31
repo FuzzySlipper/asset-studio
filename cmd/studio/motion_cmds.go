@@ -1644,6 +1644,10 @@ func runMotion(args []string) error {
 			"--finger-rig": true, "-finger-rig": true,
 			"--hand-pose": true, "-hand-pose": true,
 			"--dual-mixamo": true, "-dual-mixamo": true,
+			"--emit-soma-seed": true, "-emit-soma-seed": true,
+			"--seed-start": true, "-seed-start": true,
+			"--seed-end": true, "-seed-end": true,
+			"--seed-center-xz": true, "-seed-center-xz": true,
 			"--fps": true, "-fps": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
@@ -1653,6 +1657,13 @@ func runMotion(args []string) error {
 		fingerRig := fs.String("finger-rig", "", "Optional weapon-rig/1 JSON whose fingerQuaternions stay locked across SOMA-30/tool retargets")
 		handPose := fs.String("hand-pose", "auto", "Finger policy: auto (animated source or relaxed default) | relaxed | source | neutral")
 		dualMixamo := fs.String("dual-mixamo", "", "Optional secondary Mixamo-22 GLB path baked from the same master with runtime drift attribution")
+		emitSomaSeed := fs.String("emit-soma-seed", "", "Optional compact soma-motion/1 JSON Golden Seed output path (~40-90 KB)")
+		seedStart := fs.Float64("seed-start", 0, "Optional start trim time (s) for --emit-soma-seed")
+		seedEnd := fs.Float64("seed-end", 0, "Optional end trim time (s) for --emit-soma-seed (0 = full clip)")
+		seedCenterXZ := fs.String("seed-center-xz", "none", "Horizontal centering for --emit-soma-seed (none|mean|initial)")
+		seedAlignFacing := fs.Bool("seed-align-facing", false, "Align mean torso facing to +Z for --emit-soma-seed")
+		seedInPlace := fs.Bool("seed-in-place", false, "Strip linear XZ root travel for in-place loop --emit-soma-seed")
+		seedKeepFingers := fs.Bool("seed-keep-fingers", false, "Keep distal finger bones in --emit-soma-seed")
 		upperBody := fs.Bool("upper-body", false, "Mask output clip to upper-body tracks (spine_01 up) for dialogue/carry overlays")
 		writeMarks := fs.Bool("write-marks", false, "Write extended motion-marks/1 sidecar (.marks.json) beside --out")
 		canonical := fs.Bool("canonical", false, "Force canonical SOMA/SMPL-X/humanoid world-delta retargeter to mpfb-123")
@@ -1792,6 +1803,31 @@ func runMotion(args []string) error {
 				return err
 			}
 			params["dualMixamoOut"] = abs
+		}
+		if strings.TrimSpace(*emitSomaSeed) != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*emitSomaSeed))
+			if err != nil {
+				return err
+			}
+			params["emitSomaSeed"] = abs
+			if *seedStart > 0 {
+				params["seedStartSec"] = *seedStart
+			}
+			if *seedEnd > *seedStart {
+				params["seedEndSec"] = *seedEnd
+			}
+			if strings.TrimSpace(*seedCenterXZ) != "" {
+				params["seedCenterXZ"] = strings.TrimSpace(*seedCenterXZ)
+			}
+			if *seedAlignFacing {
+				params["seedAlignFacing"] = true
+			}
+			if *seedInPlace {
+				params["seedInPlace"] = true
+			}
+			if *seedKeepFingers {
+				params["seedKeepFingers"] = true
+			}
 		}
 		if *upperBody {
 			params["upperBody"] = true

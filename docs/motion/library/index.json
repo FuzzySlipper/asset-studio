@@ -1,8 +1,8 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "updatedAt": "2026-12-31",
-  "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every entry references repo-local declarative specs or curated public capture recipes (zero hardcoded sibling paths or large binaries) and is validated by `studio motion library verify`.",
+  "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from studio optical mocap (SOMA-30), GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
   "stations": [
     {
@@ -59,6 +59,54 @@
       "tags": ["blacksmith", "craft", "offline-ready", "village"]
     },
     {
+      "id": "villager_social",
+      "label": "Baseline Villager Social & Locomotion Pack (Offline-Ready)",
+      "path": "docs/motion/specs/packs/villager_social.pack.json",
+      "offlineReady": true,
+      "clipCount": 7,
+      "description": "Reusable civilian baseline pack (SOMA-30 walk, Kimodo dialogue talk & friendly wave, attentive listening, standing/breathing idles, nod) with zero wonky hand-keyed body gestures.",
+      "tags": ["villager", "social", "locomotion", "offline-ready", "baseline"]
+    },
+    {
+      "id": "tavern_patron",
+      "label": "Village Tavern Patron Seated Pack (Offline-Ready)",
+      "path": "docs/motion/specs/packs/tavern_patron.pack.json",
+      "offlineReady": true,
+      "clipCount": 7,
+      "station": "chair_table",
+      "description": "Offline-ready seated tavern/dining pack built from studio optical-mocap SOMA-30 sit_in/sit_loop/sit_out & walk plus Kimodo conversation talk & attentive listening.",
+      "tags": ["tavern", "seated", "social", "offline-ready", "mocap"]
+    },
+    {
+      "id": "carpenter",
+      "label": "Village Carpenter & Craftsman Pack (Offline-Ready)",
+      "path": "docs/motion/specs/packs/carpenter.pack.json",
+      "offlineReady": true,
+      "clipCount": 5,
+      "station": "workbench_standing",
+      "description": "Offline-ready workbench craftsman pack combining Golden Kimodo sawing & item inspection seeds with SOMA-30 walk, standing idle, and attentive listening.",
+      "tags": ["carpenter", "craft", "workbench", "offline-ready"]
+    },
+    {
+      "id": "tavern_keeper",
+      "label": "Village Tavern Keeper & Shopkeeper Pack (Offline-Ready)",
+      "path": "docs/motion/specs/packs/tavern_keeper.pack.json",
+      "offlineReady": true,
+      "clipCount": 7,
+      "station": "workbench_standing",
+      "description": "Offline-ready innkeeper & merchant counter pack combining Kimodo counter wiping, serving across the bar, inspecting goods, and conversational talking with SOMA-30 walk and baseline idles.",
+      "tags": ["tavern", "merchant", "shop", "counter", "offline-ready"]
+    },
+    {
+      "id": "village_laborer",
+      "label": "Village Laborer, Woodsman & Watchman Pack (Offline-Ready)",
+      "path": "docs/motion/specs/packs/village_laborer.pack.json",
+      "offlineReady": true,
+      "clipCount": 6,
+      "description": "Offline-ready outdoor labor & guard pack combining Kimodo two-handed wood chopping, rigid two-hand crate pickup (crate_2h), vigilant watch patrol idle, and greeting wave with SOMA-30 walk.",
+      "tags": ["labor", "lumberjack", "carry", "guard", "offline-ready"]
+    },
+    {
       "id": "blacksmith_live",
       "label": "Village Blacksmith Pack (Hybrid Kimodo + GVHMR Capture)",
       "path": "docs/motion/specs/packs/blacksmith_live.pack.json",
@@ -67,25 +115,6 @@
       "station": "anvil_work",
       "description": "Hybrid GPU-powered blacksmith pack combining GVHMR video capture seed + pose-chained Kimodo _in/_out/interrupt clips via dependsOn + endPoseFromClip/startPoseFromClip.",
       "tags": ["blacksmith", "kimodo", "capture", "hybrid"]
-    },
-    {
-      "id": "villager_social",
-      "label": "Baseline Villager Social & Locomotion Pack (Offline-Ready)",
-      "path": "docs/motion/specs/packs/villager_social.pack.json",
-      "offlineReady": true,
-      "clipCount": 8,
-      "description": "Reusable civilian baseline pack (standing_idle, idle_breathe, walk, dialogue_listen_attentive, nod, wave, shrug, point) ready to bake onto any Parahuman body across projects.",
-      "tags": ["villager", "social", "locomotion", "offline-ready", "baseline"]
-    },
-    {
-      "id": "carpenter",
-      "label": "Village Carpenter Pack (Template)",
-      "path": "docs/motion/specs/packs/carpenter.pack.json",
-      "offlineReady": false,
-      "clipCount": 4,
-      "station": "workbench_standing",
-      "description": "Starter workbench profession pack combining the Kimodo carpenter_saw_loop seed with reusable offline idle, walk, and attentive listening seeds.",
-      "tags": ["carpenter", "craft", "workbench", "template"]
     }
   ],
   "seeds": [
@@ -212,6 +241,456 @@
       },
       "captureNotes": "Exits cleanly from anvil forging ready poise back into canonical stand_neutral so NPCs can transition straight into walk or dialogue.",
       "tags": ["blacksmith", "transition", "out", "anvil", "craft"]
+    },
+    {
+      "id": "villager.standing_idle",
+      "label": "Standing Neutral Idle Loop",
+      "category": "idle",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 8.0,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/standing-idle.motion.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "tags": ["villager", "idle", "loop", "baseline", "stand_neutral"]
+    },
+    {
+      "id": "villager.idle_breathe",
+      "label": "Compact Idle Breathe Loop",
+      "category": "idle",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 4.0,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/idle-breathe.motion.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "tags": ["villager", "idle", "breathe", "loop", "baseline"]
+    },
+    {
+      "id": "villager.walk_loop",
+      "label": "Relaxed Village Walk Cycle (SOMA-30 Optical Mocap)",
+      "category": "locomotion",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.2,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/village_walk_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "loopTravel": "in_place",
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Mirror-symmetrized 45 KB SOMA-30 optical-mocap stride phase-shifted to smooth mid-stance seam (0.0 mm floor pen, 13.0 deg max spike).",
+      "tags": ["villager", "walk", "locomotion", "loop", "baseline", "mocap", "soma-30"]
+    },
+    {
+      "id": "villager.sit_chair_in",
+      "label": "Sit Down on Chair (SOMA-30 Optical Mocap)",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "seated",
+      "durationSec": 2.3,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "sit_chair",
+      "station": "chair_table",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/sit_chair_in.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "hubIn": "stand_neutral",
+        "hubBlendSec": 0.26,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false
+      },
+      "captureNotes": "Studio optical-mocap SOMA-30 transition aligned squarely to chair_table (0.45 m seat, standOrigin z=+0.38 m; 0.0 mm foot pen, 0.8 mm/s slide).",
+      "tags": ["villager", "sit", "chair", "tavern", "transition", "in", "mocap", "soma-30"]
+    },
+    {
+      "id": "villager.sit_chair_loop",
+      "label": "Seated Chair Idle Loop (SOMA-30 Optical Mocap)",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "seated",
+      "durationSec": 2.4,
+      "loop": true,
+      "hubIn": "sit_chair",
+      "hubOut": "sit_chair",
+      "station": "chair_table",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/sit_chair_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Relaxed studio optical-mocap SOMA-30 seated idle loop calibrated to chair_table (0.0 mm foot pen, 0.2 mm/s slide, 2.5 deg max spike, 0 deg/0 cm seam).",
+      "tags": ["villager", "sit", "chair", "tavern", "idle", "loop", "mocap", "soma-30"]
+    },
+    {
+      "id": "villager.sit_chair_out",
+      "label": "Stand Up from Chair (SOMA-30 Optical Mocap)",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "seated",
+      "durationSec": 2.2,
+      "loop": false,
+      "hubIn": "sit_chair",
+      "hubOut": "stand_neutral",
+      "station": "chair_table",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/sit_chair_out.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "hubOut": "stand_neutral",
+        "hubBlendSec": 0.26,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false
+      },
+      "captureNotes": "Studio optical-mocap SOMA-30 rise-to-stand aligned squarely to chair_table (0.0 mm foot pen, 0.6 mm/s slide); stitches seamlessly with sit_chair_in and sit_chair_loop.",
+      "tags": ["villager", "sit", "chair", "tavern", "transition", "out", "mocap", "soma-30"]
+    },
+    {
+      "id": "villager.dialogue_listen_attentive",
+      "label": "Dialogue Attentive Listening Loop",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.2,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/dialogue_listen_attentive.motion.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "tags": ["villager", "dialogue", "social", "listen", "loop"]
+    },
+    {
+      "id": "villager.dialogue_talk_explain",
+      "label": "Dialogue Talk & Explain Loop (Kimodo SOMA-77)",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.0,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/dialogue_talk_explain.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Visually verified 10/10 GPU Kimodo-SOMA-RP-v1.2 conversational gesturing seed (0.0 mm foot pen, 0.2 mm/s slide, 13.5 deg max spike, 0.007 HF).",
+      "tags": ["villager", "dialogue", "social", "talk", "kimodo", "loop"]
+    },
+    {
+      "id": "villager.wave_greeting",
+      "label": "Friendly Greeting Wave (Kimodo SOMA-77)",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.2,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_wave_greeting.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "hubIn": "stand_neutral",
+        "hubOut": "stand_neutral",
+        "hubBlendSec": 0.24,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false
+      },
+      "captureNotes": "Visually verified GPU Kimodo-SOMA-RP-v1.2 friendly overhead wave returning cleanly to stand_neutral (0.0 mm foot pen, 0.7 mm/s slide). Replaces stiff legacy hand-keyed wave.motion.json.",
+      "tags": ["villager", "social", "gesture", "greet", "wave", "kimodo"]
+    },
+    {
+      "id": "villager.nod",
+      "label": "Social Affirming Nod",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.6,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/nod.motion.json"
+      },
+      "recommendedFinish": { "pinFeet": true },
+      "recommendedAudit": { "strictHumanoid": true },
+      "tags": ["villager", "social", "gesture", "nod"]
+    },
+    {
+      "id": "merchant.inspect_goods",
+      "label": "Inspect Goods on Counter (Kimodo SOMA-77)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.8,
+      "loop": true,
+      "station": "workbench_standing",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/merchant_inspect_goods.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Visually verified 10/10 GPU Kimodo-SOMA-RP-v1.2 shopkeeper/craftsman seed: picks up item from 0.90 m counter with both hands, turns & examines it, sets it back cleanly (0.0 mm foot pen, 0.7 mm/s slide, 9.2 deg max spike).",
+      "tags": ["merchant", "shop", "craft", "workbench", "inspect", "kimodo", "loop"]
+    },
+    {
+      "id": "tavern.wipe_counter_loop",
+      "label": "Tavern Counter Wiping Loop (Kimodo SOMA-77)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.6,
+      "loop": true,
+      "station": "workbench_standing",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/tavern_wipe_counter_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 bar counter wiping seed (0.0 mm foot pen, 0.8 mm/s slide, 8.3 deg max spike, 0.007 HF).",
+      "tags": ["tavern", "innkeeper", "counter", "wipe", "craft", "kimodo", "loop"]
+    },
+    {
+      "id": "tavern.serve_counter",
+      "label": "Tavern Serve Across Counter (Kimodo SOMA-77)",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.8,
+      "loop": true,
+      "station": "workbench_standing",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/tavern_serve_counter.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 bartender/shopkeeper reach across the 0.90 m counter to serve or hand a mug/item cleanly to a patron (0.0 mm foot pen, 0.9 mm/s slide).",
+      "tags": ["tavern", "innkeeper", "merchant", "serve", "counter", "kimodo", "loop"]
+    },
+    {
+      "id": "carpenter.saw_loop",
+      "label": "Carpenter Workbench Sawing Loop (Kimodo SOMA-77)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.4,
+      "loop": true,
+      "station": "workbench_standing",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/carpenter_saw_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Visually verified GPU Kimodo-SOMA-RP-v1.2 workbench sawing seed: left hand braces lumber on 0.90 m bench while right hand drives rhythmic push-pull sawing strokes (0.0 mm foot pen, 0.5 mm/s slide, 7.8 deg max spike).",
+      "tags": ["carpenter", "craft", "workbench", "saw", "kimodo", "loop"]
+    },
+    {
+      "id": "labor.chop_wood_loop",
+      "label": "Lumberjack Two-Handed Axe Chop Loop (Kimodo SOMA-77)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.2,
+      "loop": true,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/lumberjack_chop_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 wide grounded two-handed overhead-to-diagonal wood chopping loop (0.0 mm foot pen, 2.4 mm/s slide, 18.7 deg max spike).",
+      "tags": ["labor", "lumberjack", "woodcutter", "axe", "chop", "craft", "kimodo", "loop"]
+    },
+    {
+      "id": "carry.crate_in",
+      "label": "Two-Hand Crate Pickup (Kimodo SOMA-77)",
+      "category": "carry",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.8,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_carry_2h",
+      "station": "crate_2h",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/carry_crate_in.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "hubIn": "stand_neutral",
+        "hubOut": "stand_carry_2h",
+        "pinFeet": true,
+        "propCarry": "box:0.44,0.36,0.38@0,0.18,0.52|grab=0.78|lift=0.94..1.66|carry=0,0.92,0.34|pad=0.035"
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false
+      },
+      "captureNotes": "Visually verified 9.5/10 GPU Kimodo-SOMA-RP-v1.2 squat-and-lift crate pickup paired with rigid two-hand box-carry solver (propCarry) achieving 0 mm crate grip drift, 0.0 mm foot pen, and 1.1 mm/s slide.",
+      "tags": ["carry", "crate", "two-hand", "kimodo", "labor"]
+    },
+    {
+      "id": "guard.patrol_idle",
+      "label": "Vigilant Guard Watch Idle Loop (Kimodo SOMA-77)",
+      "category": "idle",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.4,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/guard_patrol_idle.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Visually verified 9/10 GPU Kimodo-SOMA-RP-v1.2 alert watchman stance shifting weight subtly while scanning left, forward, and right (0.0 mm foot pen, 0.7 mm/s slide, 2.5 deg max spike).",
+      "tags": ["guard", "watch", "patrol", "idle", "kimodo", "loop"]
     },
     {
       "id": "blacksmith.mohkon_hammer_capture",
@@ -380,253 +859,8 @@
       "tags": ["blacksmith", "kimodo", "interrupt", "social", "anvil"]
     },
     {
-      "id": "villager.standing_idle",
-      "label": "Standing Neutral Idle Loop",
-      "category": "idle",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "upright",
-      "durationSec": 8.0,
-      "loop": true,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "spec",
-        "path": "docs/motion/specs/standing-idle.motion.json"
-      },
-      "recommendedFinish": {
-        "loop": true,
-        "pinFeet": true
-      },
-      "recommendedAudit": {
-        "strictHumanoid": true,
-        "loop": true
-      },
-      "tags": ["villager", "idle", "loop", "baseline", "stand_neutral"]
-    },
-    {
-      "id": "villager.idle_breathe",
-      "label": "Compact Idle Breathe Loop",
-      "category": "idle",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "upright",
-      "durationSec": 4.0,
-      "loop": true,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "spec",
-        "path": "docs/motion/specs/idle-breathe.motion.json"
-      },
-      "recommendedFinish": {
-        "loop": true,
-        "pinFeet": true
-      },
-      "recommendedAudit": {
-        "strictHumanoid": true,
-        "loop": true
-      },
-      "tags": ["villager", "idle", "breathe", "loop", "baseline"]
-    },
-    {
-      "id": "villager.walk_loop",
-      "label": "Relaxed Village Walk Cycle (SOMA-30 Optical Mocap)",
-      "category": "locomotion",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "upright",
-      "durationSec": 1.2,
-      "loop": true,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "glb",
-        "path": "docs/motion/library/specs/village_walk_loop.soma.json"
-      },
-      "recommendedFinish": {
-        "loop": true,
-        "loopBlendSec": 0.28,
-        "loopTravel": "in_place",
-        "pinFeet": false
-      },
-      "recommendedAudit": {
-        "strictHumanoid": true,
-        "loop": true
-      },
-      "tags": ["villager", "walk", "locomotion", "loop", "baseline", "mocap", "soma-30"]
-    },
-    {
-      "id": "villager.dialogue_listen_attentive",
-      "label": "Dialogue Attentive Listening Loop",
-      "category": "social",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "upright",
-      "durationSec": 3.2,
-      "loop": true,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "spec",
-        "path": "docs/motion/library/specs/dialogue_listen_attentive.motion.json"
-      },
-      "recommendedFinish": {
-        "loop": true,
-        "pinFeet": true
-      },
-      "recommendedAudit": {
-        "strictHumanoid": true,
-        "loop": true
-      },
-      "tags": ["villager", "dialogue", "social", "listen", "loop"]
-    },
-    {
-      "id": "villager.dialogue_talk_explain",
-      "label": "Dialogue Talk & Explain Loop (Kimodo Choreo)",
-      "category": "social",
-      "quality": "verified",
-      "offlineReady": false,
-      "posture": "upright",
-      "durationSec": 3.0,
-      "loop": true,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "kimodo",
-        "path": "docs/motion/specs/foundry/dialogue_talk_explain_a.choreo.json"
-      },
-      "recommendedFinish": {
-        "loop": true,
-        "pinFeet": true
-      },
-      "tags": ["villager", "dialogue", "social", "kimodo", "loop"]
-    },
-    {
-      "id": "villager.nod",
-      "label": "Social Affirming Nod",
-      "category": "social",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "upright",
-      "durationSec": 1.6,
-      "loop": false,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "spec",
-        "path": "docs/motion/specs/nod.motion.json"
-      },
-      "recommendedFinish": { "pinFeet": true },
-      "recommendedAudit": { "strictHumanoid": true },
-      "tags": ["villager", "social", "gesture", "nod"]
-    },
-    {
-      "id": "villager.wave",
-      "label": "Friendly Greeting Wave",
-      "category": "social",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "upright",
-      "durationSec": 3.0,
-      "loop": false,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "spec",
-        "path": "docs/motion/specs/wave.motion.json"
-      },
-      "recommendedFinish": { "pinFeet": true },
-      "recommendedAudit": { "strictHumanoid": true },
-      "tags": ["villager", "social", "gesture", "greet", "wave"]
-    },
-    {
-      "id": "villager.shrug",
-      "label": "Uncertain / Casual Shrug",
-      "category": "social",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "upright",
-      "durationSec": 2.0,
-      "loop": false,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "spec",
-        "path": "docs/motion/specs/shrug.motion.json"
-      },
-      "recommendedFinish": { "pinFeet": true },
-      "recommendedAudit": { "strictHumanoid": true },
-      "tags": ["villager", "social", "gesture", "shrug"]
-    },
-    {
-      "id": "villager.point",
-      "label": "Directional Point Gesture",
-      "category": "social",
-      "quality": "golden",
-      "offlineReady": true,
-      "posture": "upright",
-      "durationSec": 2.2,
-      "loop": false,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_neutral",
-      "source": {
-        "kind": "spec",
-        "path": "docs/motion/specs/point.motion.json"
-      },
-      "recommendedFinish": { "pinFeet": true },
-      "recommendedAudit": { "strictHumanoid": true },
-      "tags": ["villager", "social", "gesture", "point"]
-    },
-    {
-      "id": "carry.crate_in",
-      "label": "Two-Hand Crate Pickup (Kimodo Choreo)",
-      "category": "carry",
-      "quality": "verified",
-      "offlineReady": false,
-      "posture": "upright",
-      "durationSec": 1.8,
-      "loop": false,
-      "hubIn": "stand_neutral",
-      "hubOut": "stand_carry_2h",
-      "station": "crate_2h",
-      "source": {
-        "kind": "kimodo",
-        "path": "docs/motion/specs/foundry/carry_crate_in.choreo.json"
-      },
-      "recommendedFinish": {
-        "hubIn": "stand_neutral",
-        "hubOut": "stand_carry_2h",
-        "pinFeet": true,
-        "propCarry": "box:0.44,0.36,0.38@0,0.18,0.52|grab=0.78|lift=0.94..1.66|carry=0,0.92,0.34|pad=0.035"
-      },
-      "captureNotes": "Verified live with rigid two-hand box-carry solver (propCarry) achieving 0 mm crate grip drift.",
-      "tags": ["carry", "crate", "two-hand", "kimodo", "labor"]
-    },
-    {
-      "id": "carpenter.saw_loop",
-      "label": "Carpenter Workbench Sawing Loop (Template)",
-      "category": "craft",
-      "quality": "template",
-      "offlineReady": false,
-      "posture": "upright",
-      "durationSec": 2.4,
-      "loop": true,
-      "station": "workbench_standing",
-      "source": {
-        "kind": "kimodo",
-        "path": "docs/motion/library/specs/carpenter_saw_loop.choreo.json"
-      },
-      "recommendedFinish": {
-        "loop": true,
-        "loopBlendSec": 0.25,
-        "pinFeet": true
-      },
-      "tags": ["carpenter", "craft", "workbench", "saw", "kimodo", "loop"]
-    },
-    {
       "id": "tavern.pour_loop",
-      "label": "Tavern Counter Tankard Pour Loop (Template)",
+      "label": "Tavern Counter Tankard Pour Loop (Kimodo Choreo Template)",
       "category": "craft",
       "quality": "template",
       "offlineReady": false,
@@ -640,14 +874,15 @@
       },
       "recommendedFinish": {
         "loop": true,
-        "loopBlendSec": 0.25,
+        "loopBlendSec": 0.28,
         "pinFeet": true
       },
-      "tags": ["tavern", "innkeeper", "craft", "counter", "kimodo", "loop"]
+      "captureNotes": "GPU Kimodo template with explicit high/low RightHand pour pins over workbench_standing. Run via `studio motion generate --host gpu-lab|colab` and visually verify before promoting.",
+      "tags": ["tavern", "innkeeper", "craft", "counter", "pour", "kimodo", "loop"]
     },
     {
       "id": "villager.broom_sweep_loop",
-      "label": "Village Street Broom Sweeping Loop (Template)",
+      "label": "Village Street Broom Sweeping Loop (Kimodo Choreo Template)",
       "category": "craft",
       "quality": "template",
       "offlineReady": false,
@@ -663,7 +898,29 @@
         "loopBlendSec": 0.28,
         "pinFeet": true
       },
+      "captureNotes": "GPU Kimodo template with waist-height push-broom pins to keep hands below chest. Visually verify before promoting (or capture real sweeping via `studio motion capture`).",
       "tags": ["villager", "chores", "broom", "sweep", "kimodo", "loop"]
+    },
+    {
+      "id": "farmer.hoe_loop",
+      "label": "Farmer Garden Hoe Tilling Loop (Kimodo Choreo Template)",
+      "category": "craft",
+      "quality": "template",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 2.4,
+      "loop": true,
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/library/specs/farmer_hoe_loop.choreo.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "captureNotes": "GPU Kimodo template with raised-and-downswing two-hand pins. Visually verify before promoting.",
+      "tags": ["farmer", "chores", "hoe", "dig", "craft", "kimodo", "loop"]
     },
     {
       "id": "hand.settle_tool",

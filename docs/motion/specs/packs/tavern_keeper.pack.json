@@ -1,0 +1,111 @@
+{
+  "schema": "motion-pack/1",
+  "id": "tavern_keeper",
+  "version": "1.0.0",
+  "description": "Offline-ready village tavern keeper & shopkeeper pack combining Kimodo counter wiping, drink/item serving, merchandise inspection, and dialogue gesturing with SOMA-30 walk and baseline idles.",
+  "rig": "mpfb-123",
+  "fps": 30,
+  "station": "workbench_standing",
+  "clips": [
+    {
+      "id": "wipe_counter",
+      "name": "Tavern_Wipe_Counter_Loop",
+      "description": "Lean slightly over the 0.90 m bar counter wiping the surface smoothly with the right hand.",
+      "station": "workbench_standing",
+      "source": { "kind": "seed", "seedId": "tavern.wipe_counter_loop" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "serve_counter",
+      "name": "Tavern_Serve_Counter",
+      "description": "Reach cleanly across the 0.90 m bar counter to present or slide a drink/item to a patron.",
+      "station": "workbench_standing",
+      "source": { "kind": "seed", "seedId": "tavern.serve_counter" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "inspect_goods",
+      "name": "Tavern_Inspect_Goods",
+      "description": "Pick up and inspect bottles/goods over the counter with both hands and set them back down.",
+      "station": "workbench_standing",
+      "source": { "kind": "seed", "seedId": "merchant.inspect_goods" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "talk_explain",
+      "name": "Tavern_Talk_Explain",
+      "description": "Warm expressive shopkeeper / innkeeper conversation loop.",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.dialogue_talk_explain" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "listen",
+      "name": "Tavern_Listen_Attentive",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.dialogue_listen_attentive" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "standing_idle",
+      "name": "Tavern_Standing_Idle",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.standing_idle" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "walk",
+      "name": "Tavern_Walk",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
+      "finish": { "loop": true, "loopBlendSec": 0.28, "loopTravel": "in_place", "pinFeet": false },
+      "audit": { "strictHumanoid": true, "loop": true }
+    }
+  ],
+  "sequences": [
+    {
+      "id": "keeper_shift",
+      "name": "Tavern_Keeper_Shift",
+      "station": "workbench_standing",
+      "segments": [
+        { "clip": "Tavern_Wipe_Counter_Loop", "loops": 1, "blendSec": 0.0, "rootAlign": "in_place" },
+        { "clip": "Tavern_Serve_Counter", "loops": 1, "blendSec": 0.24, "rootAlign": "in_place" },
+        { "clip": "Tavern_Inspect_Goods", "loops": 1, "blendSec": 0.24, "rootAlign": "in_place" }
+      ]
+    }
+  ]
+}

@@ -653,7 +653,9 @@ func runMotionLibrary(args []string) error {
       Show full metadata, recommended finish pins, audit settings, capture caveats, and pack snippet for a seed.
 
   verify [--library index.json] [--json]
-      Validate every seed, station, capture guide, and starter pack referenced by the Golden Seed Library.`
+      Validate every seed, station, capture guide, and starter pack referenced by the Golden Seed Library.
+
+  Happy-path playbook: docs/motion/AGENT_HAPPY_PATH.md`
 	if len(args) == 0 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -871,13 +873,16 @@ func runMotionBuildPack(args []string) error {
     --force                      Bypass incremental SHA-256 cache and rebuild selected props & clips
     --dry-run                    Validate pack, resolve seeds, and print execution/cache plan only
     --host colab|gpu-lab|local   Remote host override for kimodo / capture clips
-    --colab-host ALIAS           SSH alias when --host colab (default: colab-bake)
+    --colab-session NAME         Colab CLI session name for Kimodo when --host colab (default: motion-gpu)
+    --colab-host ALIAS           SSH alias for capture when --host colab (default: colab-bake)
     --critique                   Render clean 2x2 critique.mp4 + prompt.md for built clips (and sequences)
     --critique-sequences         Render clean 2x2 critique.mp4 + prompt.md for pack sequences only
     --no-merge                   Skip final multi-clip GLB merge
     --fail-fast                  Stop immediately on the first clip error/audit failure
     --library index.json         Custom motion-seed-library/1 index path
-    --json                       Emit structured JSON pack-report/1`
+    --json                       Emit structured JSON pack-report/1
+
+  Happy-path playbook: docs/motion/AGENT_HAPPY_PATH.md`
 	if len(args) == 0 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -885,7 +890,7 @@ func runMotionBuildPack(args []string) error {
 
 	takes := map[string]bool{}
 	for _, k := range []string{
-		"out-dir", "reference-rig", "rig", "only", "host", "colab-host", "library",
+		"out-dir", "reference-rig", "rig", "only", "host", "colab-host", "colab-session", "library",
 	} {
 		takes["--"+k], takes["-"+k] = true, true
 	}
@@ -900,7 +905,8 @@ func runMotionBuildPack(args []string) error {
 	force := fs.Bool("force", false, "Bypass incremental SHA-256 cache")
 	dryRun := fs.Bool("dry-run", false, "Print resolved build plan without executing")
 	hostOverride := fs.String("host", "", "Optional host override for kimodo/capture clips")
-	colabHost := fs.String("colab-host", "colab-bake", "SSH alias when --host colab")
+	colabHost := fs.String("colab-host", "colab-bake", "SSH alias when --host colab (capture)")
+	colabSession := fs.String("colab-session", "motion-gpu", "Colab CLI session name when --host colab (kimodo)")
 	wantCritique := fs.Bool("critique", false, "Render 2x2 critique MP4 + prompt.md for clips & sequences")
 	wantCritiqueSeq := fs.Bool("critique-sequences", false, "Render 2x2 critique MP4 + prompt.md for sequences")
 	noMerge := fs.Bool("no-merge", false, "Skip final multi-clip GLB merge")
@@ -1309,7 +1315,7 @@ func runMotionBuildPack(args []string) error {
 
 		// Stage A: Source -> raw.glb
 		rawGlb := filepath.Join(clipDir, "raw.glb")
-		if err := buildPackClipSource(worker, &c, rawGlb, clipDir, outAbs, packDir, repoRoot, rigProfile, fps, refAbs, stationRes, *hostOverride, *colabHost, builtGlbByID); err != nil {
+		if err := buildPackClipSource(worker, &c, rawGlb, clipDir, outAbs, packDir, repoRoot, rigProfile, fps, refAbs, stationRes, *hostOverride, *colabHost, *colabSession, builtGlbByID); err != nil {
 			cr.Status = "FAIL"
 			cr.OK = false
 			cr.Error = err.Error()
@@ -1698,7 +1704,7 @@ func buildPackClipSource(
 	c *motionPackClipSpec,
 	rawGlb, clipDir, outAbs, packDir, repoRoot, rigProfile string,
 	fps float64,
-	refAbs, stationRes, hostOverride, colabHost string,
+	refAbs, stationRes, hostOverride, colabHost, colabSession string,
 	builtGlbByID map[string]string,
 ) error {
 	switch c.Source.Kind {
@@ -1897,6 +1903,9 @@ func buildPackClipSource(
 		}
 		if host != "" {
 			genArgs = append(genArgs, "--host", host)
+		}
+		if strings.EqualFold(host, "colab") && colabSession != "" {
+			genArgs = append(genArgs, "--colab-session", colabSession)
 		}
 		if c.Source.IngestDir != "" {
 			genArgs = append(genArgs, "--ingest-result", resolvePathRelOrRepo(c.Source.IngestDir, packDir, repoRoot))

@@ -1,0 +1,20 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "tavern_wipe_counter_loop",
+  "name": "Tavern_Wipe_Counter_Loop",
+  "duration": 2.6,
+  "fps": 30,
+  "loop": true,
+  "stationId": "workbench_standing",
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 2.6,
+      "text": "A tavern keeper stands upright behind a waist-high wooden bar counter with feet planted shoulder-width apart, wiping the tabletop with a cloth in their right hand using smooth wide circular strokes while leaning gently into the wipe."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 2.6, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ]
+}

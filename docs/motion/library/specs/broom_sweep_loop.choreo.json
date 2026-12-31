@@ -9,11 +9,17 @@
     {
       "start": 0.0,
       "end": 2.6,
-      "text": "A villager stands upright with planted feet holding a long-handled broom diagonally across their body with both hands, sweeping smoothly from right to left and back in two relaxed rhythmic strokes."
+      "text": "A person stands upright holding a long push broom with both hands down in front of their waist, pushing and sweeping the floor forward and side to side in two steady rhythmic sweeping strokes."
     }
   ],
   "rootPath": [
     { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
     { "t": 2.6, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ],
+  "endEffectorPins": [
+    { "t": 0.8, "joint": "LeftHand", "position": [0.14, 1.04, 0.34] },
+    { "t": 0.8, "joint": "RightHand", "position": [-0.14, 0.88, 0.44] },
+    { "t": 1.8, "joint": "LeftHand", "position": [-0.04, 1.02, 0.40] },
+    { "t": 1.8, "joint": "RightHand", "position": [-0.24, 0.86, 0.36] }
   ]
 }

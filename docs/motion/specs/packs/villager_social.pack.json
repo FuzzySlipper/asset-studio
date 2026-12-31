@@ -1,8 +1,8 @@
 {
   "schema": "motion-pack/1",
   "id": "villager_social",
-  "version": "1.0.0",
-  "description": "Offline-ready baseline civilian NPC pack (idle, breathing, walk, attentive listening, nod, wave, shrug, point) portable across any Parahuman character GLB.",
+  "version": "1.1.0",
+  "description": "Offline-ready baseline civilian NPC pack (SOMA-30 optical-mocap walk, Kimodo SOMA-77 dialogue talk & friendly wave, attentive listening, breathing/standing idles, and affirming nod) with zero wonky hand-keyed body gestures.",
   "rig": "mpfb-123",
   "fps": 30,
   "clips": [
@@ -24,7 +24,14 @@
       "id": "walk",
       "name": "Villager_Walk",
       "source": { "kind": "seed", "seedId": "villager.walk_loop" },
-      "finish": { "loop": true, "loopBlendSec": 0.08, "loopTravel": "in_place", "pinFeet": false },
+      "finish": { "loop": true, "loopBlendSec": 0.28, "loopTravel": "in_place", "pinFeet": false },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "talk_explain",
+      "name": "Villager_Dialogue_Talk_Explain",
+      "source": { "kind": "seed", "seedId": "villager.dialogue_talk_explain" },
+      "finish": { "loop": true, "loopBlendSec": 0.28, "pinFeet": true },
       "audit": { "strictHumanoid": true, "loop": true }
     },
     {
@@ -35,30 +42,16 @@
       "audit": { "strictHumanoid": true, "loop": true }
     },
     {
+      "id": "wave",
+      "name": "Villager_Wave_Greeting",
+      "source": { "kind": "seed", "seedId": "villager.wave_greeting" },
+      "finish": { "loop": false, "hubIn": "stand_neutral", "hubOut": "stand_neutral", "hubBlendSec": 0.24, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": false }
+    },
+    {
       "id": "nod",
       "name": "Villager_Nod",
       "source": { "kind": "seed", "seedId": "villager.nod" },
-      "finish": { "pinFeet": true },
-      "audit": { "strictHumanoid": true }
-    },
-    {
-      "id": "wave",
-      "name": "Villager_Wave",
-      "source": { "kind": "seed", "seedId": "villager.wave" },
-      "finish": { "pinFeet": true },
-      "audit": { "strictHumanoid": true }
-    },
-    {
-      "id": "shrug",
-      "name": "Villager_Shrug",
-      "source": { "kind": "seed", "seedId": "villager.shrug" },
-      "finish": { "pinFeet": true },
-      "audit": { "strictHumanoid": true }
-    },
-    {
-      "id": "point",
-      "name": "Villager_Point",
-      "source": { "kind": "seed", "seedId": "villager.point" },
       "finish": { "pinFeet": true },
       "audit": { "strictHumanoid": true }
     }
@@ -68,7 +61,8 @@
       "id": "greet_cycle",
       "name": "Villager_Greet_Cycle",
       "segments": [
-        { "clip": "Villager_Wave", "loops": 1, "blendSec": 0.0, "rootAlign": "in_place" },
+        { "clip": "Villager_Wave_Greeting", "loops": 1, "blendSec": 0.0, "rootAlign": "in_place" },
+        { "clip": "Villager_Dialogue_Talk_Explain", "loops": 1, "blendSec": 0.22, "rootAlign": "in_place" },
         { "clip": "Villager_Dialogue_Listen", "loops": 1, "blendSec": 0.22, "rootAlign": "in_place" },
         { "clip": "Villager_Nod", "loops": 1, "blendSec": 0.20, "rootAlign": "in_place" }
       ]

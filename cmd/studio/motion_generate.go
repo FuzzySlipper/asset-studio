@@ -259,14 +259,14 @@ func runMotionGenerate(args []string) error {
   [--station anvil_work|chair_table|crate_2h|workbench_standing|file.json]
   [--finger-rig weapon-rig.json] [--additive-spec tweak.motion.json] [--upper-body]
   [--model kimodo-soma-rp|kimodo-soma-seed] [--seeds 1,2,3,4] [--fps 30]
-  [--host gpu-lab|local] [--text-encoder-device cpu|cuda]
-  [--colab-out DIR] [--ingest-result DIR] [--demo-bvh-dir DIR]
+  [--host gpu-lab|colab|local] [--colab-session motion-gpu] [--auto-setup] [--text-encoder-device cpu|cuda]
+  [--emit-soma-seed seed.soma.json] [--colab-out DIR] [--ingest-result DIR] [--demo-bvh-dir DIR]
   [--critique-out DIR] [--strict-humanoid] [--dry-run] [--json]
 
-  Generates N candidate SOMA-77 takes via Kimodo (gpu-lab, local, or Colab manifest bundle),
+  Generates N candidate SOMA-77 takes via Kimodo (gpu-lab, Google Colab via colab ssh, local, or Colab bundle),
   retargets every candidate via the canonical SOMA -> mpfb-123 bridge, scores all takes with
   the Step 1 humanoid verifier, promotes rank #1 to --out (+ .marks.json + candidates.json),
-  and optionally renders a 2x2 blind video critique.`
+  optionally exports a compact portable Golden Seed (--emit-soma-seed), and renders a 2x2 blind critique.`
 
 	if len(args) == 0 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
@@ -286,6 +286,8 @@ func runMotionGenerate(args []string) error {
 		"--seeds": true, "-seeds": true,
 		"--fps": true, "-fps": true,
 		"--host": true, "-host": true,
+		"--colab-session": true, "-colab-session": true,
+		"--emit-soma-seed": true, "-emit-soma-seed": true,
 		"--text-encoder-device": true, "-text-encoder-device": true,
 		"--colab-out": true, "-colab-out": true,
 		"--ingest-result": true, "-ingest-result": true,
@@ -307,7 +309,10 @@ func runMotionGenerate(args []string) error {
 	modelName := fs.String("model", "kimodo-soma-rp", "Kimodo model checkpoint (kimodo-soma-rp|kimodo-soma-seed)")
 	seedsCSV := fs.String("seeds", "1,2,3,4", "Comma-separated random seeds for Best-of-N selection")
 	fps := fs.Int("fps", 30, "Target FPS (Kimodo native is 30)")
-	host := fs.String("host", "gpu-lab", "Execution host (gpu-lab|local)")
+	host := fs.String("host", "gpu-lab", "Execution host (gpu-lab|colab|local)")
+	colabSession := fs.String("colab-session", "motion-gpu", "Colab CLI session name when --host colab")
+	autoSetup := fs.Bool("auto-setup", true, "Bootstrap Kimodo automatically on Colab if not yet installed")
+	emitSomaSeed := fs.String("emit-soma-seed", "", "Optional compact soma-motion/1 JSON Golden Seed path exported from winning candidate (single-choreo mode)")
 	textEncDev := fs.String("text-encoder-device", "cpu", "Device for Kimodo Llama-3 text encoder (cpu|cuda)")
 	cacheDir := fs.String("cache-dir", "", "Optional HF/Torch cache directory override")
 	colabOut := fs.String("colab-out", "", "Emit a self-contained Google Colab motion-job/1 bundle into DIR and exit")
@@ -476,6 +481,10 @@ func runMotionGenerate(args []string) error {
 			cmd := exec.Command("python3", pyArgs...)
 			if outBytes, err := cmd.CombinedOutput(); err != nil {
 				return fmt.Errorf("kimodo local run failed: %w\n%s", err, string(outBytes))
+			}
+		} else if strings.EqualFold(strings.TrimSpace(*host), "colab") {
+			if err := runKimodoOnColab(strings.TrimSpace(*colabSession), *autoSetup, workerScript, manPath, seedsDir, resultDir, *modelName, *textEncDev); err != nil {
+				return err
 			}
 		} else {
 			if err := runKimodoOnRemoteHost(strings.TrimSpace(*host), workerScript, manPath, seedsDir, resultDir, *modelName, *textEncDev, strings.TrimSpace(*cacheDir)); err != nil {
@@ -671,6 +680,30 @@ func runMotionGenerate(args []string) error {
 			destMarks = strings.TrimSuffix(destGlb, filepath.Ext(destGlb)) + ".marks.json"
 			_ = copyFile(win.MarksPath, destMarks)
 		}
+		// Optional compact Golden Seed soma-motion/1 export directly from winning source BVH/SOMA
+		if len(items) == 1 && strings.TrimSpace(*emitSomaSeed) != "" && win.SourcePath != "" {
+			seedAbs, sErr := filepath.Abs(strings.TrimSpace(*emitSomaSeed))
+			if sErr == nil {
+				ctxS, cancelS := context.WithTimeout(context.Background(), 120*time.Second)
+				seedParams := map[string]any{
+					"inGlb":           win.SourcePath,
+					"out":             destGlb,
+					"rig":             *rigProfile,
+					"targetRig":       *rigProfile,
+					"fps":             *fps,
+					"canonical":       true,
+					"emitSomaSeed":    seedAbs,
+					"seedCenterXZ":    "mean",
+					"seedAlignFacing": true,
+				}
+				if refAbs != "" {
+					seedParams["referenceRig"] = refAbs
+				}
+				var seedOut map[string]any
+				_ = worker.Call(ctxS, "motion.retarget", seedParams, &seedOut)
+				cancelS()
+			}
+		}
 		// Optional dual Mixamo-22 export from winning candidate
 		if len(items) == 1 && strings.TrimSpace(*dualMixamo) != "" {
 			dmAbs, _ := filepath.Abs(strings.TrimSpace(*dualMixamo))
@@ -827,6 +860,176 @@ func copyStagedSeeds(staged map[string]string, dstDir string) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func resolveLocalHFToken() string {
+	if tok := strings.TrimSpace(os.Getenv("HF_TOKEN")); tok != "" {
+		return tok
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if b, err := os.ReadFile(filepath.Join(home, ".cache", "huggingface", "token")); err == nil {
+			if tok := strings.TrimSpace(string(b)); tok != "" {
+				return tok
+			}
+		}
+	}
+	return ""
+}
+
+func runKimodoOnColab(session string, autoSetup bool, workerScript, manifestPath, seedsDir, localOutDir, model, textEncDev string) error {
+	if session == "" {
+		session = "motion-gpu"
+	}
+	if _, err := exec.LookPath("colab"); err != nil {
+		return fmt.Errorf("colab CLI not found on PATH (install google-colab-cli or use --colab-out DIR): %w", err)
+	}
+
+	// Stage job.json, run_job.py, optional seeds/, and optional HF token into a single tarball
+	stageDir, err := os.MkdirTemp("", "studio-kimodo-colab-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stageDir)
+	if err := copyFile(manifestPath, filepath.Join(stageDir, "job.json")); err != nil {
+		return err
+	}
+	if err := copyFile(workerScript, filepath.Join(stageDir, "run_job.py")); err != nil {
+		return err
+	}
+	if seedsDir != "" {
+		if entries, err := os.ReadDir(seedsDir); err == nil {
+			dstSeeds := filepath.Join(stageDir, "seeds")
+			_ = os.MkdirAll(dstSeeds, 0o755)
+			for _, ent := range entries {
+				if !ent.IsDir() {
+					_ = copyFile(filepath.Join(seedsDir, ent.Name()), filepath.Join(dstSeeds, ent.Name()))
+				}
+			}
+		}
+	}
+	if hfTok := resolveLocalHFToken(); hfTok != "" {
+		_ = os.WriteFile(filepath.Join(stageDir, ".hf_token"), []byte(hfTok), 0o600)
+	}
+
+	jobTar := filepath.Join(os.TempDir(), fmt.Sprintf("studio-kimodo-job-%d.tar.gz", time.Now().UnixNano()))
+	defer os.Remove(jobTar)
+	tarCreate := exec.Command("tar", "-C", stageDir, "-czf", jobTar, ".")
+	if out, err := tarCreate.CombinedOutput(); err != nil {
+		return fmt.Errorf("pack colab job bundle failed: %w\n%s", err, string(out))
+	}
+
+	tag := fmt.Sprintf("kimodo_%d", time.Now().UnixNano())
+	remoteInTar := fmt.Sprintf("/content/%s_in.tar.gz", tag)
+	remoteOutTar := fmt.Sprintf("/content/%s_out.tar.gz", tag)
+
+	up := exec.Command("colab", "upload", "-s", session, jobTar, remoteInTar)
+	if out, err := up.CombinedOutput(); err != nil {
+		return fmt.Errorf("colab upload to session %q failed (ensure session exists via `colab new -s %s --gpu L4` or `--gpu A100`): %w\n%s", session, session, err, strings.TrimSpace(string(out)))
+	}
+
+	autoSetupPy := "False"
+	if autoSetup {
+		autoSetupPy = "True"
+	}
+	// Execute bootstrap + run_job.py via `colab exec` (zero SSH keys required!)
+	pyScript := fmt.Sprintf(`
+import os, shutil, subprocess, sys, tarfile, tempfile, tomllib
+from pathlib import Path
+
+auto_setup = %s
+remote_in = %q
+remote_out = %q
+model_name = %q
+text_enc_dev = %q
+
+work = Path(tempfile.mkdtemp(prefix="studio_kimodo_"))
+with tarfile.open(remote_in, "r:gz") as tf:
+    tf.extractall(work)
+
+tok_file = work / ".hf_token"
+if tok_file.is_file():
+    dst_tok = Path.home() / ".cache" / "huggingface" / "token"
+    dst_tok.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(tok_file, dst_tok)
+    os.chmod(dst_tok, 0o600)
+    tok_file.unlink()
+
+if auto_setup:
+    repo = Path("/content/kimodo_repo")
+    if not (repo / ".git").is_dir():
+        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/nv-tlabs/kimodo.git", str(repo)], check=True)
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    try:
+        import kimodo, hydra, omegaconf, einops, bvhio, trimesh  # noqa: F401
+    except ImportError:
+        core_deps = [
+            "hydra-core>=1.3", "omegaconf>=2.3", "einops>=0.7", "peft>=0.18",
+            "transformers==5.1.0", "trimesh>=3.21.7", "bvhio",
+            "scipy>=1.10", "pillow>=9.0", "tqdm>=4.0", "packaging>=21.0",
+            "pydantic>=2.0", "filelock>=3.20.3",
+        ]
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", *core_deps], check=True)
+
+env = os.environ.copy()
+repo_dir = Path("/content/kimodo_repo")
+if repo_dir.is_dir():
+    env["PYTHONPATH"] = str(repo_dir) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+cache_root = Path("/content/kimodo_cache")
+(cache_root / "hf").mkdir(parents=True, exist_ok=True)
+(cache_root / "torch").mkdir(parents=True, exist_ok=True)
+env["HF_HOME"] = str(cache_root / "hf")
+env["TORCH_HOME"] = str(cache_root / "torch")
+tok_dst = Path.home() / ".cache" / "huggingface" / "token"
+if tok_dst.is_file():
+    env["HF_TOKEN_PATH"] = str(tok_dst)
+
+out_dir = work / "out"
+out_dir.mkdir(parents=True, exist_ok=True)
+cmd = [
+    sys.executable,
+    str(work / "run_job.py"),
+    "--manifest", str(work / "job.json"),
+    "--out-dir", str(out_dir),
+    "--model", model_name,
+    "--text-encoder-device", text_enc_dev,
+]
+proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+assert proc.stdout is not None
+for line in proc.stdout:
+    print(line, end="", flush=True)
+rc = proc.wait()
+if rc != 0:
+    raise SystemExit(rc)
+
+with tarfile.open(remote_out, "w:gz") as tf:
+    for p in sorted(out_dir.rglob("*")):
+        tf.add(p, arcname=str(p.relative_to(out_dir)))
+shutil.rmtree(work, ignore_errors=True)
+Path(remote_in).unlink(missing_ok=True)
+print("COLAB_KIMODO_OK", remote_out)
+`, autoSetupPy, remoteInTar, remoteOutTar, model, textEncDev)
+
+	execCmd := exec.Command("colab", "exec", "-s", session, "--timeout", "1800")
+	execCmd.Stdin = strings.NewReader(pyScript)
+	if out, err := execCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("colab kimodo exec failed: %w\n%s", err, string(out))
+	}
+
+	if err := os.MkdirAll(localOutDir, 0o755); err != nil {
+		return err
+	}
+	localOutTar := filepath.Join(stageDir, "out_bundle.tar.gz")
+	dl := exec.Command("colab", "download", "-s", session, remoteOutTar, localOutTar)
+	if out, err := dl.CombinedOutput(); err != nil {
+		return fmt.Errorf("colab download %s failed: %w\n%s", remoteOutTar, err, string(out))
+	}
+	tarExtract := exec.Command("tar", "-C", localOutDir, "-xzf", localOutTar)
+	if out, err := tarExtract.CombinedOutput(); err != nil {
+		return fmt.Errorf("extract colab output bundle failed: %w\n%s", err, string(out))
+	}
+	_ = exec.Command("colab", "rm", "-s", session, remoteOutTar).Run()
 	return nil
 }
 

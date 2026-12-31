@@ -1,0 +1,19 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "guard_patrol_idle",
+  "name": "Guard_Patrol_Idle",
+  "duration": 3.4,
+  "fps": 30,
+  "loop": true,
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 3.4,
+      "text": "An alert town guard stands upright on watch with feet planted steadily, subtly shifting their weight and slowly looking left, forward, and right to survey the street while keeping a calm composed posture."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 3.4, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "merchant_inspect_goods",
+  "name": "Merchant_Inspect_Goods",
+  "duration": 2.8,
+  "fps": 30,
+  "loop": true,
+  "stationId": "workbench_standing",
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 2.8,
+      "text": "A village merchant stands upright at a waist-high wooden counter with planted feet, picking up a small item with both hands, tilting and turning it thoughtfully to inspect it, and setting it neatly back down on the counter."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 2.8, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ]
+}

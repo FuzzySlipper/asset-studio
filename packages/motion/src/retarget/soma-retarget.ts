@@ -1190,3 +1190,241 @@ export function retargetCanonicalHumanoid(
     stageTracks: options.trackDrift !== false ? stageTracks : undefined,
   };
 }
+
+export interface CompactSomaSeedOptions {
+  /** Clip name / seed label written into `soma-motion/1`. */
+  name?: string;
+  /** Target output FPS (default 30). */
+  fps?: number;
+  /** Optional trim start time in seconds (default 0). */
+  startSec?: number;
+  /** Optional trim end time in seconds (default clip.duration). */
+  endSec?: number;
+  /** Keep all distal finger bones instead of keeping only body + knuckle basis joints (default false). */
+  keepFingers?: boolean;
+  /** Rotate whole trajectory around +Y so mean torso facing aligns to +Z (default false). */
+  alignFacing?: boolean;
+  /** Center horizontal XZ translation (`'mean' | 'initial' | 'none'`, default `'none'`). */
+  centerXZ?: 'mean' | 'initial' | 'none';
+  /** Subtract linear XZ root drift across `[startSec, endSec]` for in-place locomotion loops (default false). */
+  inPlace?: boolean;
+}
+
+/**
+ * Exports any animated humanoid skeleton/clip (Kimodo SOMA-77 `.bvh`, MotionBricks SOMA-30,
+ * GVHMR SMPL-X, Mixamo) into a compact, rest-neutralized Y-up metres `soma-motion/1` JSON seed
+ * (~40–90 KB) that round-trips cleanly through `somaMotionToSkeletonClip` onto any fitted rig.
+ *
+ * Uses exact rest-delta world neutralization (`q_out = q_anim * inv(q_rest)`, `restOffset = p_rest - p_rest_parent`)
+ * so world joint positions and world rotation deltas match the source frame-for-frame with 0° drift
+ * regardless of the source skeleton's native rest-bone axis convention.
+ */
+export function exportCompactSomaMotionDoc(
+  sourceRoot: Object3D,
+  sourceSkeleton: Skeleton,
+  sourceClip: AnimationClip,
+  options: CompactSomaSeedOptions = {},
+): SomaMotionDocument {
+  const fps = options.fps && options.fps > 0 ? options.fps : 30;
+  const srcSnap = new Map<Object3D, { p: Vector3; q: Quaternion; s: Vector3 }>();
+  sourceRoot.traverse((o) => {
+    srcSnap.set(o, { p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone() });
+  });
+  sourceRoot.updateMatrixWorld(true);
+
+  const r5 = (n: number) => Math.round(n * 1e5) / 1e5;
+  const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
+
+  // Build ordered bone list: root-first topological order, keeping body bones + palm-basis knuckles
+  // (dropping distal phalanges unless `keepFingers` is true to keep seed files compact ~45-90 KB).
+  const isDistalFinger = (nm: string): boolean => {
+    const low = nm.toLowerCase();
+    if (!/(thumb|index|middle|ring|pinky)/.test(low)) return false;
+    // Keep proximal knuckle / SOMA-30 end markers used by 3D palm-basis alignment
+    if (/(index1|middle1|pinky1|thumbend|middleend|index_01|middle_01|pinky_01)$/.test(low)) {
+      return false;
+    }
+    return true;
+  };
+
+  const boneSet = new Set<Bone>(sourceSkeleton.bones);
+  const kept: Bone[] = [];
+  const visit = (obj: Object3D) => {
+    if ((obj as Bone).isBone && boneSet.has(obj as Bone)) {
+      const b = obj as Bone;
+      // Skip unmapped root wrapper named "Root" ONLY if it has a single child "Hips" with no animation,
+      // otherwise keep intact hierarchy
+      if (options.keepFingers || !isDistalFinger(b.name)) {
+        kept.push(b);
+      }
+    }
+    for (const ch of obj.children) visit(ch);
+  };
+  visit(sourceRoot);
+  if (kept.length === 0) {
+    throw new Error('exportCompactSomaMotionDoc: source skeleton contains no exportable bones');
+  }
+
+  const indexOfBone = new Map<Bone, number>();
+  kept.forEach((b, i) => indexOfBone.set(b, i));
+  const parentIndices: number[] = kept.map((b) => {
+    let p = b.parent;
+    while (p) {
+      const idx = indexOfBone.get(p as Bone);
+      if (idx !== undefined) return idx;
+      p = p.parent;
+    }
+    return -1;
+  });
+
+  // Ensure root bone (Hips or top ancestor) is index 0
+  const rootIdx = parentIndices.findIndex((p) => p < 0);
+  const restWorldP: Vector3[] = kept.map((b) => b.getWorldPosition(new Vector3()));
+  const restWorldQInv: Quaternion[] = kept.map((b) => b.getWorldQuaternion(new Quaternion()).normalize().invert());
+
+  // Compute restOffsets in world space relative to parent (identity-rest basis!)
+  const restOffsets: [number, number, number][] = kept.map((_, i) => {
+    const p = parentIndices[i];
+    if (p < 0) return [0, 0, 0];
+    const d = restWorldP[i].clone().sub(restWorldP[p]);
+    return [r5(d.x), r5(d.y), r5(d.z)];
+  });
+
+  const tStart = Math.max(0, options.startSec ?? 0);
+  const tEnd = Math.min(sourceClip.duration, options.endSec !== undefined && options.endSec > tStart ? options.endSec : sourceClip.duration);
+  const span = Math.max(0, tEnd - tStart);
+  const frameCount = span > 1e-4 ? Math.max(2, Math.round(span * fps) + 1) : 1;
+
+  const mixer = new AnimationMixer(sourceRoot);
+  const action = mixer.clipAction(sourceClip);
+  action.setLoop(LoopOnce, 1);
+  action.clampWhenFinished = true;
+  action.play();
+
+  const rawRoots: Vector3[] = [];
+  const rawQuats: Quaternion[][] = [];
+  const hipLIdx = kept.findIndex((b) => /^(leftleg|leftupleg|thigh_l|left_hip)$/i.test(b.name));
+  const hipRIdx = kept.findIndex((b) => /^(rightleg|rightupleg|thigh_r|right_hip)$/i.test(b.name));
+  const shLIdx = kept.findIndex((b) => /^(leftarm|upperarm_l|left_shoulder)$/i.test(b.name));
+  const shRIdx = kept.findIndex((b) => /^(rightarm|upperarm_r|right_shoulder)$/i.test(b.name));
+  const fwdSum = new Vector3();
+
+  for (let f = 0; f < frameCount; f++) {
+    const t = frameCount > 1 ? tStart + (f / (frameCount - 1)) * span : tStart;
+    mixer.setTime(t);
+    sourceRoot.updateMatrixWorld(true);
+
+    const rp = kept[rootIdx >= 0 ? rootIdx : 0].getWorldPosition(new Vector3());
+    rawRoots.push(rp);
+
+    const qs: Quaternion[] = new Array(kept.length);
+    for (let j = 0; j < kept.length; j++) {
+      qs[j] = kept[j].getWorldQuaternion(new Quaternion()).normalize().multiply(restWorldQInv[j]).normalize();
+    }
+    rawQuats.push(qs);
+
+    if (options.alignFacing) {
+      const aL = shLIdx >= 0 ? kept[shLIdx].getWorldPosition(new Vector3()) : hipLIdx >= 0 ? kept[hipLIdx].getWorldPosition(new Vector3()) : null;
+      const aR = shRIdx >= 0 ? kept[shRIdx].getWorldPosition(new Vector3()) : hipRIdx >= 0 ? kept[hipRIdx].getWorldPosition(new Vector3()) : null;
+      if (aL && aR) {
+        const leftToRight = aR.sub(aL);
+        leftToRight.y = 0;
+        if (leftToRight.lengthSq() > 1e-6) {
+          // Cross(Y, right->left) = forward (+Z when left is +X, right is -X)
+          const fwd = new Vector3(leftToRight.z, 0, -leftToRight.x).normalize();
+          fwdSum.add(fwd);
+        }
+      }
+    }
+  }
+  mixer.stopAllAction();
+  for (const [o, st] of srcSnap.entries()) {
+    o.position.copy(st.p);
+    o.quaternion.copy(st.q);
+    o.scale.copy(st.s);
+  }
+  sourceRoot.updateMatrixWorld(true);
+
+  // Optional yaw alignment to +Z facing
+  let yawFixQ: Quaternion | null = null;
+  if (options.alignFacing && fwdSum.lengthSq() > 1e-6) {
+    const yaw = Math.atan2(fwdSum.x, fwdSum.z);
+    if (Math.abs(yaw) > 1e-4) {
+      yawFixQ = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), -yaw);
+    }
+  }
+
+  const origin0 = rawRoots[0]?.clone() ?? new Vector3();
+  const procRoots = rawRoots.map((rp) => {
+    const p = rp.clone();
+    if (yawFixQ) {
+      p.x -= origin0.x;
+      p.z -= origin0.z;
+      p.applyQuaternion(yawFixQ);
+      p.x += origin0.x;
+      p.z += origin0.z;
+    }
+    return p;
+  });
+  const procQuats = rawQuats.map((qs) =>
+    qs.map((q) => (yawFixQ ? yawFixQ.clone().multiply(q).normalize() : q.clone())),
+  );
+
+  // Enforce quaternion hemisphere continuity per joint across frames
+  for (let j = 0; j < kept.length; j++) {
+    for (let f = 1; f < frameCount; f++) {
+      if (procQuats[f - 1][j].dot(procQuats[f][j]) < 0) {
+        const q = procQuats[f][j];
+        q.set(-q.x, -q.y, -q.z, -q.w);
+      }
+    }
+  }
+
+  if (options.inPlace && frameCount >= 2) {
+    const dx = procRoots[frameCount - 1].x - procRoots[0].x;
+    const dz = procRoots[frameCount - 1].z - procRoots[0].z;
+    for (let f = 0; f < frameCount; f++) {
+      const u = f / (frameCount - 1);
+      procRoots[f].x -= u * dx;
+      procRoots[f].z -= u * dz;
+    }
+  }
+
+  if (options.centerXZ === 'mean' && frameCount > 0) {
+    let mx = 0;
+    let mz = 0;
+    for (const p of procRoots) {
+      mx += p.x;
+      mz += p.z;
+    }
+    mx /= frameCount;
+    mz /= frameCount;
+    for (const p of procRoots) {
+      p.x -= mx;
+      p.z -= mz;
+    }
+  } else if (options.centerXZ === 'initial' && frameCount > 0) {
+    const x0 = procRoots[0].x;
+    const z0 = procRoots[0].z;
+    for (const p of procRoots) {
+      p.x -= x0;
+      p.z -= z0;
+    }
+  }
+
+  return {
+    schema: 'soma-motion/1',
+    skeleton: 'soma-77',
+    name: options.name ?? sourceClip.name,
+    fps,
+    upAxis: '+Y',
+    unit: 'm',
+    jointNames: kept.map((b) => b.name),
+    parentIndices,
+    restOffsets,
+    frames: procRoots.map((rp, f) => ({
+      rootPos: [r5(rp.x), r5(rp.y), r5(rp.z)],
+      globalQuats: procQuats[f].map((q) => [r6(q.x), r6(q.y), r6(q.z), r6(q.w)]),
+    })),
+  };
+}

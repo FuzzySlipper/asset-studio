@@ -1,33 +1,37 @@
 {
   "schema": "motion-pack/1",
   "id": "carpenter",
-  "version": "1.0.0",
-  "description": "Template village carpenter pack combining the Kimodo workbench sawing seed with shared offline idle, walk, and attentive listening seeds from the Golden Seed Library.",
+  "version": "1.1.0",
+  "description": "Offline-ready village carpenter & craftsman pack combining Golden Kimodo workbench sawing & work-piece inspection seeds with SOMA-30 walk, standing idle, and attentive listening.",
   "rig": "mpfb-123",
   "fps": 30,
   "station": "workbench_standing",
-  "props": {
-    "hammer": {
-      "preset": "hammer",
-      "hand": "R",
-      "recipe": "axe",
-      "weaponRig": "auto",
-      "role": "strike"
-    }
-  },
   "clips": [
     {
       "id": "saw_loop",
       "name": "Carpenter_Saw_Loop",
-      "source": {
-        "kind": "seed",
-        "seedId": "carpenter.saw_loop",
-        "host": "gpu-lab",
-        "seeds": [1, 2, 3, 4]
-      },
+      "description": "Brace lumber on the 0.90 m workbench with left hand while sawing rhythmically with right hand.",
+      "station": "workbench_standing",
+      "source": { "kind": "seed", "seedId": "carpenter.saw_loop" },
       "finish": {
         "loop": true,
-        "loopBlendSec": 0.25,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "inspect_work",
+      "name": "Carpenter_Inspect_Work",
+      "description": "Pick up and inspect a crafted piece with both hands over the workbench, then set it down.",
+      "station": "workbench_standing",
+      "source": { "kind": "seed", "seedId": "merchant.inspect_goods" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
         "pinFeet": true
       },
       "audit": {
@@ -56,8 +60,19 @@
       "name": "Carpenter_Walk",
       "station": "none",
       "source": { "kind": "seed", "seedId": "villager.walk_loop" },
-      "finish": { "loop": true, "loopBlendSec": 0.08, "loopTravel": "in_place", "pinFeet": false },
+      "finish": { "loop": true, "loopBlendSec": 0.28, "loopTravel": "in_place", "pinFeet": false },
       "audit": { "strictHumanoid": true, "loop": true }
+    }
+  ],
+  "sequences": [
+    {
+      "id": "workbench_cycle",
+      "name": "Carpenter_Workbench_Cycle",
+      "station": "workbench_standing",
+      "segments": [
+        { "clip": "Carpenter_Saw_Loop", "loops": 1, "blendSec": 0.0, "rootAlign": "in_place" },
+        { "clip": "Carpenter_Inspect_Work", "loops": 1, "blendSec": 0.24, "rootAlign": "in_place" }
+      ]
     }
   ]
 }

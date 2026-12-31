@@ -1,0 +1,19 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "dialogue_talk_explain",
+  "name": "Villager_Dialogue_Talk_Explain",
+  "duration": 3.0,
+  "fps": 30,
+  "loop": true,
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 3.0,
+      "text": "A friendly villager stands upright in a relaxed stance with planted feet, talking warmly and explaining something to a listener in front of them using natural open-hand conversational gestures and subtle weight shifts."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 3.0, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ]
+}

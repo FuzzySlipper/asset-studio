@@ -1,0 +1,19 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_wave_greeting",
+  "name": "Villager_Wave_Greeting",
+  "duration": 2.2,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 2.2,
+      "text": "A villager stands upright in a relaxed grounded stance, raises their right hand up to shoulder height to give a warm friendly wave greeting twice, and smoothly lowers their arm back to their side."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 2.2, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ]
+}

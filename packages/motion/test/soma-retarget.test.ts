@@ -18,6 +18,7 @@ import {
   applyAdditiveMotionSpec,
   buildExtendedMotionMarksEntry,
   BUILTIN_STATION_SPECS,
+  exportCompactSomaMotionDoc,
   maskClipToUpperBody,
   parseBvhToClip,
   retargetCanonicalHumanoid,
@@ -447,5 +448,55 @@ describe('Step 1C canonical SOMA-30 / SOMA-77 -> mpfb-123 bridge & additive laye
     expect(midDeg).toBeLessThan(ringDeg);
     expect(ringDeg).toBeLessThan(pnkDeg);
     expect(pnkDeg).toBeLessThan(40);
+  });
+
+  it('exports compact rest-neutralized soma-motion/1 Golden Seeds that round-trip with sub-degree fidelity', () => {
+    const parsed = parseBvhToClip(SAMPLE_SOMA_77_BVH, { clipName: 'Soma77_Seed' });
+    const seedDoc = exportCompactSomaMotionDoc(parsed.root, parsed.skeleton, parsed.clip, {
+      name: 'Soma77_Seed',
+      fps: 30,
+      centerXZ: 'initial',
+      alignFacing: false,
+      keepFingers: false,
+    });
+
+    expect(seedDoc.schema).toBe('soma-motion/1');
+    expect(seedDoc.unit).toBe('m');
+    expect(seedDoc.upAxis).toBe('+Y');
+    expect(seedDoc.frames.length).toBe(3);
+    // Distal finger joints pruned while knuckle basis joints remain for clean palm frame orientation
+    expect(seedDoc.jointNames.includes('LeftHand')).toBe(true);
+    expect(seedDoc.jointNames.includes('LeftHandIndex1')).toBe(true);
+    expect(seedDoc.jointNames.includes('LeftHandIndex3')).toBe(false);
+    expect(seedDoc.jointNames.includes('LeftHandIndex4')).toBe(false);
+
+    // Round-trip back into target mpfb-123 and confirm frame-0 pose matches direct BVH retarget
+    const { root: r1, skeleton: s1 } = buildTargetMpfbSkeleton();
+    const direct = retargetCanonicalHumanoid(parsed.root, parsed.skeleton, parsed.clip, r1, s1, {
+      fps: 30,
+      handMode: 'relaxed',
+      applySoleClearance: false,
+      applyGarmentClearance: false,
+    });
+
+    const conv = somaMotionToSkeletonClip(seedDoc);
+    const { root: r2, skeleton: s2 } = buildTargetMpfbSkeleton();
+    const viaSeed = retargetCanonicalHumanoid(conv.root, conv.skeleton, conv.clip, r2, s2, {
+      fps: 30,
+      handMode: 'relaxed',
+      applySoleClearance: false,
+      applyGarmentClearance: false,
+    });
+
+    for (const bone of ['pelvis', 'spine_02', 'upperarm_l', 'thigh_r']) {
+      const t1 = direct.clip.tracks.find((t) => t.name === `${bone}.quaternion`)!;
+      const t2 = viaSeed.clip.tracks.find((t) => t.name === `${bone}.quaternion`)!;
+      expect(t1).toBeDefined();
+      expect(t2).toBeDefined();
+      const q1 = new Quaternion(t1.values[0], t1.values[1], t1.values[2], t1.values[3]).normalize();
+      const q2 = new Quaternion(t2.values[0], t2.values[1], t2.values[2], t2.values[3]).normalize();
+      const errDeg = (2 * Math.acos(Math.min(1, Math.abs(q1.dot(q2)))) * 180) / Math.PI;
+      expect(errDeg).toBeLessThan(1.0);
+    }
   });
 });

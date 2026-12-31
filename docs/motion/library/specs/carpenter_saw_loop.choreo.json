@@ -18,7 +18,7 @@
     { "t": 2.4, "x": 0.0, "z": 0.0, "yawDeg": 0 }
   ],
   "endEffectorPins": [
-    { "t": 0.6, "joint": "LeftHand", "position": [-0.14, 0.93, 0.50], "contactId": "work_left" },
-    { "t": 1.8, "joint": "LeftHand", "position": [-0.14, 0.93, 0.50], "contactId": "work_left" }
+    { "t": 0.6, "joint": "LeftHand", "position": [0.14, 0.93, 0.48], "contactId": "work_left" },
+    { "t": 1.8, "joint": "LeftHand", "position": [0.14, 0.93, 0.48], "contactId": "work_left" }
   ]
 }

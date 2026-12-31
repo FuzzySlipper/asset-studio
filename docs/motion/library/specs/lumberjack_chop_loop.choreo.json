@@ -1,0 +1,19 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "lumberjack_chop_loop",
+  "name": "Lumberjack_Chop_Loop",
+  "duration": 2.2,
+  "fps": 30,
+  "loop": true,
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 2.2,
+      "text": "A woodcutter stands in a wide grounded stance holding a two-handed woodcutting axe, raises the axe smoothly over their right shoulder, swings forcefully downward to chop a log in front of them, and recovers smoothly back to ready."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 2.2, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ]
+}
