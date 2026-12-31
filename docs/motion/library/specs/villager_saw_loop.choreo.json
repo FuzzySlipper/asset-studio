@@ -1,0 +1,65 @@
+{
+ "schema": "motion-choreo/1",
+ "id": "villager_saw_loop",
+ "name": "Villager_Saw_Loop",
+ "duration": 6,
+ "fps": 30,
+ "loop": false,
+ "prompts": [
+  {
+   "start": 0,
+   "end": 6,
+   "text": "A person stands at a table and saws a board with the right hand, pushing and pulling the saw, while the left hand holds the board down."
+  }
+ ],
+ "rootPath": [
+  {
+   "t": 0,
+   "x": 0,
+   "z": 0,
+   "yawDeg": 0
+  }
+ ],
+ "poseKeyframes": [
+  {
+   "t": 1.2,
+   "path": "docs/motion/library/specs/villager_saw_loop.back.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 1.8,
+   "path": "docs/motion/library/specs/villager_saw_loop.front.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 2.4,
+   "path": "docs/motion/library/specs/villager_saw_loop.back.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 3.0,
+   "path": "docs/motion/library/specs/villager_saw_loop.front.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 3.6,
+   "path": "docs/motion/library/specs/villager_saw_loop.back.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 4.2,
+   "path": "docs/motion/library/specs/villager_saw_loop.front.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 4.8,
+   "path": "docs/motion/library/specs/villager_saw_loop.back.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 5.4,
+   "path": "docs/motion/library/specs/villager_saw_loop.front.npz",
+   "sourceFrame": 0
+  }
+ ]
+}

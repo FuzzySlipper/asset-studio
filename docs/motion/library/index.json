@@ -1,6 +1,6 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "updatedAt": "2026-12-31",
   "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
@@ -913,6 +913,67 @@
       },
       "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 3, prompt \"A soldier on guard duty stands tall and straight, hands clasped behind his back, calmly looking around from one side to the other, shifting his weight a little. He stays in place.\" (guard_keep_watch.choreo.json). Frames 5 to 175, cut with workers/py/motion_kimodo/cut_seed.py again --lean 1 --level. A blind critic passed it with notes: from the side and from behind one sees that the hands are open and come apart once.",
       "tags": ["guard", "watch", "idle", "kimodo", "loop"]
+    },
+    {
+      "id": "villager.chop_loop",
+      "label": "Chopping Wood With an Axe, One Blow (Kimodo SOMA-77)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.0,
+      "loop": true,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_chop_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 3, prompt \"A person chops firewood on a block in front of them with an axe held in both hands: they lift the axe above the head and swing it straight down onto the log, again and again, both hands together on the handle.\" (villager_chop_loop.choreo.json), led by two poses: villager_chop_loop.down.npz and .up.npz are two frames of one earlier Kimodo take for the same work (seed 1), in which both hands are close together. Frames 90 to 150, cut with workers/py/motion_kimodo/cut_seed.py again. The axe is down from 0 to 0.42 and highest at 0.75. Both hands stay some 10 cm apart, but they turn in different ways, so lead both to one handle.",
+      "tags": [
+        "wood",
+        "axe",
+        "craft",
+        "kimodo",
+        "loop"
+      ]
+    },
+    {
+      "id": "villager.saw_loop",
+      "label": "Sawing With One Hand, One Stroke (Kimodo SOMA-77)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.2,
+      "loop": true,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_saw_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 1, prompt \"A person stands at a table and saws a board with the right hand, pushing and pulling the saw, while the left hand holds the board down.\" (villager_saw_loop.choreo.json), led by two poses: villager_saw_loop.back.npz and .front.npz are frames of earlier Kimodo takes of somebody at an anvil, each with the right arm of a second such take. Frames 54 to 90, cut with workers/py/motion_kimodo/cut_seed.py again. The saw is furthest ahead at 0 and furthest back at 0.5, 20 cm in all. A blind critic passed it with notes: the left hand drifts by 5 to 8 cm, so lead it to the wood it holds.",
+      "tags": [
+        "wood",
+        "saw",
+        "carpenter",
+        "craft",
+        "kimodo",
+        "loop"
+      ]
     },
     {
       "id": "villager.sit_down",

@@ -1,0 +1,50 @@
+{
+ "schema": "motion-choreo/1",
+ "id": "villager_chop_loop",
+ "name": "Villager_Chop_Loop",
+ "duration": 6,
+ "fps": 30,
+ "loop": false,
+ "prompts": [
+  {
+   "start": 0,
+   "end": 6,
+   "text": "A person chops firewood on a block in front of them with an axe held in both hands: they lift the axe above the head and swing it straight down onto the log, again and again, both hands together on the handle."
+  }
+ ],
+ "rootPath": [
+  {
+   "t": 0,
+   "x": 0,
+   "z": 0,
+   "yawDeg": 0
+  }
+ ],
+ "poseKeyframes": [
+  {
+   "t": 1,
+   "path": "docs/motion/library/specs/villager_chop_loop.down.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 2.5,
+   "path": "docs/motion/library/specs/villager_chop_loop.up.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 3,
+   "path": "docs/motion/library/specs/villager_chop_loop.down.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 4.5,
+   "path": "docs/motion/library/specs/villager_chop_loop.up.npz",
+   "sourceFrame": 0
+  },
+  {
+   "t": 5,
+   "path": "docs/motion/library/specs/villager_chop_loop.down.npz",
+   "sourceFrame": 0
+  }
+ ]
+}
