@@ -503,6 +503,17 @@ func runMotionGenerate(args []string) error {
 	if err := json.Unmarshal(rawRes, &jobRes); err != nil {
 		return fmt.Errorf("motion generate: parse %s: %w", resPath, err)
 	}
+	if len(jobRes.Errors) > 0 {
+		for _, eMsg := range jobRes.Errors {
+			fmt.Fprintf(os.Stderr, "[motion generate] worker error: %s\n", eMsg)
+		}
+	}
+	if !jobRes.OK {
+		if len(jobRes.Errors) > 0 {
+			return fmt.Errorf("motion generate: kimodo job failed: %s", strings.Join(jobRes.Errors, "; "))
+		}
+		return fmt.Errorf("motion generate: kimodo job reported ok=false in %s", resPath)
+	}
 
 	// Build item metadata lookup (loop flag, stationId, name)
 	itemByID := map[string]map[string]any{}
@@ -762,8 +773,28 @@ func runMotionGenerate(args []string) error {
 		}
 	}
 
+	// Check whether any requested item failed to produce a winner
+	winnerByItem := map[string]bool{}
+	for _, w := range winners {
+		if id, _ := w["itemId"].(string); id != "" {
+			winnerByItem[id] = true
+		}
+	}
+	var failedItems []string
+	for _, it := range items {
+		id, _ := it["id"].(string)
+		if id != "" && !winnerByItem[id] {
+			detail := "no valid candidates"
+			if list := allRanked[id]; len(list) > 0 && list[0].Error != "" {
+				detail = list[0].Error
+			}
+			failedItems = append(failedItems, fmt.Sprintf("%s (%s)", id, detail))
+		}
+	}
+	allItemsOK := len(winners) > 0 && len(failedItems) == 0
+
 	summary := map[string]any{
-		"ok":         len(winners) > 0,
+		"ok":         allItemsOK,
 		"jobId":      jobRes.JobID,
 		"model":      jobRes.Model,
 		"rig":        *rigProfile,
@@ -771,11 +802,27 @@ func runMotionGenerate(args []string) error {
 		"winners":    winners,
 		"ranked":     allRanked,
 	}
+	if len(failedItems) > 0 {
+		summary["failedItems"] = failedItems
+	}
+	if len(jobRes.Errors) > 0 {
+		summary["workerErrors"] = jobRes.Errors
+	}
 	if critiqueDir != "" {
 		summary["critiqueDir"] = critiqueDir
 	}
 	if *asJSON {
-		return writeJSON(summary)
+		if err := writeJSON(summary); err != nil {
+			return err
+		}
+		if !allItemsOK {
+			return fmt.Errorf("motion generate: failed items: %s", strings.Join(failedItems, "; "))
+		}
+		return nil
+	}
+	if !allItemsOK {
+		fmt.Fprintf(os.Stderr, "ERR motion generate (%s -> %s) · scoreboard %s\n", jobRes.Model, *rigProfile, scoreboardPath)
+		return fmt.Errorf("motion generate: failed items: %s", strings.Join(failedItems, "; "))
 	}
 	fmt.Printf("OK  motion generate (%s -> %s) · scoreboard %s\n", jobRes.Model, *rigProfile, scoreboardPath)
 	for _, w := range winners {

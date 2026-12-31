@@ -182,6 +182,157 @@ def collect_constraints_summary(
     }
 
 
+def interpolate_root_xz(waypoints: list[dict[str, Any]], frame_idx: int) -> tuple[float, float]:
+    """Piecewise-linear interpolation of root (x, z) at `frame_idx` from rootPath waypoints."""
+    if not waypoints:
+        return (0.0, 0.0)
+    ordered = sorted(waypoints, key=lambda w: int(w.get("frame", 0)))
+    if frame_idx <= int(ordered[0]["frame"]):
+        return (float(ordered[0]["x"]), float(ordered[0]["z"]))
+    if frame_idx >= int(ordered[-1]["frame"]):
+        return (float(ordered[-1]["x"]), float(ordered[-1]["z"]))
+    for i in range(len(ordered) - 1):
+        f0 = int(ordered[i]["frame"])
+        f1 = int(ordered[i + 1]["frame"])
+        if f0 <= frame_idx <= f1:
+            if f1 == f0:
+                return (float(ordered[i]["x"]), float(ordered[i]["z"]))
+            u = (frame_idx - f0) / float(f1 - f0)
+            x = float(ordered[i]["x"]) + u * (float(ordered[i + 1]["x"]) - float(ordered[i]["x"]))
+            z = float(ordered[i]["z"]) + u * (float(ordered[i + 1]["z"]) - float(ordered[i]["z"]))
+            return (x, z)
+    return (0.0, 0.0)
+
+
+_KIMODO_SUPPORTED_EE_JOINTS = ("LeftHand", "RightHand", "LeftFoot", "RightFoot", "Hips")
+
+
+def solve_two_bone_ik_world(
+    root_pos: Any,
+    target_pos: Any,
+    len_upper: float,
+    len_lower: float,
+    pole_hint: Any,
+) -> tuple[Any, Any]:
+    """Analytical 2-bone IK returning (mid_pos, reached_end_pos) with exact bone lengths."""
+    import numpy as np
+
+    r = np.asarray(root_pos, dtype=np.float64)
+    t = np.asarray(target_pos, dtype=np.float64)
+    pole = np.asarray(pole_hint, dtype=np.float64)
+    to_t = t - r
+    dist = float(np.linalg.norm(to_t))
+    max_reach = max(1e-4, (len_upper + len_lower) * 0.995)
+    min_reach = max(1e-4, abs(len_upper - len_lower) + 0.02)
+    if dist < 1e-6:
+        dir_t = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+        clamped_d = min_reach
+    else:
+        dir_t = to_t / dist
+        clamped_d = min(max(dist, min_reach), max_reach)
+    end_pos = r + dir_t * clamped_d
+
+    # Project pole_hint orthogonal to root->target
+    bend_dir = pole - np.dot(pole, dir_t) * dir_t
+    bn = float(np.linalg.norm(bend_dir))
+    if bn < 1e-6:
+        fallback = np.array([0.0, -1.0, -0.5], dtype=np.float64)
+        bend_dir = fallback - np.dot(fallback, dir_t) * dir_t
+        bn = float(np.linalg.norm(bend_dir))
+        if bn < 1e-6:
+            bend_dir = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            bn = 1.0
+    bend_dir /= bn
+
+    cos_a = (len_upper * len_upper + clamped_d * clamped_d - len_lower * len_lower) / max(1e-8, 2.0 * len_upper * clamped_d)
+    cos_a = float(np.clip(cos_a, -1.0, 1.0))
+    sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+    mid_pos = r + dir_t * (len_upper * cos_a) + bend_dir * (len_upper * sin_a)
+    return mid_pos, end_pos
+
+
+def build_ee_pin_pose_for_skeleton(
+    pins_at_frame: dict[str, list[float]],
+    root_xz: tuple[float, float],
+    skeleton: Any,
+    device: str,
+) -> tuple[Any, Any, Any]:
+    """Synthesize a kinematically exact Kimodo FK pose for one frame's endEffectorPins.
+
+    Uses analytical 2-bone limb IK on `skeleton.neutral_joints` and passes the result through
+    `skeleton.fk(...)` so both `posed_joints` and `global_rot_mats` are 100% consistent with
+    Kimodo's native `EndEffectorConstraintSet` denoising and `MotionCorrection` post-processing.
+    """
+    import numpy as np
+    import torch
+    from kimodo.skeleton import global_rots_to_local_rots
+
+    nbj = int(skeleton.nbjoints)
+    bone_index: dict[str, int] = dict(skeleton.bone_index)
+    raw_parents = getattr(skeleton, "joint_parents", getattr(skeleton, "parents", None))
+    parents = raw_parents.detach().cpu().numpy() if torch.is_tensor(raw_parents) else np.asarray(raw_parents)
+    neutral = skeleton.neutral_joints.detach().cpu().numpy()
+    if neutral.ndim == 3:
+        neutral = neutral[0]
+    neutral = np.asarray(neutral, dtype=np.float64)
+
+    root_idx = int(skeleton.root_idx)
+    # SOMA neutral_joints is root-centered (Hips at Y=0, toes at Y=-0.9887 m).
+    # Ground Hips Y so the lowest neutral joint rests on floor y=0.
+    ground_hips_y = float(-np.min(neutral[:, 1])) if float(neutral[root_idx, 1]) < 0.25 else float(neutral[root_idx, 1])
+    root_pos = np.array([float(root_xz[0]), ground_hips_y, float(root_xz[1])], dtype=np.float64)
+    if "Hips" in pins_at_frame:
+        hp = pins_at_frame["Hips"]
+        root_pos = np.array([float(hp[0]), float(hp[1]), float(hp[2])], dtype=np.float64)
+    delta_root = root_pos - neutral[root_idx]
+
+    g_rots = np.broadcast_to(np.eye(3, dtype=np.float64), (nbj, 3, 3)).copy()
+    assigned = np.zeros(nbj, dtype=bool)
+    assigned[root_idx] = True
+
+    limb_specs = {
+        "RightHand": ("RightArm", "RightForeArm", "RightHand", np.array([-0.25, -0.85, -0.45])),
+        "LeftHand": ("LeftArm", "LeftForeArm", "LeftHand", np.array([0.25, -0.85, -0.45])),
+        "RightFoot": ("RightLeg", "RightShin", "RightFoot", np.array([0.0, 0.1, 1.0])),
+        "LeftFoot": ("LeftLeg", "LeftShin", "LeftFoot", np.array([0.0, 0.1, 1.0])),
+    }
+    for ee_name, target_xyz in pins_at_frame.items():
+        if ee_name not in limb_specs:
+            continue
+        u_nm, m_nm, e_nm, pole = limb_specs[ee_name]
+        if u_nm not in bone_index or m_nm not in bone_index or e_nm not in bone_index:
+            continue
+        iu, im, ie = bone_index[u_nm], bone_index[m_nm], bone_index[e_nm]
+        p_u = neutral[iu] + delta_root
+        p_m0 = neutral[im] + delta_root
+        p_e0 = neutral[ie] + delta_root
+        l1 = float(np.linalg.norm(p_m0 - p_u))
+        l2 = float(np.linalg.norm(p_e0 - p_m0))
+        mid_p, end_p = solve_two_bone_ik_world(p_u, target_xyz, l1, l2, pole)
+        r_u = _shortest_arc_mat(p_m0 - p_u, mid_p - p_u)
+        r_m = _shortest_arc_mat(p_e0 - p_m0, end_p - mid_p)
+        g_rots[iu] = r_u
+        g_rots[im] = r_m
+        g_rots[ie] = r_m  # Neutral zero-break wrist/ankle aligned with forearm/shin
+        assigned[iu] = True
+        assigned[im] = True
+        assigned[ie] = True
+
+    # Propagate parent global rotation to unassigned descendants (e.g., hand markers/toes)
+    for j in range(nbj):
+        if not assigned[j]:
+            p = int(parents[j])
+            if p >= 0:
+                g_rots[j] = g_rots[p]
+
+    g_t = torch.from_numpy(g_rots[None, :, :, :].astype(np.float32)).to(device)
+    r_t = torch.from_numpy(root_pos[None, :].astype(np.float32)).to(device)
+    loc_t = global_rots_to_local_rots(g_t, skeleton)
+    glob_r, posed_j, _ = skeleton.fk(loc_t, r_t)
+    smooth_2d = torch.tensor([[root_pos[0], root_pos[2]]], dtype=torch.float32, device=device)
+    return posed_j[0], glob_r[0], smooth_2d[0]
+
+
 # ── Pose-Seed Conversion (NPZ / MPFB-123 GLB -> SOMA-77 FK Tensors for FullBodyConstraintSet) ──
 
 _MPFB_TO_SOMA_BODY: dict[str, tuple[str, str | None, str | None]] = {
@@ -416,8 +567,25 @@ def _read_glb_fk_world(glb_path: Path, fps: float = 30.0) -> tuple[dict[str, int
     return name_to_idx, rest_w_pos, rest_w_rot, w_pos, w_rot
 
 
+def _align_pose_tensors_to_skeleton(
+    posed_j: Any, glob_r: Any, skeleton: Any, device: str
+) -> tuple[Any, Any]:
+    """Ensure (posed_joints, global_rot_mats) match `skeleton.nbjoints` (handles SOMA 77 -> 30)."""
+    from kimodo.skeleton import SOMASkeleton30, global_rots_to_local_rots
+
+    if skeleton is None or posed_j.shape[1] == skeleton.nbjoints:
+        return posed_j, glob_r
+    if posed_j.shape[1] == 77 and skeleton.nbjoints == 30 and isinstance(skeleton, SOMASkeleton30):
+        skel77 = skeleton.somaskel77.to(device)
+        loc77 = global_rots_to_local_rots(glob_r, skel77)
+        loc30 = skeleton.from_SOMASkeleton77(loc77)
+        root_p = posed_j[:, skel77.root_idx, :]
+        glob_r, posed_j, _ = skeleton.fk(loc30, root_p)
+    return posed_j, glob_r
+
+
 def _load_pose_seed_for_kimodo(seed_path: Path, skeleton: Any, device: str, fps: float = 30.0) -> dict[str, Any]:
-    """Loads a Kimodo `.npz` or MPFB-123 `.glb` into exact Kimodo SOMA-77 tensors on `device`."""
+    """Loads a Kimodo `.npz` or MPFB-123 `.glb` into exact Kimodo skeleton tensors on `device`."""
     import numpy as np
     import torch
     from kimodo.skeleton import SOMASkeleton30, global_rots_to_local_rots
@@ -433,12 +601,15 @@ def _load_pose_seed_for_kimodo(seed_path: Path, skeleton: Any, device: str, fps:
             else None
         )
         # Convert 77 <-> 30 if model skeleton joint count differs
-        if posed_j.shape[1] != skeleton.nbjoints and "local_rot_mats" in z.files:
-            loc_r = torch.from_numpy(np.asarray(z["local_rot_mats"], dtype=np.float32)).to(device)
-            root_p = torch.from_numpy(np.asarray(z["root_positions"], dtype=np.float32)).to(device)
-            if loc_r.shape[1] == 77 and skeleton.nbjoints == 30 and isinstance(skeleton, SOMASkeleton30):
-                loc_r = skeleton.from_SOMASkeleton77(loc_r)
-            glob_r, posed_j, _ = skeleton.fk(loc_r, root_p)
+        if posed_j.shape[1] != skeleton.nbjoints:
+            if "local_rot_mats" in z.files and "root_positions" in z.files:
+                loc_r = torch.from_numpy(np.asarray(z["local_rot_mats"], dtype=np.float32)).to(device)
+                root_p = torch.from_numpy(np.asarray(z["root_positions"], dtype=np.float32)).to(device)
+                if loc_r.shape[1] == 77 and skeleton.nbjoints == 30 and isinstance(skeleton, SOMASkeleton30):
+                    loc_r = skeleton.from_SOMASkeleton77(loc_r)
+                glob_r, posed_j, _ = skeleton.fk(loc_r, root_p)
+            else:
+                posed_j, glob_r = _align_pose_tensors_to_skeleton(posed_j, glob_r, skeleton, device)
         return {"posed_joints": posed_j, "global_rot_mats": glob_r, "smooth_root_pos": smooth_r}
 
     if low.endswith(".glb"):
@@ -648,7 +819,9 @@ def run_kimodo_inference(
         from kimodo.constraints import (
             EndEffectorConstraintSet,
             FullBodyConstraintSet,
+            LeftFootConstraintSet,
             LeftHandConstraintSet,
+            RightFootConstraintSet,
             RightHandConstraintSet,
             Root2DConstraintSet,
         )
@@ -656,6 +829,23 @@ def run_kimodo_inference(
         from kimodo.exports.motion_io import save_kimodo_npz
         from kimodo.skeleton import SOMASkeleton30, global_rots_to_local_rots
         from kimodo.tools import seed_everything
+
+        # Upstream Kimodo EndEffectorConstraintSet.__init__ allocates pos_indices/rot_indices on CPU
+        # without matching frame_indices.device, causing CPU/CUDA mismatch inside update_constraints
+        # (including on fresh instances created by crop_move during multi_prompt=True).
+        if not getattr(EndEffectorConstraintSet, "_asset_studio_device_safe", False):
+            _orig_ee_init = EndEffectorConstraintSet.__init__
+
+            def _device_safe_ee_init(self: Any, *args: Any, **kwargs: Any) -> None:
+                _orig_ee_init(self, *args, **kwargs)
+                dev = self.frame_indices.device
+                if hasattr(self, "pos_indices") and self.pos_indices.device != dev:
+                    self.pos_indices = self.pos_indices.to(dev)
+                if hasattr(self, "rot_indices") and self.rot_indices.device != dev:
+                    self.rot_indices = self.rot_indices.to(dev)
+
+            EndEffectorConstraintSet.__init__ = _device_safe_ee_init  # type: ignore[method-assign]
+            EndEffectorConstraintSet._asset_studio_device_safe = True  # type: ignore[attr-defined]
     except Exception as exc:
         raise RuntimeError(
             f"Kimodo Python package not available in current environment ({exc}). "
@@ -748,8 +938,7 @@ def run_kimodo_inference(
                     for pk in constraints_info["poseKeyframes"]:
                         src = resolve_pose_source(pk, seed)
                         if src is None:
-                            errors.append(f"{item_id}: poseKeyframe source missing ({pk})")
-                            continue
+                            raise ValueError(f"{item_id}: poseKeyframe source missing ({pk})")
                         src_T = int(src["posed_joints"].shape[0])
                         if pk.get("at") == "start":
                             dst_f = 0
@@ -829,48 +1018,102 @@ def run_kimodo_inference(
                         if use_smooth_all and len(fb_smooth) == len(fb_frames)
                         else None
                     )
-                    constraint_lst.append(FullBodyConstraintSet(skeleton, f_idx_t, g_pos_t, g_rot_t, smooth_root_2d=sm_t))
+                    constraint_lst.append(
+                        FullBodyConstraintSet(skeleton, f_idx_t, g_pos_t, g_rot_t, smooth_root_2d=sm_t).to(device=device)
+                    )
 
+                hand_constrained_frames: set[int] = set()
                 for scope, (h_frames, h_pos, h_rot) in hand_kfs.items():
                     if not h_frames or skeleton is None:
                         continue
+                    hand_constrained_frames.update(h_frames)
                     ord_h = sorted(range(len(h_frames)), key=lambda i: h_frames[i])
                     f_t = torch.tensor([h_frames[i] for i in ord_h], dtype=torch.long, device=device)
                     gp_t = torch.stack([h_pos[i] for i in ord_h], dim=0).to(device=device, dtype=torch.float32)
                     gr_t = torch.stack([h_rot[i] for i in ord_h], dim=0).to(device=device, dtype=torch.float32)
                     if scope == "right-hand":
-                        constraint_lst.append(RightHandConstraintSet(skeleton, f_t, gp_t, gr_t, smooth_root_2d=None))
+                        c_hand = RightHandConstraintSet(skeleton, f_t, gp_t, gr_t, smooth_root_2d=None)
                     elif scope == "left-hand":
-                        constraint_lst.append(LeftHandConstraintSet(skeleton, f_t, gp_t, gr_t, smooth_root_2d=None))
+                        c_hand = LeftHandConstraintSet(skeleton, f_t, gp_t, gr_t, smooth_root_2d=None)
                     else:
-                        constraint_lst.append(
-                            EndEffectorConstraintSet(
-                                skeleton, f_t, gp_t, gr_t, smooth_root_2d=None, joint_names=["LeftHand", "RightHand"]
-                            )
+                        c_hand = EndEffectorConstraintSet(
+                            skeleton, f_t, gp_t, gr_t, smooth_root_2d=None, joint_names=["LeftHand", "RightHand"]
                         )
+                    constraint_lst.append(c_hand.to(device=device))
 
-                # Attach Root2D waypoints on frames NOT already constrained by FullBodyConstraintSet
+                # Attach native Kimodo EndEffectorConstraintSet(s) for sparse endEffectorPins / station contacts.
+                # Group pins by joint name so each EE uses Kimodo's in-distribution constraint class
+                # (RightHandConstraintSet / LeftHandConstraintSet / LeftFootConstraintSet / RightFootConstraintSet)
+                # and receives MotionCorrection post-process IK enforcement.
+                applied_ee_pins = 0
+                ee_constrained_frames: set[int] = set()
+                if constraints_info["endEffectorPins"] and skeleton is not None:
+                    pins_by_joint: dict[str, dict[int, list[float]]] = {}
+                    for pin in constraints_info["endEffectorPins"]:
+                        jname = str(pin.get("joint") or "")
+                        if jname not in _KIMODO_SUPPORTED_EE_JOINTS:
+                            raise ValueError(
+                                f"{item_id}: endEffectorPin joint {jname!r} is not supported by Kimodo "
+                                f"(supported: {', '.join(_KIMODO_SUPPORTED_EE_JOINTS)})"
+                            )
+                        f_clamped = max(0, min(total_frames - 1, int(pin["frame"])))
+                        pos3 = pin["position"]
+                        pins_by_joint.setdefault(jname, {})[f_clamped] = [
+                            float(pos3[0]),
+                            float(pos3[1]),
+                            float(pos3[2]),
+                        ]
+
+                    ee_cls_map = {
+                        "RightHand": RightHandConstraintSet,
+                        "LeftHand": LeftHandConstraintSet,
+                        "LeftFoot": LeftFootConstraintSet,
+                        "RightFoot": RightFootConstraintSet,
+                    }
+                    for jname, frame_map in pins_by_joint.items():
+                        frames_sorted = sorted(frame_map.keys())
+                        ee_pos_list: list[Any] = []
+                        ee_rot_list: list[Any] = []
+                        ee_sm_list: list[Any] = []
+                        for f_idx in frames_sorted:
+                            rxz = interpolate_root_xz(constraints_info["waypoints"], f_idx)
+                            pj_f, gr_f, sm_f = build_ee_pin_pose_for_skeleton(
+                                {jname: frame_map[f_idx]}, rxz, skeleton, device
+                            )
+                            ee_pos_list.append(pj_f)
+                            ee_rot_list.append(gr_f)
+                            ee_sm_list.append(sm_f)
+                        f_t = torch.tensor(frames_sorted, dtype=torch.long, device=device)
+                        gp_t = torch.stack(ee_pos_list, dim=0).to(device=device, dtype=torch.float32)
+                        gr_t = torch.stack(ee_rot_list, dim=0).to(device=device, dtype=torch.float32)
+                        sm_t = torch.stack(ee_sm_list, dim=0).to(device=device, dtype=torch.float32)
+                        if jname in ee_cls_map:
+                            c_ee = ee_cls_map[jname](skeleton, f_t, gp_t, gr_t, smooth_root_2d=sm_t)
+                        else:
+                            c_ee = EndEffectorConstraintSet(
+                                skeleton, f_t, gp_t, gr_t, smooth_root_2d=sm_t, joint_names=[jname]
+                            )
+                        constraint_lst.append(c_ee.to(device=device))
+                        ee_constrained_frames.update(frames_sorted)
+                        applied_ee_pins += len(frames_sorted)
+
+                # Attach Root2D waypoints on frames NOT already constrained by FullBody/Hand/EE constraints
+                root_constrained_frames: set[int] = set(fb_frames) | hand_constrained_frames | ee_constrained_frames
                 if constraints_info["waypoints"] and skeleton is not None:
-                    fb_set = set(fb_frames)
                     wp_filtered = [
                         w for w in constraints_info["waypoints"]
-                        if min(total_frames - 1, w["frame"]) not in fb_set
+                        if min(total_frames - 1, w["frame"]) not in root_constrained_frames
                     ]
                     if wp_filtered:
-                        wp_frames = torch.tensor(
-                            [min(total_frames - 1, w["frame"]) for w in wp_filtered],
-                            dtype=torch.long,
-                            device=device,
-                        )
+                        wp_frame_list = [min(total_frames - 1, w["frame"]) for w in wp_filtered]
+                        root_constrained_frames.update(wp_frame_list)
+                        wp_frames = torch.tensor(wp_frame_list, dtype=torch.long, device=device)
                         wp_xz = torch.tensor(
                             [[w["x"], w["z"]] for w in wp_filtered],
                             dtype=torch.float32,
                             device=device,
                         )
-                        try:
-                            constraint_lst.append(Root2DConstraintSet(skeleton, wp_frames, wp_xz))
-                        except Exception as c_exc:
-                            errors.append(f"{item_id}: root waypoint constraint skipped ({c_exc})")
+                        constraint_lst.append(Root2DConstraintSet(skeleton, wp_frames, wp_xz).to(device=device))
 
                 seed_everything(seed)
                 output = model(
@@ -896,10 +1139,13 @@ def run_kimodo_inference(
                 }
                 save_kimodo_npz(str(dst_npz), single)
 
-                # Cache generated SOMA-77 tensors for downstream pose-locked clips in the same batch!
+                # Cache generated tensors aligned to model skeleton (handles SOMA-77 -> SOMA-30) for downstream pose-locked clips!
+                cached_pj = torch.from_numpy(np.asarray(single["posed_joints"], dtype=np.float32)).to(device)
+                cached_gr = torch.from_numpy(np.asarray(single["global_rot_mats"], dtype=np.float32)).to(device)
+                cached_pj, cached_gr = _align_pose_tensors_to_skeleton(cached_pj, cached_gr, skeleton, device)
                 cached_entry = {
-                    "posed_joints": torch.from_numpy(np.asarray(single["posed_joints"], dtype=np.float32)).to(device),
-                    "global_rot_mats": torch.from_numpy(np.asarray(single["global_rot_mats"], dtype=np.float32)).to(device),
+                    "posed_joints": cached_pj,
+                    "global_rot_mats": cached_gr,
                     "smooth_root_pos": (
                         torch.from_numpy(np.asarray(single["smooth_root_pos"], dtype=np.float32)).to(device)
                         if "smooth_root_pos" in single
@@ -937,10 +1183,12 @@ def run_kimodo_inference(
                     "elapsedSec": elapsed,
                     "model": loaded_model_name,
                     "fullBodyKeyframes": fb_frames,
+                    "endEffectorPinsApplied": applied_ee_pins,
                 }
                 candidates.append(cand_entry)
             except Exception as run_exc:
                 msg = f"{item_id} seed={seed}: {run_exc}"
+                print(f"[kimodo] ERROR {msg}", file=sys.stderr, flush=True)
                 errors.append(msg)
                 candidates.append(
                     {
@@ -953,7 +1201,11 @@ def run_kimodo_inference(
                     }
                 )
 
-    ok = any(not c.get("error") for c in candidates)
+    expected_item_ids = [str(it.get("id") or "clip") for it in ordered_items]
+    ok = len(expected_item_ids) > 0 and all(
+        any(c.get("itemId") == iid and not c.get("error") for c in candidates)
+        for iid in expected_item_ids
+    )
     return {
         "schema": "motion-job-result/1",
         "jobId": str(manifest.get("jobId") or "kimodo-job"),

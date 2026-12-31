@@ -1,8 +1,62 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestMotionGenerateFailsOnFailedJobResult(t *testing.T) {
+	dir := t.TempDir()
+	choreo := filepath.Join(dir, "sample.choreo.json")
+	if err := os.WriteFile(choreo, []byte(`{
+  "schema": "motion-choreo/1",
+  "id": "sample",
+  "name": "Sample",
+  "duration": 1.0,
+  "fps": 30,
+  "prompts": [{ "start": 0, "end": 1, "text": "standing" }]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resDir := filepath.Join(dir, "res")
+	if err := os.MkdirAll(resDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Case 1: result.json explicitly has ok: false
+	if err := os.WriteFile(filepath.Join(resDir, "result.json"), []byte(`{
+  "schema": "motion-job-result/1",
+  "jobId": "test-fail",
+  "backend": "kimodo",
+  "model": "kimodo-soma-rp-v1.2",
+  "ok": false,
+  "candidates": [{ "itemId": "sample", "seed": 1, "error": "device mismatch" }],
+  "errors": ["sample seed=1: device mismatch"]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := runMotionGenerate([]string{choreo, "--ingest-result", resDir, "--out", filepath.Join(dir, "out.glb")})
+	if err == nil || !strings.Contains(err.Error(), "device mismatch") {
+		t.Fatalf("expected error containing 'device mismatch', got %v", err)
+	}
+	// Case 2: legacy result.json claims ok: true even though all candidates errored
+	if err := os.WriteFile(filepath.Join(resDir, "result.json"), []byte(`{
+  "schema": "motion-job-result/1",
+  "jobId": "test-silent-fail",
+  "backend": "kimodo",
+  "model": "kimodo-soma-rp-v1.2",
+  "ok": true,
+  "candidates": [{ "itemId": "sample", "seed": 1, "error": "tensor mismatch" }],
+  "errors": ["sample seed=1: tensor mismatch"]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = runMotionGenerate([]string{choreo, "--ingest-result", resDir, "--out", filepath.Join(dir, "out.glb")})
+	if err == nil || !strings.Contains(err.Error(), "failed items") {
+		t.Fatalf("expected error containing 'failed items', got %v", err)
+	}
+}
 
 func TestScoreHumanoidAuditPrefersCleanTakeOverSkatingAndSeamCliff(t *testing.T) {
 	clean := map[string]any{
