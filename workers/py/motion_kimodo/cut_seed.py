@@ -5,6 +5,7 @@ Cuts a seed out of a take by Kimodo, as soma-motion/1 with the hips as its root.
     cut_seed.py loop TAKE.bvh FIRST LAST ID OUT.soma.json   one stride, made a seamless loop on the spot
     cut_seed.py again TAKE.bvh FIRST LAST ID OUT.soma.json  one blow or one stroke of work, made a seamless loop where they stand
     cut_seed.py part TAKE.bvh FIRST LAST ID OUT.soma.json   a part, with the hips over the origin all the time
+    cut_seed.py lie TAKE.bvh FIRST LAST ID OUT.soma.json    from standing to lying or back, and the hips go where they go
 
 `studio motion retarget --emit-soma-seed` keeps the place of the outermost bone only. In Kimodo's takes that is one above the hips which never
 moves, so a seed made with it has lost how the hips go down as somebody sits. This one keeps it. Frames are the take's own. Needs numpy and scipy.
@@ -12,7 +13,8 @@ moves, so a seed made with it has lost how the hips go down as somebody sits. Th
 A loop begins best where one foot passes the other under the body. What is left over at its seam is spread over the whole stride, and left and right
 are made alike, each half a stride after the other. Work is done over and over too, but each hand has its own part in it, so `again` leaves left and
 right as they are, and the head as well, since it looks at the work; for somebody who looks around --level brings it level. In a part the game moves the body, from where somebody stands to the seat for one, so only its height
-is left in it, unless it is done with the feet in one place (--stands). Kimodo's people hold their heads higher than ours: a loop's head is brought level on the whole, and a part's is lowered by --nod degrees.
+is left in it, unless it is done with the feet in one place (--stands). Whoever gets into bed or up from the ground swings round while they do it, so `lie`
+leaves the way and the turn in: they stand over the origin and face +Z at the end at which they stand, and the game puts that where it has to be. Kimodo's people hold their heads higher than ours: a loop's head is brought level on the whole, and a part's is lowered by --nod degrees.
 """
 import argparse
 import json
@@ -210,15 +212,40 @@ def part(take, first, last, lower, stands):
     return root, turns, f"The {'feet stay where they are' if stands else 'hips stay over the origin'}, and the head is {lower:g} degrees lower"
 
 
+def lie(take, first, last, lower, swing, mirrored):
+    hips = take.names.index("Hips")
+    places, turns = take.places[first : last + 1, hips].copy(), take.turns[first : last + 1].copy()
+    stands = 0 if places[0, 1] > places[-1, 1] else -1
+    face = about_up(Rotation.from_quat(turns[stands, hips]).apply([0, 0, 1]))
+    root, turns = face.apply(places - places[stands] * [1, 0, 1]), turned(face, turns)
+    how = "They stand over the origin, and lie where that leads"
+    if swing:
+        # While both feet are off the floor nobody sees whether they swing round a little further. The end at which they stand stays as it is.
+        begins, ends, by = swing
+        part = np.clip((np.arange(first, last + 1) - begins) / (ends - begins), 0, 1)
+        part = part * part * (3 - 2 * part)
+        for frame, much in enumerate(part if stands == 0 else 1 - part):
+            turns[frame] = turned(Rotation.from_euler("y", by * much, degrees=True), turns[frame])
+        how += f", {by:g} degrees further round between the frames {begins:g} and {ends:g}"
+    if mirrored:
+        other = [take.names.index(name.replace("Left", "?").replace("Right", "Left").replace("?", "Right")) for name in take.names]
+        turns, root = turns[:, other] * [1, -1, -1, 1], root * [-1, 1, 1]
+        how += ", left and right exchanged"
+    nod(take, turns, lower)
+    return root, turns, how
+
+
 if __name__ == "__main__":
     asks = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    asks.add_argument("makes", choices=["loop", "again", "part"])
+    asks.add_argument("makes", choices=["loop", "again", "part", "lie"])
     asks.add_argument("take")
     asks.add_argument("first", type=int)
     asks.add_argument("last", type=int)
     asks.add_argument("id")
     asks.add_argument("out")
-    asks.add_argument("--nod", type=float, default=11, help="for a part: how many degrees lower the head is held (default 11)")
+    asks.add_argument("--nod", type=float, default=11, help="for a part or one who lies: how many degrees lower the head is held (default 11)")
+    asks.add_argument("--swing", type=float, nargs=3, metavar=("BEGINS", "ENDS", "DEGREES"), help="for one who lies: how many degrees further round they are swung, and between which frames")
+    asks.add_argument("--mirror", action="store_true", help="for one who lies: left and right are exchanged, for the other side of the bed")
     asks.add_argument("--stands", action="store_true", help="for a part: the feet stay and the hips go back and ahead over them, as when somebody lifts something")
     asks.add_argument("--level", action="store_true", help="for work: the head is brought level on the whole, as a loop's always is")
     asks.add_argument("--arms", type=float, default=0, help="how many degrees further from the body the arms are held, for broader people")
@@ -227,6 +254,8 @@ if __name__ == "__main__":
     take = Take(asked.take)
     if asked.makes == "part":
         hips, turns, how = part(take, asked.first, asked.last, asked.nod, asked.stands)
+    elif asked.makes == "lie":
+        hips, turns, how = lie(take, asked.first, asked.last, asked.nod, asked.swing, asked.mirror)
     else:
         hips, turns, how = (loop if asked.makes == "loop" else again)(take, asked.first, asked.last)
     if asked.lean is not None:

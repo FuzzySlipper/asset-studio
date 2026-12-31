@@ -1,6 +1,6 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "updatedAt": "2026-12-31",
   "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
@@ -1148,6 +1148,219 @@
         "social",
         "handover",
         "take",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.flee_loop",
+      "label": "Running Away in Fear, One Stride on the Spot (Kimodo SOMA-77)",
+      "category": "locomotion",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 0.633,
+      "loop": true,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_flee_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": false,
+        "loopTravel": "in_place"
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": true
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 1, prompt \"A frightened person runs away in panic, bent forward, looking back over their shoulder, arms held up close to the body.\" (villager_flee_loop.choreo.json). Frames 132 to 151, cut with cut_seed.py loop --arms 4 --lean 28. 2.4 m a stride on a body of 1.0 m hip height, as much as villager.run_loop, so one can go over into the other at the same phase. Bent forward with the arms held close to the chest. Begins with the left foot passing the right one, as villager.run_loop does. Somebody who saw it in Crossroads without being told took it for fleeing or hurrying, and found the arms too still: lay half of villager.run_loop over the arms.",
+      "tags": [
+        "villager",
+        "run",
+        "flee",
+        "fear",
+        "locomotion",
+        "loop",
+        "in_place",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.bed_in",
+      "label": "Getting Into Bed From Its Left Side (Kimodo SOMA-77)",
+      "category": "locomotion",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 4.033,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_bed_in.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 1, prompt \"A person sits down on the edge of a bed, swings their legs up onto it and lies down on their back.\" (villager_bed_in.choreo.json). Frames 4 to 125, cut with cut_seed.py lie --nod 6. They stand over the origin beside the bed on the left of whoever lies in it, look towards its head end, turn round, sit down on the edge, swing the legs in and lie on their back. The hips end 0.71 m aside and 0.26 m ahead. For a bed with a top about 0.4 m high. Somebody who saw it without being told took it for going to bed.",
+      "tags": [
+        "villager",
+        "bed",
+        "lie_down",
+        "sleep",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.bed_in_other",
+      "label": "Getting Into Bed From Its Right Side (Kimodo SOMA-77)",
+      "category": "locomotion",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 4.033,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_bed_in_other.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 1, prompt \"A person sits down on the edge of a bed, swings their legs up onto it and lies down on their back.\" (villager_bed_in.choreo.json). Frames 4 to 125, cut with cut_seed.py lie --nod 6 --mirror. villager.bed_in with left and right exchanged. Somebody who saw it without being told took it for going to bed.",
+      "tags": [
+        "villager",
+        "bed",
+        "lie_down",
+        "sleep",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.bed_out",
+      "label": "Getting Out of Bed on Its Left Side (Kimodo SOMA-77)",
+      "category": "locomotion",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.867,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_bed_out.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 6, prompt \"A person lying on their back in bed sits up, swings their legs over the edge and stands up.\" (villager_bed_out.choreo.json). Frames 40 to 156, cut with cut_seed.py lie --nod 6 --swing 62 100 30. From lying on the back they sit up, swing the legs over the edge, sit there for a moment and stand up with the back to the bed. They stand over the origin at the end, and the hips begin 0.40 m aside and 0.67 m behind it. Somebody who saw it without being told took it for getting out of bed.",
+      "tags": [
+        "villager",
+        "bed",
+        "get_up",
+        "wake",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.bed_out_other",
+      "label": "Getting Out of Bed on Its Right Side (Kimodo SOMA-77)",
+      "category": "locomotion",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.867,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_bed_out_other.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 6, prompt \"A person lying on their back in bed sits up, swings their legs over the edge and stands up.\" (villager_bed_out.choreo.json). Frames 40 to 156, cut with cut_seed.py lie --nod 6 --swing 62 100 30 --mirror. villager.bed_out with left and right exchanged. Somebody who saw it without being told took it for getting out of bed.",
+      "tags": [
+        "villager",
+        "bed",
+        "get_up",
+        "wake",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.pulled_up",
+      "label": "Getting Up From the Ground With a Hand From Somebody (Kimodo SOMA-77)",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.467,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_pulled_up.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 3, prompt \"A person lying on their back on the ground stretches up the right hand and is pulled up by it to their feet.\" (villager_pulled_up.choreo.json). Frames 36 to 140, cut with cut_seed.py lie --nod 6. From lying on the back they sit up, give the right hand to somebody before them and come up. They stand over the origin at the end; the hips begin 0.62 m behind it. It goes with villager.pulls_up. Somebody who saw it without being told took it for getting up from the ground.",
+      "tags": [
+        "villager",
+        "get_up",
+        "helped",
+        "ground",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.pulls_up",
+      "label": "Pulling Somebody Up From the Ground (Kimodo SOMA-77)",
+      "category": "social",
+      "quality": "verified",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 4.667,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_pulls_up.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 5, prompt \"A person bends down, reaches out the right hand to somebody lying on the ground, takes their hand and pulls them up to their feet.\" (villager_pulls_up.choreo.json). Frames 4 to 144, cut with cut_seed.py part --stands. They bend down with bent knees, reach out the right hand low and lean back as they pull. It goes with villager.pulled_up. Alone it was taken for picking something up from the ground, so it still has to be seen together with villager.pulled_up.",
+      "tags": [
+        "villager",
+        "help",
+        "pull_up",
         "kimodo"
       ]
     }

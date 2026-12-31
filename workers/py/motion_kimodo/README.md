@@ -22,7 +22,7 @@ On `gpu-lab`, `setup.sh` and `run_job.py` automatically place the virtualenv and
 
 ## Cutting a seed out of a take
 
-`cut_seed.py loop` makes a seamless stride on the spot, and `cut_seed.py part` cuts out a passage such as sitting down. Unlike `studio motion retarget --emit-soma-seed` it keeps how the hips go up and down. `--help` says more. It needs only numpy and scipy, and no GPU.
+`cut_seed.py loop` makes a seamless stride on the spot, and `cut_seed.py part` cuts out a passage such as sitting down. `cut_seed.py lie` is for a passage that begins or ends lying down, such as getting into bed: the hips go where the take has them, and the feet of whoever stands are over the origin. Unlike `studio motion retarget --emit-soma-seed` it keeps how the hips go up and down. `--help` says more. It needs only numpy and scipy, and no GPU.
 
 ## Colab Batch Workflow
 

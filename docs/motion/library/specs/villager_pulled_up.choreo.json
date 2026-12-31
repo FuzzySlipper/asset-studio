@@ -1,0 +1,15 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_pulled_up",
+  "name": "villager_pulled_up",
+  "duration": 5,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 5,
+      "text": "A person lying on their back on the ground stretches up the right hand and is pulled up by it to their feet."
+    }
+  ]
+}

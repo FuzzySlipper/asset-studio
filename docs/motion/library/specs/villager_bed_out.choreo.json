@@ -1,0 +1,15 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_bed_out",
+  "name": "villager_bed_out",
+  "duration": 6,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 6,
+      "text": "A person lying on their back in bed sits up, swings their legs over the edge and stands up."
+    }
+  ]
+}

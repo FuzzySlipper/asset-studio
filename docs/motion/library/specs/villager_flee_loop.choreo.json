@@ -1,0 +1,29 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_flee_loop",
+  "name": "villager_flee_loop",
+  "duration": 6,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 6,
+      "text": "A frightened person runs away in panic, bent forward, looking back over their shoulder, arms held up close to the body."
+    }
+  ],
+  "rootPath": [
+    {
+      "t": 0,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    },
+    {
+      "t": 6,
+      "x": 0,
+      "z": 21,
+      "yawDeg": 0
+    }
+  ]
+}

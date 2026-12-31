@@ -1,0 +1,15 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_pulls_up",
+  "name": "villager_pulls_up",
+  "duration": 5,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 5,
+      "text": "A person bends down, reaches out the right hand to somebody lying on the ground, takes their hand and pulls them up to their feet."
+    }
+  ]
+}
