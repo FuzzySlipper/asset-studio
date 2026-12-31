@@ -130,7 +130,7 @@
       "source": { "kind": "seed", "seedId": "villager.walk_loop" },
       "finish": {
         "loop": true,
-        "loopBlendSec": 0.08,
+        "loopBlendSec": 0.28,
         "loopTravel": "in_place",
         "pinFeet": false
       },

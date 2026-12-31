@@ -591,12 +591,13 @@ export function computeRelaxedMpfbHandQuaternions(
     out[boneName] = [qLocal.x, qLocal.y, qLocal.z, qLocal.w];
   };
 
-  // Natural relaxed cascade (calm resting tonus: index loosest -> pinky softest curl)
+  // Natural relaxed cascade (calm resting tonus: index loosest -> pinky softest curl,
+  // reading unmistakably relaxed rather than flat/paddle-handed at 3rd-person camera distances)
   const fingerCurlDeg: Record<'index' | 'middle' | 'ring' | 'pinky', [number, number, number]> = {
-    index: [18, 24, 15],
-    middle: [24, 30, 18],
-    ring: [30, 34, 20],
-    pinky: [36, 38, 22],
+    index: [22, 32, 20],
+    middle: [27, 38, 24],
+    ring: [32, 42, 26],
+    pinky: [37, 46, 28],
   };
   // Compensate MPFB2 bind-pose pinky/ring splay gently without crowding adjacent fingers
   const fingerAdductDeg: Record<'index' | 'middle' | 'ring' | 'pinky', number> = {
@@ -757,15 +758,24 @@ export function retargetCanonicalHumanoid(
     const srcForeP = findSrcPos([`${Side}ForeArm`, `${sideWord}_elbow`, `lowerarm_${side}`, `mixamorig:${Side}ForeArm`, `mixamorig${Side}ForeArm`]);
     const srcHandP = findSrcPos([`${Side}Hand`, `${sideWord}_wrist`, `hand_${side}`, `mixamorig:${Side}Hand`, `mixamorig${Side}Hand`]);
     const srcMidP = findSrcPos([`${Side}HandMiddle2`, `${Side}HandMiddle1`, `${sideWord}_middle1`, `middle_01_${side}`, `mixamorig:${Side}HandMiddle1`, `mixamorig${Side}HandMiddle1`]);
+    const srcMidEndP = findSrcPos([`${Side}HandMiddleEnd`]);
     const srcIdxP = findSrcPos([`${Side}HandIndex2`, `${Side}HandIndex1`, `${sideWord}_index1`, `index_01_${side}`, `mixamorig:${Side}HandIndex1`, `mixamorig${Side}HandIndex1`]);
     const srcPnkP = findSrcPos([`${Side}HandPinky2`, `${Side}HandPinky1`, `${sideWord}_pinky1`, `pinky_01_${side}`, `mixamorig:${Side}HandPinky1`, `mixamorig${Side}HandPinky1`]);
+    const srcThumbEndP = findSrcPos([`${Side}HandThumbEnd`, `${Side}HandThumb2`, `${Side}HandThumb1`]);
 
     const dstSpan = dstIdxP && dstPnkP ? dstIdxP.clone().sub(dstPnkP) : new Vector3(0, 0, 1);
     const dstHandFwd = dstHandP && dstMidP ? dstMidP.clone().sub(dstHandP) : dstHandP && dstForeP ? dstHandP.clone().sub(dstForeP) : null;
     const dstHandBasis = dstHandFwd ? makeOrthonormalBasis(dstHandFwd, dstSpan) : null;
 
-    // For fingerless source rigs (SOMA-30, SOMA-23, Mixamo-22), use canonical T-pose +Z thumb/index side
-    const srcSpan = srcIdxP && srcPnkP ? srcIdxP.clone().sub(srcPnkP) : new Vector3(0, 0, 1);
+    // For SOMA-30 (which has HandThumbEnd + dropped fingertip HandMiddleEnd rather than knuckle bones),
+    // use the radial ThumbEnd - MiddleEnd span for accurate A-pose palm roll while keeping the wrist's
+    // longitudinal axis collinear with the forearm (avoiding ~27° artificial wrist extension!).
+    const srcSpan =
+      srcIdxP && srcPnkP
+        ? srcIdxP.clone().sub(srcPnkP)
+        : srcThumbEndP && (srcMidP ?? srcMidEndP)
+          ? srcThumbEndP.clone().sub((srcMidP ?? srcMidEndP)!)
+          : new Vector3(0, 0, 1);
     const srcHandFwd = srcHandP && srcMidP ? srcMidP.clone().sub(srcHandP) : srcHandP && srcForeP ? srcHandP.clone().sub(srcForeP) : null;
     const srcHandBasis = srcHandFwd ? makeOrthonormalBasis(srcHandFwd, srcSpan) : null;
 

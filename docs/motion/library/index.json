@@ -431,7 +431,7 @@
     },
     {
       "id": "villager.walk_loop",
-      "label": "Relaxed Village Walk Cycle",
+      "label": "Relaxed Village Walk Cycle (SOMA-30 Optical Mocap)",
       "category": "locomotion",
       "quality": "golden",
       "offlineReady": true,
@@ -441,12 +441,12 @@
       "hubIn": "stand_neutral",
       "hubOut": "stand_neutral",
       "source": {
-        "kind": "spec",
-        "path": "docs/motion/library/specs/village_walk_loop.motion.json"
+        "kind": "glb",
+        "path": "docs/motion/library/specs/village_walk_loop.soma.json"
       },
       "recommendedFinish": {
         "loop": true,
-        "loopBlendSec": 0.08,
+        "loopBlendSec": 0.28,
         "loopTravel": "in_place",
         "pinFeet": false
       },
@@ -454,7 +454,7 @@
         "strictHumanoid": true,
         "loop": true
       },
-      "tags": ["villager", "walk", "locomotion", "loop", "baseline"]
+      "tags": ["villager", "walk", "locomotion", "loop", "baseline", "mocap", "soma-30"]
     },
     {
       "id": "villager.dialogue_listen_attentive",

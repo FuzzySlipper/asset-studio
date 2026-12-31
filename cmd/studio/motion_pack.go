@@ -1639,6 +1639,15 @@ func expandPackClipSeed(c motionPackClipSpec, seedByID map[string]motionSeedEntr
 			YawOffsetDeg: seed.Source.YawOffsetDeg,
 			Host:         src.Host,
 		}
+	case "glb":
+		out.Source = motionPackClipSource{
+			Kind:      "glb",
+			SeedID:    seed.ID,
+			Path:      seed.Source.Path,
+			Clip:      src.Clip,
+			Canonical: src.Canonical,
+			HandPose:  src.HandPose,
+		}
 	default:
 		return c, fmt.Errorf("seed %q has source kind %q which cannot be used as a base clip source", seed.ID, seed.Source.Kind)
 	}

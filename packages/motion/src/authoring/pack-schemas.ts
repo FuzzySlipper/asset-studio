@@ -231,8 +231,8 @@ export type MotionSeedQuality = 'golden' | 'verified' | 'template';
 export type MotionSeedPosture = 'upright' | 'seated' | 'kneeling' | 'hunched' | 'additive';
 
 export interface MotionSeedSourceSpec {
-  kind: 'spec' | 'kimodo' | 'capture_recipe' | 'hand_layer';
-  /** Repo-relative path to `.motion.json`, `.choreo.json`, or `.hand.json`. */
+  kind: 'spec' | 'kimodo' | 'capture_recipe' | 'hand_layer' | 'glb';
+  /** Repo-relative path to `.motion.json`, `.choreo.json`, `.hand.json`, `.soma.json`, `.bvh`, or `.glb`. */
   path?: string;
   /** For `capture_recipe`: curated public video source URL + recommended capture settings. */
   videoUrl?: string;
@@ -689,7 +689,7 @@ export function validateMotionSeedLibrary(raw: unknown): {
         if (!isNonEmptyString(src.videoUrl) && !isNonEmptyString(src.path)) {
           errors.push(`${prefix}.source (capture_recipe) requires videoUrl or path`);
         }
-      } else if (src.kind === 'spec' || src.kind === 'kimodo' || src.kind === 'hand_layer') {
+      } else if (src.kind === 'spec' || src.kind === 'kimodo' || src.kind === 'hand_layer' || src.kind === 'glb') {
         if (!isNonEmptyString(src.path)) {
           errors.push(`${prefix}.source (${src.kind}) requires path`);
         }
