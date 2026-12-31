@@ -15,6 +15,7 @@ import {
   loadGlbAsset,
   normalizeBakeRigProfile,
   parseSocketDocument,
+  rebaseClipOntoRest,
   resolveWeaponParts,
   validateStationSpec,
   type FinishHumanoidClipOptions,
@@ -489,7 +490,9 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
       upperBodyOnly: params.upperBody === true ? true : undefined,
     };
 
-    const res = finishHumanoidClip(targetRoot, targetSkeleton, clip, opts);
+    // A clip that was made on another body lies differently at rest, and would tip this one over.
+    const own = referenceSkeleton ? rebaseClipOntoRest(clip, extracted.skeleton, targetSkeleton, fps) : clip;
+    const res = finishHumanoidClip(targetRoot, targetSkeleton, own, opts);
     finishedClips.push(res.clip);
     summaries.push(res.summary);
   }

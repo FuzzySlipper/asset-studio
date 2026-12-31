@@ -1008,7 +1008,7 @@
     {
       "id": "villager.sit_down",
       "label": "Sit Down on a Chair, Hips Over the Origin (Kimodo SOMA-77)",
-      "category": "transition",
+      "category": "locomotion",
       "quality": "golden",
       "offlineReady": true,
       "posture": "seated",
@@ -1038,7 +1038,7 @@
     {
       "id": "villager.stand_up",
       "label": "Stand Up from a Chair, Hips Over the Origin (Kimodo SOMA-77)",
-      "category": "transition",
+      "category": "locomotion",
       "quality": "golden",
       "offlineReady": true,
       "posture": "seated",

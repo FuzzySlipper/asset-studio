@@ -1471,6 +1471,9 @@ export function finishHumanoidClip(
       // Precompute any leg-reach pelvis drop across all frames first and temporally smooth it
       // so pelvis Y never takes a 1-frame step (which causes vertical acceleration / ZMP spikes).
       const rawExtraDrop: number[] = new Array(frameCount).fill(0);
+      // How far each leg may stretch, as a share of its length. A leg near its full length moves its knee a lot for
+      // very little, so 0.985 is safe, but that is 20 degrees of knee. Whoever stands straighter in the motion itself may do so.
+      const stretch: Record<'l' | 'r', number[]> = { l: [], r: [] };
       for (let f = 0; f < frameCount; f++) {
         applyFrameToScene(f);
         let extraDropY = 0;
@@ -1479,7 +1482,9 @@ export function finishHumanoidClip(
           if (!tgt) continue;
           const hipP = bonesByName.get(`thigh_${s}`)!.getWorldPosition(new Vector3());
           const d = hipP.distanceTo(tgt.at);
-          const maxD = legLen[s] * 0.985;
+          const own = hipP.distanceTo(bonesByName.get(`foot_${s}`)!.getWorldPosition(new Vector3())) / legLen[s];
+          stretch[s][f] = Math.max(0.985, Math.min(0.999, own));
+          const maxD = legLen[s] * stretch[s][f];
           if (d > maxD) {
             const horizSq = (hipP.x - tgt.at.x) ** 2 + (hipP.z - tgt.at.z) ** 2;
             const maxDy = Math.sqrt(Math.max(0.01, maxD * maxD - horizSq));
@@ -1518,7 +1523,7 @@ export function finishHumanoidClip(
           const ball = bonesByName.get(`ball_${s}`);
 
           const poleFwd = new Vector3(0, 0, 1).applyQuaternion(tgt.shoe.foot);
-          solveTwoBoneLimbIk(thigh, calf, foot, tgt.at, poleFwd, 0.992);
+          solveTwoBoneLimbIk(thigh, calf, foot, tgt.at, poleFwd, Math.max(0.992, stretch[s][f]));
 
           // Apply pinned world foot & toe orientation cleanly relative to solved calf
           const dstFootW = tgt.shoe.foot.clone().multiply(footRestW[s]).normalize();
