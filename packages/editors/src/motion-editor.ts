@@ -363,7 +363,7 @@ export function mountMotionEditor(
             <button class="as-ed-tab" data-tab="cloth" title="Live WebGPU NeDO cloth simulation & parameter lab">Cloth Lab</button>
             <button class="as-ed-tab" data-tab="compose">Compose &amp; Export</button>
           </div>
-          <div class="as-ed-controls" data-role="sidebar-content"></div>
+          <div class="as-ed-controls as-motion-sidebar" data-role="sidebar-content"></div>
         </aside>
       </div>
     </div>
@@ -1442,7 +1442,7 @@ export function mountMotionEditor(
   }
 
   function setTab(tab: MotionEditorTab): void {
-    if (activeTab === 'author' && tab !== 'author') {
+    if ((activeTab === 'author' || activeTab === 'fps') && tab !== activeTab) {
       authorPanel.stop();
     }
     activeTab = tab;
@@ -1637,6 +1637,10 @@ export function mountMotionEditor(
       }
     },
     setStatus,
+    onEditWeaponLayer: (index) => {
+      setTab('fps');
+      fpsLab.weaponKeys.selectLayer(index);
+    },
   });
 
   const fpsLab = new MotionFpsLab({
@@ -1646,7 +1650,8 @@ export function mountMotionEditor(
     getActiveSkeleton: () => activeSkeleton ?? (activeParahuman ? activeParahuman.skeleton.skeleton : null),
     getControlRig: () => authorPanel.getRig(),
     getActiveSpec: () => authorPanel.getSpec(),
-    setActiveSpec: (spec) => authorPanel.loadSpec(spec),
+    setActiveSpec: (spec) => authorPanel.replaceSpec(spec),
+    getSession: () => authorPanel,
     getCurrentTime: () => authorPanel.getCurrentTime(),
     applyAuthorControls: (patch, keyframe) => {
       authorPanel.applyControlPatch(patch, keyframe);
@@ -1663,7 +1668,10 @@ export function mountMotionEditor(
       authorPanel.reapplyCurrentPose();
     },
   });
-  authorPanel.setPhaseStepper((dt, spec) => fpsLab.stepPhaseWarpedTime(dt, spec));
+  authorPanel.setPhaseStepper(
+    (dt, spec) => fpsLab.stepPhaseWarpedTime(dt, spec),
+    () => fpsLab.resetPhasePlayhead(),
+  );
   authorPanel.setWeaponIkProvider({
     withMountedGrip: (spec) => fpsLab.withMountedGrip(spec),
     getOptions: () => fpsLab.getWeaponIkOptions(),
@@ -1678,6 +1686,45 @@ export function mountMotionEditor(
     }
   };
   renderer.domElement.addEventListener('pointerdown', onFpsPickPointerDown, true);
+
+  // Weapon keys: drag the weapon in the first-person picture instead of orbiting the camera behind it.
+  const inViewport = (ev: MouseEvent): [number, number] => {
+    const r = viewportEl.getBoundingClientRect();
+    return [ev.clientX - r.left, ev.clientY - r.top];
+  };
+  const onWeaponKeyDown = (ev: PointerEvent) => {
+    if (activeTab !== 'fps' || !activeParahuman || fpsLab.pickHandleActive) return;
+    if (!fpsLab.weaponKeys.pointerDown(ev, ...inViewport(ev))) return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+  };
+  const onWeaponKeyMove = (ev: PointerEvent) => fpsLab.weaponKeys.pointerMove(...inViewport(ev));
+  const onWeaponKeyUp = () => fpsLab.weaponKeys.pointerUp();
+  const onWeaponKeyWheel = (ev: WheelEvent) => {
+    if (activeTab !== 'fps' || !activeParahuman || !fpsLab.weaponKeys.wheel(ev, ...inViewport(ev))) return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+  };
+  renderer.domElement.addEventListener('pointerdown', onWeaponKeyDown, true);
+  renderer.domElement.addEventListener('wheel', onWeaponKeyWheel, { capture: true, passive: false });
+  window.addEventListener('pointermove', onWeaponKeyMove);
+  window.addEventListener('pointerup', onWeaponKeyUp);
+  window.addEventListener('pointercancel', onWeaponKeyUp);
+
+  const onSpecKeyDown = (ev: KeyboardEvent) => {
+    if ((activeTab !== 'author' && activeTab !== 'fps') || !activeParahuman || !viewportEl.offsetParent) return;
+    const el = ev.target as HTMLElement | null;
+    const typing = el instanceof HTMLInputElement ? el.type !== 'range' && el.type !== 'checkbox' : /^(TEXTAREA|SELECT)$/.test(el?.tagName ?? '');
+    if (typing || el?.isContentEditable) return;
+    const key = ev.key.toLowerCase();
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (key === 'z' || key === 'y')) {
+      fpsLab.weaponKeys.step(key === 'y' || ev.shiftKey ? 'redo' : 'undo');
+    } else if (activeTab !== 'fps' || !fpsLab.weaponKeys.handleKey(ev)) {
+      return;
+    }
+    ev.preventDefault();
+  };
+  window.addEventListener('keydown', onSpecKeyDown);
 
   async function openClipInAuthor(entry: MotionClipEntry): Promise<void> {
     if (!activeParahuman) {
@@ -1730,6 +1777,7 @@ export function mountMotionEditor(
 
   // Render active tab sidebar
   function renderSidebar(): void {
+    if (activeTab !== 'author') authorPanel.unmount();
     if (activeTab === 'author') {
       authorPanel.mount(sidebarEl);
       return;
@@ -2637,6 +2685,12 @@ export function mountMotionEditor(
       stopPlayback();
       clothLab.dispose();
       renderer.domElement.removeEventListener('pointerdown', onFpsPickPointerDown, true);
+      renderer.domElement.removeEventListener('pointerdown', onWeaponKeyDown, true);
+      renderer.domElement.removeEventListener('wheel', onWeaponKeyWheel, { capture: true });
+      window.removeEventListener('pointermove', onWeaponKeyMove);
+      window.removeEventListener('pointerup', onWeaponKeyUp);
+      window.removeEventListener('pointercancel', onWeaponKeyUp);
+      window.removeEventListener('keydown', onSpecKeyDown);
       fpsLab.dispose();
       authorPanel.dispose();
       disposeActiveParahuman();

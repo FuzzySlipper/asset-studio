@@ -14,6 +14,7 @@ export * from './spec.js';
 export * from './collision.js';
 export * from './run.js';
 export * from './weapon-track.js';
+export * from './weapon-keys.js';
 export * from './preview.js';
 export * from './extract.js';
 export * from './fps.js';

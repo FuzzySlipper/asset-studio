@@ -13,6 +13,7 @@
 import {
   buildFpsStarterTemplate,
   FPS_STARTER_TEMPLATES,
+  slugify,
   type FpsCameraConfig,
   type FpsStarterTemplateId,
   type GripRecipeId,
@@ -193,6 +194,8 @@ export function mountMotionWorkspace(
   let activeCharId = '';
   let activeWeaponId = '';
   let activeAnimKey = '';
+  /** The spec file that is open, with the id Save would otherwise make up for it. */
+  let openSpec: { file: string; slug: string; id?: string } | null = null;
   let activeViewportMode: FpsViewportMode = config.viewportMode ?? 'split';
   let isPlaying = true;
   let editorHandle: MotionEditorHandle | null = null;
@@ -511,6 +514,7 @@ export function mountMotionWorkspace(
           await loadCharacterById(PARAHUMAN_AUTHOR_CHAR_ID, true);
         }
         editorHandle.loadMotionSpec(specObj);
+        openSpec = { file: entry.item.id, slug: slugify(specObj.id || specObj.name || 'motion'), id: specObj.id };
         applyCameraForActiveChar();
         setBarStatus('');
         toast(`Opened ${entry.item.id}.motion.json in Author`);
@@ -603,6 +607,7 @@ export function mountMotionWorkspace(
         }
         if (disposed || !editorHandle) return;
         editorHandle.loadMotionSpec(spec);
+        openSpec = null;
         applyCameraForActiveChar();
         toast(`Loaded starter template "${spec.name}" into Author — tweak & Save to write to module`);
       } catch (err) {
@@ -645,7 +650,13 @@ export function mountMotionWorkspace(
     const ce = ev as CustomEvent<MotionAuthorSavePayload>;
     if (!ce.detail) return;
     ev.preventDefault();
-    const { id, spec, glbBytes } = ce.detail;
+    const { glbBytes } = ce.detail;
+    let { id, spec } = ce.detail;
+    // Save over the file the clip came from: its name need not be what the clip's id turns into.
+    if (openSpec && openSpec.slug === id && discoveredSpecs.some((s) => s.id === openSpec?.file)) {
+      id = openSpec.file;
+      if (openSpec.id) spec = { ...spec, id: openSpec.id };
+    }
     const specDir = config.animations?.specDir?.trim();
     const bakedDir = config.animations?.bakedDir?.trim();
     void (async () => {

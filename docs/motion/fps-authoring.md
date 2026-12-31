@@ -527,8 +527,25 @@ Numeric metrics alone miss glaring defects (upside-down rifles, fingers through 
 - **FPS Lab tab**:
   - **Viewport modes**: `3P Only`, `PiP 16:9`, `Split 50/50`, `FPS Full` — matches game FOV, near clip, 16:9 safe zone, and crosshair with live barrel aim diamond & `2H Lock / 2H SLIP` HUD.
   - **Weapon Parts & Gizmos**: toggle **Weapon Gizmos** (with color legend), click **Flip Edge 180°**, click **Export Rig** to download `*.weapon-rig.json`, and scrub live **Moving Parts** (`0–100%`) sliders (pump, bolt, bowstring, etc.).
+  - **Weapon Keys**: edits the keys of a `weaponIk` layer by hand, see [below](#editing-weapon-keys-by-hand).
   - **Live `weaponIk` & Moving-Part Playback**: hitting **Play** or scrubbing the timeline in the **Author** tab solves `weaponIk` live against the mounted weapon rig, animates `partPhases` on moving parts in real time, and updates the live 2H slip HUD.
   - **Bake to Clips / Save to Project**: bakes with the active FPS Lab weapon rig & 6-DOF IK context intact.
+
+### Editing weapon keys by hand
+Open a clip that has a `weaponIk` layer, on a Parahuman, and go to **Weapon Keys** in the FPS Lab (or press **Keys** on the layer in the Author tab). The key under the playhead is the one being edited.
+
+- **Strip**: click to scrub, click a diamond to pick a key, drag it to move it in time. Keys snap to marks and events; hold Alt to stop that. Keys never pass each other. `,` and `.` step between keys.
+- **In the first-person picture**: drag to move the weapon, Shift-drag to swing its aim, Alt-drag to roll it or turn its edge, wheel for reach. Click another key's dot to go to it. **Path** draws where the hold (blue) and the far end of the weapon (amber) go. The path is what the spec asks for: if the arm cannot reach, the weapon sits off it.
+- **Numbers**: a slider and a box for each field. Arrow keys nudge a box. A dimmed row is not set on this key; × takes a field off again. **All keys** shifts the whole layer by the same amount.
+- **+ Key** (`K`) adds a key at the playhead without changing the pose at that moment. The easing around it can change, since one step becomes two. **Copy** and **Paste** also work from one clip to another.
+- **Loops**: when a looping clip starts and ends on the same key, both change together.
+- **Repeat** and the speed list are for previewing only. Ctrl+Z and Ctrl+Shift+Z undo and redo every edit of the open clip, in the Author tab too. Opening another clip clears the steps.
+- **Out of reach** says how far the arm or the support hand falls short on this key.
+- **Save** writes over the file the clip was opened from.
+
+`rollDeg` tips the weapon's top to the player's **left** when positive. The `roll` in the picture's bottom bar is measured the other way.
+
+Fields the Studio does not know (rusty-dagger's `forearm`) are kept, and blended onto new keys, but do not show in the preview.
 
 ### Creating a Project-Specific FPS Studio Tab (`ctx.mountMotionWorkspace`)
 Any game repo can add a preconfigured sidebar tab to Asset Studio Hub (already loaded with its character, weapon dropdown + `weapon-rig/1` sidecars, animation clip list, `+ Template…` Jam Bar, and FPS Lab) in ~25 lines using a Studio plugin (`studio-plugins/fps-anim.mjs` registered in `asset-studio.json`):

@@ -30,8 +30,42 @@ import {
   type MotionSpec,
   type PrimitiveLayer,
   type SolveWeaponCameraSpaceOptions,
+  type SolveWeaponCameraSpaceResult,
   type TrackLayer,
 } from '@asset-studio/motion';
+import { MotionSpecHistory } from './motion-spec-history.js';
+
+/** How close the arm got to where the spec wants the weapon, at the time being shown. */
+export type WeaponSolveStatus = Pick<
+  SolveWeaponCameraSpaceResult,
+  'posErrorMm' | 'rotErrorDeg' | 'offHandPosErrorMm' | 'offHandRotErrorDeg'
+>;
+
+/** The open spec with its playhead and undo steps, shared by the Author tab and the FPS Lab. */
+export interface MotionSpecSession {
+  /** The live spec. Read it; change it only through `previewSpec` and `replaceSpec`. */
+  peekSpec(): MotionSpec;
+  /** Goes up with every change to the spec. */
+  getRevision(): number;
+  /** Shows an unfinished edit: poses the current frame and leaves checks and undo for `replaceSpec`. */
+  previewSpec(spec: MotionSpec): void;
+  /** Finishes an edit of the open clip: checks it, adds an undo step and keeps the playhead. */
+  replaceSpec(spec: MotionSpec): void;
+  getRig(): ControlRig | null;
+  getCurrentTime(): number;
+  seek(t: number): void;
+  isPlaying(): boolean;
+  setPlaying(playing: boolean): void;
+  /** Preview only: play over and over, and at another speed. Neither is saved in the spec. */
+  repeat: boolean;
+  playbackRate: number;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  undo(): boolean;
+  redo(): boolean;
+  save(): Promise<void>;
+  getWeaponSolve(side: 'L' | 'R'): WeaponSolveStatus | null;
+}
 
 export interface MotionAuthorWeaponIkProvider {
   withMountedGrip?: (spec: MotionSpec) => MotionSpec;
@@ -56,6 +90,8 @@ export interface MotionAuthorHost {
   onAddBakedClip: (clip: THREE.AnimationClip, name: string) => void;
   onSaveProject: (payload: MotionAuthorSavePayload) => void;
   setStatus: (msg: string, busy?: boolean) => void;
+  /** Opens a `weaponIk` layer (index in `spec.layers`) where its keys can be edited. */
+  onEditWeaponLayer?: (layerIndex: number) => void;
 }
 
 interface RegionBucket {
@@ -122,7 +158,7 @@ function groupControlsByRegion(controls: ControlDef[]): RegionBucket[] {
   return buckets.filter((b) => b.controls.length > 0);
 }
 
-export class MotionAuthorPanel {
+export class MotionAuthorPanel implements MotionSpecSession {
   private host: MotionAuthorHost;
   private humanRef: HumanModel | null = null;
   private rig: ControlRig | null = null;
@@ -153,13 +189,23 @@ export class MotionAuthorPanel {
   private weaponIkProvider: MotionAuthorWeaponIkProvider | null = null;
   /** Last solved clip; live playback starts each solve from it, so it shows the same arm pose as the bake. */
   private ikTrack: readonly { t: number; values: ControlValues }[] = [];
+  private readonly history = new MotionSpecHistory(this.spec);
+  private revision = 0;
+  private weaponSolve: Partial<Record<'L' | 'R', WeaponSolveStatus>> = {};
+  private resetPhaseStepper: (() => void) | null = null;
+  public repeat = false;
+  public playbackRate = 1;
 
   constructor(host: MotionAuthorHost) {
     this.host = host;
   }
 
-  public setPhaseStepper(fn: ((dt: number, spec: MotionSpec) => { specTime: number; finished: boolean } | null) | null): void {
+  public setPhaseStepper(
+    fn: ((dt: number, spec: MotionSpec) => { specTime: number; finished: boolean } | null) | null,
+    reset?: () => void,
+  ): void {
     this.phaseStepper = fn;
+    this.resetPhaseStepper = reset ?? null;
   }
 
   public setWeaponIkProvider(provider: MotionAuthorWeaponIkProvider | null): void {
@@ -179,8 +225,37 @@ export class MotionAuthorPanel {
     return structuredClone(this.spec);
   }
 
+  public peekSpec(): MotionSpec {
+    return this.spec;
+  }
+
+  public getRevision(): number {
+    return this.revision;
+  }
+
+  public getWeaponSolve(side: 'L' | 'R'): WeaponSolveStatus | null {
+    return this.weaponSolve[side] ?? null;
+  }
+
   public getCurrentTime(): number {
     return this.currentTime;
+  }
+
+  public seek(t: number): void {
+    this.playing = false;
+    this.currentTime = Math.min(Math.max(t, 0), this.spec.duration || 1);
+    this.dirty.clear();
+    this.applyAt(this.currentTime);
+    this.updatePlayheadDOM();
+  }
+
+  public setPlaying(playing: boolean): void {
+    if (playing && !this.playing) {
+      if (this.currentTime >= (this.spec.duration || 1) - 1e-6) this.currentTime = 0;
+      this.resetPhaseStepper?.();
+    }
+    this.playing = playing;
+    this.updatePlayheadDOM();
   }
 
   public getRig(): ControlRig | null {
@@ -240,8 +315,58 @@ export class MotionAuthorPanel {
     }
   }
 
+  public previewSpec(spec: MotionSpec): void {
+    this.spec = spec;
+    this.revision++;
+    this.playing = false;
+    this.dirty.clear();
+    this.currentTime = Math.min(this.currentTime, spec.duration || 1);
+    this.applyAt(this.currentTime);
+  }
+
+  public replaceSpec(spec: MotionSpec): void {
+    this.spec = structuredClone(spec);
+    this.dirty.clear();
+    this.currentTime = Math.min(this.currentTime, spec.duration || 1);
+    this.revalidate();
+    this.applyAt(this.currentTime);
+    this.render();
+  }
+
+  public get canUndo(): boolean {
+    return this.history.canUndo;
+  }
+
+  public get canRedo(): boolean {
+    return this.history.canRedo;
+  }
+
+  public undo(): boolean {
+    return this.stepHistory('undo');
+  }
+
+  public redo(): boolean {
+    return this.stepHistory('redo');
+  }
+
+  private stepHistory(way: 'undo' | 'redo'): boolean {
+    // An edit made outside the usual path (a new name, say) is a step of its own.
+    this.history.record(this.spec);
+    const spec = way === 'undo' ? this.history.undo() : this.history.redo();
+    if (!spec) return false;
+    this.playing = false;
+    this.replaceSpec(spec);
+    return true;
+  }
+
+  public save(): Promise<void> {
+    return this.saveToProject();
+  }
+
+  /** Opens another clip. To change the one that is open, use `replaceSpec`. */
   public loadSpec(spec: MotionSpec): void {
     this.spec = structuredClone(spec);
+    this.history.reset(this.spec);
     this.currentTime = 0;
     this.dirty.clear();
     this.playing = false;
@@ -364,6 +489,7 @@ export class MotionAuthorPanel {
     this.lastComparison = res.comparison;
     this.disposeGhost();
     this.spec = res.spec;
+    this.history.reset(this.spec);
     this.currentTime = 0;
     this.dirty.clear();
     this.playing = false;
@@ -412,7 +538,9 @@ export class MotionAuthorPanel {
 
   public tick(dt: number): void {
     if (!this.playing || !this.rig) return;
-    const warped = this.phaseStepper?.(dt, this.spec);
+    const loop = Boolean(this.spec.loop) || this.repeat;
+    dt *= this.playbackRate;
+    const warped = this.phaseStepper?.(dt, loop === Boolean(this.spec.loop) ? this.spec : { ...this.spec, loop });
     if (warped) {
       this.currentTime = warped.specTime;
       if (warped.finished) this.playing = false;
@@ -420,7 +548,7 @@ export class MotionAuthorPanel {
       const dur = Math.max(0.05, this.spec.duration || 1);
       let next = this.currentTime + dt;
       if (next >= dur) {
-        if (this.spec.loop) {
+        if (loop) {
           next = next % dur;
         } else {
           next = dur;
@@ -445,6 +573,8 @@ export class MotionAuthorPanel {
   }
 
   private revalidate(): void {
+    this.revision++;
+    this.history.record(this.spec);
     if (!this.rig) return;
     const weaponIk = this.weaponIkProvider?.getOptions() ?? undefined;
     const { report, frames } = runMotion(this.mountedSpec(), this.rig, { diagnostics: false, weaponIk });
@@ -460,6 +590,7 @@ export class MotionAuthorPanel {
       ? this.rig.stance(typeof this.spec.stance === 'string' ? this.spec.stance : 'relaxed')
       : evaluateMotionAt(compiled, clampedT);
     const merged: ControlValues = { ...base };
+    this.weaponSolve = {};
 
     // Live 6-DOF weaponIk & articulated moving-part playback + real-time 2H off-hand slip telemetry
     if (!compiled.errors.length && compiled.weaponIkChannels.length > 0) {
@@ -475,6 +606,7 @@ export class MotionAuthorPanel {
           warmStart: nearestTrackValues(this.ikTrack, clampedT),
         });
         Object.assign(merged, solved.controls);
+        this.weaponSolve[side] = solved;
         if (wt.partPhases) Object.assign(mergedPhases, wt.partPhases);
         if (solved.offHandPosErrorMm !== undefined) {
           slipStatus = { slipMm: solved.offHandPosErrorMm, clamped: solved.offHandClampedControls };
@@ -574,6 +706,8 @@ export class MotionAuthorPanel {
       } else if (isPrimitiveLayer(l)) {
         set.add(Math.round(l.start * 1000) / 1000);
         set.add(Math.round(l.end * 1000) / 1000);
+      } else {
+        for (const k of l.keys) set.add(Math.round(k.t * 1000) / 1000);
       }
     }
     return Array.from(set).sort((a, b) => a - b);
@@ -654,6 +788,11 @@ export class MotionAuthorPanel {
     this.render();
   }
 
+  /** Lets go of the sidebar, so edits made from another tab do not draw over it. */
+  public unmount(): void {
+    this.container = null;
+  }
+
   public render(): void {
     const container = this.container;
     if (!container) return;
@@ -714,6 +853,8 @@ export class MotionAuthorPanel {
         <div class="as-ed-row" style="gap:4px;margin-top:6px;flex-wrap:wrap">
           <button class="as-ed-btn primary" data-author-save style="flex:1">Save to Project</button>
           <button class="as-ed-btn" data-author-bake style="flex:1">Bake to Clips</button>
+          <button class="as-ed-btn" data-author-undo ${this.canUndo ? '' : 'disabled'} title="Undo (Ctrl+Z)">↶</button>
+          <button class="as-ed-btn" data-author-redo ${this.canRedo ? '' : 'disabled'} title="Redo (Ctrl+Shift+Z)">↷</button>
           <button class="as-ed-btn" data-author-snap title="Render 4-view turnaround at current time">Turnaround</button>
         </div>
         <div class="as-ed-row" style="gap:4px;margin-top:4px">
@@ -919,6 +1060,7 @@ export class MotionAuthorPanel {
                     return `
                       <div class="as-ed-row" style="gap:3px;align-items:center;padding:3px 5px;background:#1a202c;border-radius:4px;opacity:${l.mute ? '0.5' : '1'}">
                         <span style="flex:1;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(title)}">${esc(title)}</span>
+                        ${'weaponIk' in l && this.host.onEditWeaponLayer ? `<button class="as-ed-btn" data-author-layer-keys="${idx}" style="padding:1px 4px;font-size:10px" title="Edit these weapon keys in the FPS Lab">Keys</button>` : ''}
                         <button class="as-ed-btn" data-author-layer-mode="${idx}" style="padding:1px 4px;font-size:10px" title="Toggle set/add">${mode}</button>
                         <button class="as-ed-btn ${l.mute ? 'active' : ''}" data-author-layer-mute="${idx}" style="padding:1px 4px;font-size:10px" title="Mute">M</button>
                         <button class="as-ed-btn" data-author-layer-up="${idx}" ${idx === 0 ? 'disabled' : ''} style="padding:1px 4px;font-size:10px">↑</button>
@@ -976,6 +1118,11 @@ export class MotionAuthorPanel {
     container.querySelector<HTMLButtonElement>('[data-author-bake]')?.addEventListener('click', () => {
       void this.bakeToClip();
     });
+    container.querySelector<HTMLButtonElement>('[data-author-undo]')?.addEventListener('click', () => this.undo());
+    container.querySelector<HTMLButtonElement>('[data-author-redo]')?.addEventListener('click', () => this.redo());
+    container.querySelectorAll<HTMLButtonElement>('[data-author-layer-keys]').forEach((btn) => {
+      btn.addEventListener('click', () => this.host.onEditWeaponLayer?.(Number(btn.dataset.authorLayerKeys)));
+    });
     container.querySelector<HTMLButtonElement>('[data-author-snap]')?.addEventListener('click', () => {
       this.takeTurnaroundSnapshot();
     });
@@ -1024,11 +1171,7 @@ export class MotionAuthorPanel {
 
     // Playhead
     container.querySelector<HTMLButtonElement>('[data-author-play]')?.addEventListener('click', () => {
-      this.playing = !this.playing;
-      if (this.playing && this.currentTime >= (this.spec.duration || 1)) {
-        this.currentTime = 0;
-      }
-      this.updatePlayheadDOM();
+      this.setPlaying(!this.playing);
     });
     container.querySelector<HTMLInputElement>('[data-author-scrub]')?.addEventListener('input', (ev) => {
       this.playing = false;

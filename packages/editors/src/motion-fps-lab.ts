@@ -77,6 +77,9 @@ import {
   type WeaponRigSpec,
 } from '@asset-studio/motion';
 
+import type { MotionSpecSession } from './motion-author-panel.js';
+import { WeaponKeysPanel } from './motion-weapon-keys.js';
+
 export type FpsViewportMode = 'off' | 'pip' | 'split' | 'fullscreen';
 
 export interface LoadWeaponOptions {
@@ -104,6 +107,8 @@ export interface MotionFpsLabHost {
   getControlRig: () => ControlRig | null;
   getActiveSpec: () => MotionSpec | null;
   setActiveSpec: (spec: MotionSpec) => void;
+  /** The open spec with its playhead and undo steps, for the weapon key editor. */
+  getSession: () => MotionSpecSession;
   getCurrentTime: () => number;
   applyAuthorControls: (patch: Partial<ControlValues>, keyframe?: boolean) => void;
   getCurrentAuthorValues: () => ControlValues | null;
@@ -184,8 +189,21 @@ export class MotionFpsLab {
   public lastValidation: FpsValidationReport | null = null;
   private phaseWarpPlayhead = 0;
 
+  public readonly weaponKeys: WeaponKeysPanel;
+  /** The first-person picture in viewport pixels, as last drawn. */
+  private lensRect: { x: number; y: number; w: number; h: number } | null = null;
+
   constructor(host: MotionFpsLabHost) {
     this.host = host;
+    this.weaponKeys = new WeaponKeysPanel({
+      session: () => this.host.getSession(),
+      camera: () => this.cameraConfig,
+      weapon: () => this.heldWeapon(),
+      lensRect: () => (this.viewportMode === 'off' ? null : this.lensRect),
+      openLens: () => this.setViewportMode('split'),
+      onStatus: (msg) => this.host.onStatus(msg),
+      onRefreshUI: () => this.host.onRefreshUI(),
+    });
     this.hudCanvas = document.createElement('canvas');
     this.hudCanvas.style.cssText =
       'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5;display:none;';
@@ -390,6 +408,23 @@ export class MotionFpsLab {
     this.weaponGizmo = createWeaponRigGizmo(gizmoRig);
     this.weaponGizmo.update(gizmoRig, this.movingPartPhases);
     this.mountedPropObject.add(this.weaponGizmo.group);
+  }
+
+  /** What the weapon key editor needs to know about the mounted weapon. */
+  private heldWeapon(): ReturnType<ConstructorParameters<typeof WeaponKeysPanel>[0]['weapon']> {
+    const aim = this.explicitAimFrame ?? this.activeWeaponRig?.aim;
+    const recipe = this.gripRecipeId;
+    const scale = socketScale(this.explicitSocket ?? this.activeWeaponRig?.socket);
+    const length = aim ? new THREE.Vector3(...aim.muzzle).distanceTo(new THREE.Vector3(...aim.origin)) * scale : this.propConfig.lengthM;
+    const parts = this.activeWeaponRig?.parts ?? {};
+    const movingParts = this.activeWeaponRig?.movingParts ?? {};
+    return {
+      hand: this.propConfig.hand,
+      archetype: /pistol/.test(recipe) ? 'pistol' : /rifle|longarm/.test(recipe) ? 'rifle' : 'melee',
+      lengthM: length > 0.05 ? length : 0.6,
+      movingParts,
+      gripParts: [...new Set([...Object.keys(parts).filter((p) => p !== 'custom'), ...Object.keys(parts.custom ?? {}), ...Object.keys(movingParts)])],
+    };
   }
 
   public getWeaponIkOptions(): Omit<SolveWeaponCameraSpaceOptions, 'warmStart'> | null {
@@ -806,6 +841,7 @@ export class MotionFpsLab {
     viewportW: number,
     viewportH: number,
   ): void {
+    this.weaponKeys.tick();
     const w = Math.max(1, Math.floor(viewportW));
     const h = Math.max(1, Math.floor(viewportH));
     // Keep renderer logical size in exact sync with viewport CSS pixels so scissor/viewport
@@ -945,6 +981,7 @@ export class MotionFpsLab {
       renderer.setScissorTest(false);
     }
 
+    this.lensRect = fpsRect;
     this.drawHudOverlay(w, h, fpsRect, rig, eyeWorld);
   }
 
@@ -1010,6 +1047,8 @@ export class MotionFpsLab {
       ctx.stroke();
       ctx.restore();
     }
+
+    this.weaponKeys.draw(ctx, rect);
 
     // Center crosshair reticle
     if (this.cameraConfig.crosshair) {
@@ -1419,7 +1458,12 @@ export class MotionFpsLab {
       </div>
 
       <div class="as-ed-section">
-        <div class="as-ed-section-title">2. Held Weapon / Prop, Auto-Seat &amp; Contact Grip</div>
+        <div class="as-ed-section-title">2. Weapon Keys</div>
+        <div data-fps-weapon-keys></div>
+      </div>
+
+      <div class="as-ed-section">
+        <div class="as-ed-section-title">3. Held Weapon / Prop, Auto-Seat &amp; Contact Grip</div>
         <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;margin-bottom:6px;">
           <select class="as-ed-select" data-fps-prop style="flex:1;">
             ${(['none', 'sword', 'pistol', 'rifle', 'axe', 'dagger'] as FpsPropPresetId[])
@@ -1508,7 +1552,7 @@ export class MotionFpsLab {
       </div>
 
       <div class="as-ed-section">
-        <div class="as-ed-section-title">3. Camera-Space Aim &amp; FPS Staging</div>
+        <div class="as-ed-section-title">4. Camera-Space Aim &amp; FPS Staging</div>
         <div class="as-ed-row" style="gap:4px;margin-bottom:4px;">
           <button type="button" class="as-ed-btn ${this.aimHand === 'R' ? 'active' : ''}" data-fps-aim-hand="R" style="font-size:11px;padding:2px 8px;">Right Hand</button>
           <button type="button" class="as-ed-btn ${this.aimHand === 'L' ? 'active' : ''}" data-fps-aim-hand="L" style="font-size:11px;padding:2px 8px;">Left Hand</button>
@@ -1534,7 +1578,7 @@ export class MotionFpsLab {
       </div>
 
       <div class="as-ed-section">
-        <div class="as-ed-section-title">4. Hand Grip Presets &amp; Trigger Finger</div>
+        <div class="as-ed-section-title">5. Hand Grip Presets &amp; Trigger Finger</div>
         <div class="as-ed-row" style="gap:4px;margin-bottom:5px;">
           <button type="button" class="as-ed-btn ${this.gripHand === 'R' ? 'active' : ''}" data-fps-grip-hand="R" style="font-size:11px;padding:2px 8px;">Right</button>
           <button type="button" class="as-ed-btn ${this.gripHand === 'L' ? 'active' : ''}" data-fps-grip-hand="L" style="font-size:11px;padding:2px 8px;">Left</button>
@@ -1546,7 +1590,7 @@ export class MotionFpsLab {
       </div>
 
       <div class="as-ed-section">
-        <div class="as-ed-section-title">5. Phase Marks, Cues &amp; Warped Playback</div>
+        <div class="as-ed-section-title">6. Phase Marks, Cues &amp; Warped Playback</div>
         ${markRow('start', 'Start')}
         ${markRow('strike', 'Strike')}
         ${markRow('recover', 'Recover')}
@@ -1572,6 +1616,7 @@ export class MotionFpsLab {
       </div>
     `;
 
+    this.weaponKeys.render(containerEl.querySelector<HTMLElement>('[data-fps-weapon-keys]')!);
     this.bindPanelEvents(containerEl);
   }
 
@@ -1840,6 +1885,7 @@ export class MotionFpsLab {
   }
 
   public dispose(): void {
+    this.weaponKeys.dispose();
     this.detachProp();
     this.hudCanvas.remove();
   }

@@ -179,6 +179,25 @@
   font-size: 12px;
 }
 
+/* The motion editor's panels lay a row's controls side by side. */
+.as-motion-sidebar .as-ed-row {
+  flex-direction: row;
+  align-items: center;
+}
+
+.as-motion-sidebar .as-ed-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.as-motion-sidebar .as-ed-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .as-ed-label {
   color: #cbd5e1;
 }

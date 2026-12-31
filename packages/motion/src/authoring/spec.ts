@@ -116,12 +116,12 @@ export interface WeaponIkKey {
   /**
    * Where the weapon aim axis (barrel/blade) points:
    * - `[yawDeg, pitchDeg]` or `[yawDeg, pitchDeg, rollDeg]`: angles relative to camera forward
-   *   (`+yaw` = right, `+pitch` = up, `+roll` = clockwise). Use this for anything held at the hip, muzzle low:
+   *   (`+yaw` = right, `+pitch` = up, `+roll` = top tips left). Use this for anything held at the hip, muzzle low:
    *   `[3, -13]` for a long gun. Shots are raycasts, so the gun only has to point vaguely ahead.
    * - `'crosshair'`: aim directly at the center crosshair convergence point. For aimed-down-sights poses only.
    */
   aim?: 'crosshair' | [number, number] | [number, number, number];
-  /** Weapon roll around its aim axis in degrees (`0` = upright). */
+  /** Weapon roll around its aim axis in degrees (`0` = upright, `+` tips its top to the player's left). */
   rollDeg?: number;
   /**
    * Semantic leading feature for melee/firearm orientation:
