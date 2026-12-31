@@ -1,0 +1,29 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_take",
+  "name": "Villager_Take",
+  "duration": 4,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 4,
+      "text": "A person stands still, reaches out with the right hand to take a small object that somebody in front of them holds out, and draws the hand back to the belly with it."
+    }
+  ],
+  "rootPath": [
+    {
+      "t": 0,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    },
+    {
+      "t": 4,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    }
+  ]
+}

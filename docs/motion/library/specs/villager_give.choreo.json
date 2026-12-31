@@ -1,0 +1,29 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_give",
+  "name": "Villager_Give",
+  "duration": 4,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 4,
+      "text": "A person stands still and hands a small object to somebody in front of them: they hold it out with the right hand at the height of the chest, wait for a moment, let go and lower the arm to their side."
+    }
+  ],
+  "rootPath": [
+    {
+      "t": 0,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    },
+    {
+      "t": 4,
+      "x": 0,
+      "z": 0,
+      "yawDeg": 0
+    }
+  ]
+}

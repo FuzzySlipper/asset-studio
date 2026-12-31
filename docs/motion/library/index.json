@@ -1,6 +1,6 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "updatedAt": "2026-12-31",
   "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
@@ -1090,6 +1090,66 @@
         "path": "docs/motion/specs/hands/signal.hand.json"
       },
       "tags": ["hands", "fingers", "gesture", "overlay"]
+    },
+    {
+      "id": "villager.give",
+      "label": "Handing Something Over With the Right Hand (Kimodo SOMA-77)",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.2,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_give.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 2, prompt \"A person stands still and hands a small object to somebody in front of them: they hold it out with the right hand at the height of the chest, wait for a moment, let go and lower the arm to their side.\" (villager_give.choreo.json). Frames 16 to 112, cut with cut_seed.py part --stands. It begins with the thing held before the belly and ends with an empty hand at the side. The hand is furthest out, some 0.55 m ahead of the feet and 1.0 m high, from 0.25 to 0.55 of it. It goes with villager.take, which has the same length: the thing changes hands in the middle of both.",
+      "tags": [
+        "villager",
+        "social",
+        "handover",
+        "give",
+        "kimodo"
+      ]
+    },
+    {
+      "id": "villager.take",
+      "label": "Taking Something That Is Held Out With the Right Hand (Kimodo SOMA-77)",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.2,
+      "loop": false,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_take.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 3, prompt \"A person stands still, reaches out with the right hand to take a small object that somebody in front of them holds out, and draws the hand back to the belly with it.\" (villager_take.choreo.json). Frames 5 to 101, cut with cut_seed.py part --stands. It begins with an empty hand at the side and ends with the thing held before the belly. The hand is out, some 0.6 m ahead of the feet and 1.1 m high, in the middle of it. It goes with villager.give, which has the same length: the thing changes hands in the middle of both.",
+      "tags": [
+        "villager",
+        "social",
+        "handover",
+        "take",
+        "kimodo"
+      ]
     }
   ]
 }
