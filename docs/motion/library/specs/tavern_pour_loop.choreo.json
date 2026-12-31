@@ -1,0 +1,23 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "tavern_pour_loop",
+  "name": "Tavern_Pour_Loop",
+  "duration": 2.8,
+  "fps": 30,
+  "loop": true,
+  "stationId": "workbench_standing",
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 2.8,
+      "text": "A tavern keeper stands upright behind a waist-high wooden counter, holding a mug steady on the counter with their left hand while tilting a pitcher with their right hand to pour a drink smoothly and then setting the pitcher back down."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 2.8, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ],
+  "endEffectorPins": [
+    { "t": 1.4, "joint": "LeftHand", "position": [-0.12, 0.94, 0.50], "contactId": "work_left" }
+  ]
+}

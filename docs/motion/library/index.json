@@ -1,0 +1,695 @@
+{
+  "schema": "motion-seed-library/1",
+  "version": "1.0.0",
+  "updatedAt": "2026-12-31",
+  "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every entry references repo-local declarative specs or curated public capture recipes (zero hardcoded sibling paths or large binaries) and is validated by `studio motion library verify`.",
+  "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
+  "stations": [
+    {
+      "id": "anvil_work",
+      "label": "Blacksmith Anvil",
+      "path": "docs/motion/specs/foundry/station-anvil_work.json",
+      "workSurfaceHeightM": 0.85,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "props": { "R": "hammer", "L": "tongs" },
+      "description": "Standing smithing station with 0.85 m anvil top, stump blockout, hot iron billet, and windup/impact/recovery interrupt windows.",
+      "tags": ["blacksmith", "craft", "standing", "dual-prop"]
+    },
+    {
+      "id": "workbench_standing",
+      "label": "Standing Workbench / Counter",
+      "path": "docs/motion/library/stations/workbench_standing.station.json",
+      "workSurfaceHeightM": 0.90,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "description": "General 0.90 m standing counter for carpentry, alchemy, cooking, tailoring, and tavern/shopkeeping.",
+      "tags": ["carpenter", "tavern", "craft", "shop", "standing"]
+    },
+    {
+      "id": "chair_table",
+      "label": "Chair / Bench Seat",
+      "path": "docs/motion/library/stations/chair_table.station.json",
+      "workSurfaceHeightM": 0.45,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "description": "Standard 0.45 m seated station supporting front/side approach and exit back to stand_neutral.",
+      "tags": ["seated", "tavern", "social", "rest"]
+    },
+    {
+      "id": "crate_2h",
+      "label": "Two-Hand Crate Pickup / Drop",
+      "path": "docs/motion/library/stations/crate_2h.station.json",
+      "workSurfaceHeightM": 0.36,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_carry_2h",
+      "description": "Waist-to-ground crate pickup/set-down anchored to the stand_carry_2h two-hand carry hub.",
+      "tags": ["carry", "labor", "hauling", "two-hand"]
+    }
+  ],
+  "packs": [
+    {
+      "id": "blacksmith",
+      "label": "Village Blacksmith Pack (Offline-Ready)",
+      "path": "docs/motion/specs/packs/blacksmith.pack.json",
+      "offlineReady": true,
+      "clipCount": 6,
+      "station": "anvil_work",
+      "description": "Complete offline-ready village blacksmith state machine (forge_in, forge_strike loop, forge_ack, forge_out, standing_idle, walk) with auto-fitted hammer + tongs, tool-orientation IK, strict humanoid & 6-check prop audit, and stitched work cycle sequence.",
+      "tags": ["blacksmith", "craft", "offline-ready", "village"]
+    },
+    {
+      "id": "blacksmith_live",
+      "label": "Village Blacksmith Pack (Hybrid Kimodo + GVHMR Capture)",
+      "path": "docs/motion/specs/packs/blacksmith_live.pack.json",
+      "offlineReady": false,
+      "clipCount": 5,
+      "station": "anvil_work",
+      "description": "Hybrid GPU-powered blacksmith pack combining GVHMR video capture seed + pose-chained Kimodo _in/_out/interrupt clips via dependsOn + endPoseFromClip/startPoseFromClip.",
+      "tags": ["blacksmith", "kimodo", "capture", "hybrid"]
+    },
+    {
+      "id": "villager_social",
+      "label": "Baseline Villager Social & Locomotion Pack (Offline-Ready)",
+      "path": "docs/motion/specs/packs/villager_social.pack.json",
+      "offlineReady": true,
+      "clipCount": 8,
+      "description": "Reusable civilian baseline pack (standing_idle, idle_breathe, walk, dialogue_listen_attentive, nod, wave, shrug, point) ready to bake onto any Parahuman body across projects.",
+      "tags": ["villager", "social", "locomotion", "offline-ready", "baseline"]
+    },
+    {
+      "id": "carpenter",
+      "label": "Village Carpenter Pack (Template)",
+      "path": "docs/motion/specs/packs/carpenter.pack.json",
+      "offlineReady": false,
+      "clipCount": 4,
+      "station": "workbench_standing",
+      "description": "Starter workbench profession pack combining the Kimodo carpenter_saw_loop seed with reusable offline idle, walk, and attentive listening seeds.",
+      "tags": ["carpenter", "craft", "workbench", "template"]
+    }
+  ],
+  "seeds": [
+    {
+      "id": "blacksmith.forge_strike_loop",
+      "label": "Blacksmith Forge Strike Loop (Two-Beat Upright)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.333,
+      "loop": true,
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/foundry/blacksmith_forge_strike.motion.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.22,
+        "pinFeet": true,
+        "lockPropFingers": true,
+        "handPins": [
+          "R@0.00:0.04,0.88,0.54|plane=vertical|pw=0|ow=0.90|in=0.00|hold=1.50|out=0.00",
+          "R@0.50:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.24|hold=0.03|out=0.22",
+          "R@1.00:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.24|hold=0.03|out=0.22",
+          "L@0.00:-0.05,0.885,0.54|tip=tip|shaft=to-target|in=0.00|hold=1.50|out=0.00"
+        ]
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true,
+        "impactTimesSec": [0.5, 1.0],
+        "auditProps": true
+      },
+      "captureNotes": "Athletic upright split stance calibrated to the 0.85 m anvil_work station. Two rhythmic strikes at 0.50s (heavy) and 1.00s (planish) with continuous vertical swing plane and zero anvil clipping.",
+      "tags": ["blacksmith", "hammer", "tongs", "anvil", "loop", "craft"]
+    },
+    {
+      "id": "blacksmith.forge_in",
+      "label": "Blacksmith Forge Entry (stand_neutral -> Ready)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.2,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/blacksmith_forge_in.motion.json"
+      },
+      "recommendedFinish": {
+        "hubIn": "stand_neutral",
+        "pinFeet": true,
+        "lockPropFingers": true,
+        "handPins": [
+          "L@0.80:-0.05,0.885,0.54|tip=tip|shaft=to-target|in=0.35|hold=0.60|out=0.00"
+        ]
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "auditProps": false
+      },
+      "captureNotes": "Matches t=0.0 stance of blacksmith.forge_strike_loop so forge_in -> forge_strike blends seamlessly.",
+      "tags": ["blacksmith", "transition", "in", "anvil", "craft"]
+    },
+    {
+      "id": "blacksmith.forge_ack",
+      "label": "Blacksmith Forge Customer Interrupt Ack",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.8,
+      "loop": false,
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/blacksmith_forge_ack.motion.json"
+      },
+      "recommendedFinish": {
+        "pinFeet": true,
+        "lockPropFingers": true,
+        "handPins": [
+          "L@0.00:-0.05,0.885,0.54|tip=tip|shaft=to-target|in=0.00|hold=2.00|out=0.00"
+        ]
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "auditProps": false
+      },
+      "captureNotes": "Commit-then-ack station interruption: pauses hammer low, turns head/shoulders toward customer with a polite nod, then settles back to ready forge poise.",
+      "tags": ["blacksmith", "interrupt", "social", "anvil", "craft"]
+    },
+    {
+      "id": "blacksmith.forge_out",
+      "label": "Blacksmith Forge Exit (Ready -> stand_neutral)",
+      "category": "craft",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.2,
+      "loop": false,
+      "hubOut": "stand_neutral",
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/blacksmith_forge_out.motion.json"
+      },
+      "recommendedFinish": {
+        "hubOut": "stand_neutral",
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "auditProps": false
+      },
+      "captureNotes": "Exits cleanly from anvil forging ready poise back into canonical stand_neutral so NPCs can transition straight into walk or dialogue.",
+      "tags": ["blacksmith", "transition", "out", "anvil", "craft"]
+    },
+    {
+      "id": "blacksmith.mohkon_hammer_capture",
+      "label": "Blacksmith Hammering Loop (GVHMR Video Capture Recipe)",
+      "category": "craft",
+      "quality": "verified",
+      "offlineReady": false,
+      "posture": "hunched",
+      "durationSec": 5.5,
+      "loop": true,
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "capture_recipe",
+        "videoUrl": "https://upload.wikimedia.org/wikipedia/commons/transcoded/9/9e/Blacksmith_at_M%C3%B6hk%C3%B6n_ruukki.webm/Blacksmith_at_M%C3%B6hk%C3%B6n_ruukki.webm.480p.vp9.webm",
+        "license": "CC-BY-SA-4.0",
+        "attribution": "Wikimedia Commons — Blacksmith at Möhkön ruukki",
+        "startSec": 3.5,
+        "endSec": 9.0,
+        "fps": 30,
+        "staticCam": true,
+        "smoothHz": 8.0,
+        "alignFacing": "+Z",
+        "yawOffsetDeg": 0
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.25,
+        "pinFeet": true,
+        "lockPropFingers": true,
+        "rootOffset": [0, 0, -0.06],
+        "handPins": [
+          "R@1.00:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|plane=vertical|in=0.22|hold=0.04|out=0.22",
+          "R@2.70:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|plane=vertical|in=0.22|hold=0.04|out=0.22",
+          "R@4.35:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|plane=vertical|in=0.22|hold=0.04|out=0.22",
+          "L@0.00:0.02,0.87,0.54|tip=tip|shaft=to-target|in=0.05|hold=5.40|out=0.05"
+        ]
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true,
+        "impactTimesSec": [1.0, 2.7, 4.35],
+        "auditProps": true
+      },
+      "captureNotes": "Proven live on Colab T4 (165 frames in 1m52s) with 0.0 deg hammer faceErr, 0.0 deg shaftPitch, 24.4 cm headClr, and 7.6 deg tongs aimErr. Caveat: the real Möhkön anvil stump sits lower than 85 cm, so the performer bends ~35 deg forward; replace with an upright tripod take following CAPTURE_GUIDE.md for tall NPC posture.",
+      "verifiedMetrics": {
+        "faceErrDeg": 0.0,
+        "shaftPitchDeg": 0.0,
+        "headClearanceCm": 24.4,
+        "tongsAimErrDeg": 7.6,
+        "stationClipMm": 0.0
+      },
+      "tags": ["blacksmith", "gvhmr", "capture", "video", "hammer", "tongs", "loop"]
+    },
+    {
+      "id": "blacksmith.kimodo_hammer_in",
+      "label": "Blacksmith Hammer In (Kimodo Choreo)",
+      "category": "craft",
+      "quality": "verified",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 1.4,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/specs/foundry/blacksmith_hammer_in.choreo.json"
+      },
+      "recommendedFinish": {
+        "hubIn": "stand_neutral",
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "tags": ["blacksmith", "kimodo", "transition", "in", "anvil"]
+    },
+    {
+      "id": "blacksmith.kimodo_hammer_loop_a",
+      "label": "Blacksmith Hammer Loop A (Kimodo Choreo)",
+      "category": "craft",
+      "quality": "verified",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 1.5,
+      "loop": true,
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/specs/foundry/blacksmith_hammer_loop_a.choreo.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.25,
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "tags": ["blacksmith", "kimodo", "loop", "anvil"]
+    },
+    {
+      "id": "blacksmith.kimodo_hammer_loop_b",
+      "label": "Blacksmith Hammer Loop B — Inspect & Planish (Kimodo Choreo)",
+      "category": "craft",
+      "quality": "verified",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 2.4,
+      "loop": true,
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/specs/foundry/blacksmith_hammer_loop_b.choreo.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "tags": ["blacksmith", "kimodo", "loop", "variation", "anvil"]
+    },
+    {
+      "id": "blacksmith.kimodo_hammer_out",
+      "label": "Blacksmith Hammer Out (Kimodo Choreo)",
+      "category": "craft",
+      "quality": "verified",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 1.4,
+      "loop": false,
+      "hubOut": "stand_neutral",
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/specs/foundry/blacksmith_hammer_out.choreo.json"
+      },
+      "recommendedFinish": {
+        "hubOut": "stand_neutral",
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "tags": ["blacksmith", "kimodo", "transition", "out", "anvil"]
+    },
+    {
+      "id": "blacksmith.kimodo_interrupt_ack",
+      "label": "Blacksmith Interrupt Ack (Kimodo Choreo)",
+      "category": "craft",
+      "quality": "verified",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 2.2,
+      "loop": false,
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/specs/foundry/blacksmith_interrupt_ack.choreo.json"
+      },
+      "recommendedFinish": {
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "tags": ["blacksmith", "kimodo", "interrupt", "social", "anvil"]
+    },
+    {
+      "id": "villager.standing_idle",
+      "label": "Standing Neutral Idle Loop",
+      "category": "idle",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 8.0,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/standing-idle.motion.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "tags": ["villager", "idle", "loop", "baseline", "stand_neutral"]
+    },
+    {
+      "id": "villager.idle_breathe",
+      "label": "Compact Idle Breathe Loop",
+      "category": "idle",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 4.0,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/idle-breathe.motion.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "tags": ["villager", "idle", "breathe", "loop", "baseline"]
+    },
+    {
+      "id": "villager.walk_loop",
+      "label": "Relaxed Village Walk Cycle",
+      "category": "locomotion",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.2,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/village_walk_loop.motion.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.08,
+        "loopTravel": "in_place",
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "tags": ["villager", "walk", "locomotion", "loop", "baseline"]
+    },
+    {
+      "id": "villager.dialogue_listen_attentive",
+      "label": "Dialogue Attentive Listening Loop",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.2,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/dialogue_listen_attentive.motion.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "tags": ["villager", "dialogue", "social", "listen", "loop"]
+    },
+    {
+      "id": "villager.dialogue_talk_explain",
+      "label": "Dialogue Talk & Explain Loop (Kimodo Choreo)",
+      "category": "social",
+      "quality": "verified",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 3.0,
+      "loop": true,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/specs/foundry/dialogue_talk_explain_a.choreo.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "tags": ["villager", "dialogue", "social", "kimodo", "loop"]
+    },
+    {
+      "id": "villager.nod",
+      "label": "Social Affirming Nod",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.6,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/nod.motion.json"
+      },
+      "recommendedFinish": { "pinFeet": true },
+      "recommendedAudit": { "strictHumanoid": true },
+      "tags": ["villager", "social", "gesture", "nod"]
+    },
+    {
+      "id": "villager.wave",
+      "label": "Friendly Greeting Wave",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 3.0,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/wave.motion.json"
+      },
+      "recommendedFinish": { "pinFeet": true },
+      "recommendedAudit": { "strictHumanoid": true },
+      "tags": ["villager", "social", "gesture", "greet", "wave"]
+    },
+    {
+      "id": "villager.shrug",
+      "label": "Uncertain / Casual Shrug",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.0,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/shrug.motion.json"
+      },
+      "recommendedFinish": { "pinFeet": true },
+      "recommendedAudit": { "strictHumanoid": true },
+      "tags": ["villager", "social", "gesture", "shrug"]
+    },
+    {
+      "id": "villager.point",
+      "label": "Directional Point Gesture",
+      "category": "social",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.2,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/specs/point.motion.json"
+      },
+      "recommendedFinish": { "pinFeet": true },
+      "recommendedAudit": { "strictHumanoid": true },
+      "tags": ["villager", "social", "gesture", "point"]
+    },
+    {
+      "id": "carry.crate_in",
+      "label": "Two-Hand Crate Pickup (Kimodo Choreo)",
+      "category": "carry",
+      "quality": "verified",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 1.8,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_carry_2h",
+      "station": "crate_2h",
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/specs/foundry/carry_crate_in.choreo.json"
+      },
+      "recommendedFinish": {
+        "hubIn": "stand_neutral",
+        "hubOut": "stand_carry_2h",
+        "pinFeet": true,
+        "propCarry": "box:0.44,0.36,0.38@0,0.18,0.52|grab=0.78|lift=0.94..1.66|carry=0,0.92,0.34|pad=0.035"
+      },
+      "captureNotes": "Verified live with rigid two-hand box-carry solver (propCarry) achieving 0 mm crate grip drift.",
+      "tags": ["carry", "crate", "two-hand", "kimodo", "labor"]
+    },
+    {
+      "id": "carpenter.saw_loop",
+      "label": "Carpenter Workbench Sawing Loop (Template)",
+      "category": "craft",
+      "quality": "template",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 2.4,
+      "loop": true,
+      "station": "workbench_standing",
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/library/specs/carpenter_saw_loop.choreo.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.25,
+        "pinFeet": true
+      },
+      "tags": ["carpenter", "craft", "workbench", "saw", "kimodo", "loop"]
+    },
+    {
+      "id": "tavern.pour_loop",
+      "label": "Tavern Counter Tankard Pour Loop (Template)",
+      "category": "craft",
+      "quality": "template",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 2.8,
+      "loop": true,
+      "station": "workbench_standing",
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/library/specs/tavern_pour_loop.choreo.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.25,
+        "pinFeet": true
+      },
+      "tags": ["tavern", "innkeeper", "craft", "counter", "kimodo", "loop"]
+    },
+    {
+      "id": "villager.broom_sweep_loop",
+      "label": "Village Street Broom Sweeping Loop (Template)",
+      "category": "craft",
+      "quality": "template",
+      "offlineReady": false,
+      "posture": "upright",
+      "durationSec": 2.6,
+      "loop": true,
+      "source": {
+        "kind": "kimodo",
+        "path": "docs/motion/library/specs/broom_sweep_loop.choreo.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "loopBlendSec": 0.28,
+        "pinFeet": true
+      },
+      "tags": ["villager", "chores", "broom", "sweep", "kimodo", "loop"]
+    },
+    {
+      "id": "hand.settle_tool",
+      "label": "Hand Layer — Settle Tool Grip",
+      "category": "hand_layer",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "additive",
+      "source": {
+        "kind": "hand_layer",
+        "path": "docs/motion/specs/hands/settle-tool.hand.json"
+      },
+      "tags": ["hands", "fingers", "tool", "overlay"]
+    },
+    {
+      "id": "hand.signal",
+      "label": "Hand Layer — Quick Finger Signal",
+      "category": "hand_layer",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "additive",
+      "source": {
+        "kind": "hand_layer",
+        "path": "docs/motion/specs/hands/signal.hand.json"
+      },
+      "tags": ["hands", "fingers", "gesture", "overlay"]
+    }
+  ]
+}

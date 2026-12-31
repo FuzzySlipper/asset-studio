@@ -1,0 +1,157 @@
+{
+  "schema": "motion-pack/1",
+  "id": "blacksmith",
+  "version": "1.0.0",
+  "description": "Offline-ready village blacksmith NPC animation pack: entry -> rhythmic two-beat forge strike loop -> customer interrupt acknowledgment -> exit, plus baseline standing idle and walk. Auto-fits hammer & tongs per target character body and enforces strict humanoid + 6-check prop orientation gates.",
+  "rig": "mpfb-123",
+  "fps": 30,
+  "station": "anvil_work",
+  "props": {
+    "hammer": {
+      "preset": "hammer",
+      "hand": "R",
+      "recipe": "axe",
+      "weaponRig": "auto",
+      "role": "strike"
+    },
+    "tongs": {
+      "preset": "tongs",
+      "hand": "L",
+      "recipe": "dagger",
+      "weaponRig": "auto",
+      "role": "hold"
+    }
+  },
+  "clips": [
+    {
+      "id": "forge_in",
+      "name": "Blacksmith_Forge_In",
+      "description": "Enter anvil_work station from stand_neutral with hammer & tongs raised into forging poise.",
+      "source": { "kind": "seed", "seedId": "blacksmith.forge_in" },
+      "props": { "R": "hammer", "L": "tongs" },
+      "finish": {
+        "hubIn": "stand_neutral",
+        "pinFeet": true,
+        "lockPropFingers": true,
+        "handPins": [
+          "L@0.80:-0.05,0.885,0.54|tip=tip|shaft=to-target|in=0.35|hold=0.60|out=0.00"
+        ]
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "auditProps": false
+      }
+    },
+    {
+      "id": "forge_strike",
+      "name": "Blacksmith_Forge_Strike_Loop",
+      "description": "Seamless two-beat upright hammering loop (heavy strike at 0.50s, planish at 1.00s) with vertical swing plane and billet-aligned tongs.",
+      "source": { "kind": "seed", "seedId": "blacksmith.forge_strike_loop" },
+      "props": { "R": "hammer", "L": "tongs" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.22,
+        "pinFeet": true,
+        "lockPropFingers": true,
+        "handPins": [
+          "R@0.00:0.04,0.88,0.54|plane=vertical|pw=0|ow=0.90|in=0.00|hold=1.50|out=0.00",
+          "R@0.50:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.24|hold=0.03|out=0.22",
+          "R@1.00:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|in=0.24|hold=0.03|out=0.22",
+          "L@0.00:-0.05,0.885,0.54|tip=tip|shaft=to-target|in=0.00|hold=1.50|out=0.00"
+        ]
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true,
+        "impactTimesSec": [0.5, 1.0],
+        "auditProps": true
+      },
+      "critique": {
+        "video": true,
+        "loopCycles": 3,
+        "views": "quad-2x2",
+        "size": 480
+      }
+    },
+    {
+      "id": "forge_ack",
+      "name": "Blacksmith_Forge_Ack",
+      "description": "Pause forging to turn toward a customer, nod politely, and settle back to anvil ready stance.",
+      "source": { "kind": "seed", "seedId": "blacksmith.forge_ack" },
+      "props": { "R": "hammer", "L": "tongs" },
+      "finish": {
+        "pinFeet": true,
+        "lockPropFingers": true,
+        "handPins": [
+          "L@0.00:-0.05,0.885,0.54|tip=tip|shaft=to-target|in=0.00|hold=2.00|out=0.00"
+        ]
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "auditProps": false
+      }
+    },
+    {
+      "id": "forge_out",
+      "name": "Blacksmith_Forge_Out",
+      "description": "Lower hammer and tongs safely and return upright to canonical stand_neutral.",
+      "source": { "kind": "seed", "seedId": "blacksmith.forge_out" },
+      "props": { "R": "hammer", "L": "tongs" },
+      "finish": {
+        "hubOut": "stand_neutral",
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "auditProps": false
+      }
+    },
+    {
+      "id": "standing_idle",
+      "name": "Blacksmith_Standing_Idle",
+      "description": "Relaxed off-station standing neutral idle loop.",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.standing_idle" },
+      "finish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "walk",
+      "name": "Blacksmith_Walk",
+      "description": "Off-station village walk cycle for approaching and leaving the smithy.",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.08,
+        "loopTravel": "in_place",
+        "pinFeet": false
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    }
+  ],
+  "sequences": [
+    {
+      "id": "work_cycle",
+      "name": "Blacksmith_Work_Cycle",
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "segments": [
+        { "clip": "Blacksmith_Forge_In", "loops": 1, "blendSec": 0.0, "rootAlign": "in_place" },
+        { "clip": "Blacksmith_Forge_Strike_Loop", "loops": 2, "blendSec": 0.16, "rootAlign": "in_place" },
+        { "clip": "Blacksmith_Forge_Ack", "loops": 1, "blendSec": 0.16, "rootAlign": "in_place" },
+        { "clip": "Blacksmith_Forge_Out", "loops": 1, "blendSec": 0.16, "rootAlign": "in_place" }
+      ]
+    }
+  ]
+}

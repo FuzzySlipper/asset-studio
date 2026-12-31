@@ -1,0 +1,25 @@
+{
+  "schema": "station-spec/1",
+  "id": "crate_2h",
+  "label": "Two-Hand Crate Pickup / Drop",
+  "description": "Waist-to-ground crate pickup/set-down anchored to stand_carry_2h.",
+  "standOrigin": [0, 0, 0],
+  "hubIn": "stand_neutral",
+  "hubOut": "stand_carry_2h",
+  "workSurface": {
+    "center": [0, 0.36, 0.52],
+    "size": [0.44, 0.36, 0.38],
+    "normal": [0, 1, 0],
+    "label": "Crate Top"
+  },
+  "proxies": [
+    { "id": "crate", "shape": "box", "center": [0, 0.18, 0.52], "size": [0.44, 0.36, 0.38], "color": "#b45309", "label": "Supply Crate" }
+  ],
+  "objectLocalContacts": [
+    { "id": "handle_l", "bodyPart": "hand_l", "position": [0.22, 0.24, 0.52], "normal": [1, 0, 0], "radiusM": 0.04, "phase": "grab" },
+    { "id": "handle_r", "bodyPart": "hand_r", "position": [-0.22, 0.24, 0.52], "normal": [-1, 0, 0], "radiusM": 0.04, "phase": "grab" }
+  ],
+  "validExits": [
+    { "id": "carry_out", "hubOut": "stand_carry_2h", "yawDeg": 0, "clearanceM": 0.5 }
+  ]
+}

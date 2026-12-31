@@ -59,7 +59,7 @@ describe.skipIf(!hasPacks)('contact-driven weapon auto-seat & hand grip solver',
     });
     human.root.updateMatrixWorld(true);
     rig = createParahumanControlRig(human);
-  });
+  }, 60000);
 
   it('refines a scaled authored grip against the whole hand without mutating the bind pose', () => {
     const sword = buildFpsWeaponProxy(defaultFpsPropConfig('sword'));

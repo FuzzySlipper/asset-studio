@@ -1,0 +1,24 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "carpenter_saw_loop",
+  "name": "Carpenter_Saw_Loop",
+  "duration": 2.4,
+  "fps": 30,
+  "loop": true,
+  "stationId": "workbench_standing",
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 2.4,
+      "text": "A carpenter stands upright in a grounded split stance beside a waist-high wooden workbench, holding a plank steady with their left hand flat on the bench while their right hand pushes and pulls a hand saw back and forth in steady rhythmic strokes."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 2.4, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ],
+  "endEffectorPins": [
+    { "t": 0.6, "joint": "LeftHand", "position": [-0.14, 0.93, 0.50], "contactId": "work_left" },
+    { "t": 1.8, "joint": "LeftHand", "position": [-0.14, 0.93, 0.50], "contactId": "work_left" }
+  ]
+}

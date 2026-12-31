@@ -1,0 +1,63 @@
+{
+  "schema": "motion-pack/1",
+  "id": "carpenter",
+  "version": "1.0.0",
+  "description": "Template village carpenter pack combining the Kimodo workbench sawing seed with shared offline idle, walk, and attentive listening seeds from the Golden Seed Library.",
+  "rig": "mpfb-123",
+  "fps": 30,
+  "station": "workbench_standing",
+  "props": {
+    "hammer": {
+      "preset": "hammer",
+      "hand": "R",
+      "recipe": "axe",
+      "weaponRig": "auto",
+      "role": "strike"
+    }
+  },
+  "clips": [
+    {
+      "id": "saw_loop",
+      "name": "Carpenter_Saw_Loop",
+      "source": {
+        "kind": "seed",
+        "seedId": "carpenter.saw_loop",
+        "host": "gpu-lab",
+        "seeds": [1, 2, 3, 4]
+      },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.25,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    },
+    {
+      "id": "standing_idle",
+      "name": "Carpenter_Standing_Idle",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.standing_idle" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "listen",
+      "name": "Carpenter_Dialogue_Listen",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.dialogue_listen_attentive" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "walk",
+      "name": "Carpenter_Walk",
+      "station": "none",
+      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
+      "finish": { "loop": true, "loopBlendSec": 0.08, "loopTravel": "in_place", "pinFeet": false },
+      "audit": { "strictHumanoid": true, "loop": true }
+    }
+  ]
+}

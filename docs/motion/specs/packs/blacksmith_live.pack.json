@@ -1,0 +1,161 @@
+{
+  "schema": "motion-pack/1",
+  "id": "blacksmith_live",
+  "version": "1.0.0",
+  "description": "Hybrid GPU blacksmith pack demonstrating GVHMR video capture (Möhkön seed) combined with pose-chained Kimodo entry, exit, and interrupt clips via dependsOn + startPoseFromClip/endPoseFromClip.",
+  "rig": "mpfb-123",
+  "fps": 30,
+  "station": "anvil_work",
+  "props": {
+    "hammer": {
+      "preset": "hammer",
+      "hand": "R",
+      "recipe": "axe",
+      "weaponRig": "auto",
+      "role": "strike"
+    },
+    "tongs": {
+      "preset": "tongs",
+      "hand": "L",
+      "recipe": "dagger",
+      "weaponRig": "auto",
+      "role": "hold"
+    }
+  },
+  "clips": [
+    {
+      "id": "hammer_loop_capture",
+      "name": "Blacksmith_Hammer_Capture_Loop",
+      "description": "GVHMR monocular video capture from the curated Möhkön seed, finished with oriented hammer & tongs pins.",
+      "source": {
+        "kind": "seed",
+        "seedId": "blacksmith.mohkon_hammer_capture",
+        "host": "colab"
+      },
+      "props": { "R": "hammer", "L": "tongs" },
+      "finish": {
+        "loop": true,
+        "loopBlendSec": 0.25,
+        "pinFeet": true,
+        "lockPropFingers": true,
+        "rootOffset": [0, 0, -0.06],
+        "handPins": [
+          "R@1.00:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|plane=vertical|in=0.22|hold=0.04|out=0.22",
+          "R@2.70:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|plane=vertical|in=0.22|hold=0.04|out=0.22",
+          "R@4.35:0.04,0.88,0.54|tip=cuttingEdge|face=down|shaft=horiz|plane=vertical|in=0.22|hold=0.04|out=0.22",
+          "L@0.00:0.02,0.87,0.54|tip=tip|shaft=to-target|in=0.05|hold=5.40|out=0.05"
+        ]
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true,
+        "impactTimesSec": [1.0, 2.7, 4.35],
+        "auditProps": true
+      }
+    },
+    {
+      "id": "hammer_in",
+      "name": "Blacksmith_Hammer_In",
+      "dependsOn": ["hammer_loop_capture"],
+      "description": "Kimodo step-up transition whose final pose is chained directly from frame 0 of hammer_loop_capture.",
+      "source": {
+        "kind": "seed",
+        "seedId": "blacksmith.kimodo_hammer_in",
+        "host": "gpu-lab",
+        "seeds": [1, 2, 3, 4],
+        "endPoseFromClip": "hammer_loop_capture",
+        "endPoseTimeSec": 0.0
+      },
+      "props": { "R": "hammer", "L": "tongs" },
+      "finish": {
+        "hubIn": "stand_neutral",
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "auditProps": true
+      }
+    },
+    {
+      "id": "interrupt_ack",
+      "name": "Blacksmith_Interrupt_Ack",
+      "dependsOn": ["hammer_loop_capture"],
+      "description": "Kimodo customer interruption anchored to hammer_loop_capture ready pose.",
+      "source": {
+        "kind": "seed",
+        "seedId": "blacksmith.kimodo_interrupt_ack",
+        "host": "gpu-lab",
+        "seeds": [1, 2, 3, 4],
+        "startPoseFromClip": "hammer_loop_capture",
+        "startPoseTimeSec": 0.0
+      },
+      "props": { "R": "hammer", "L": "tongs" },
+      "finish": {
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "auditProps": true
+      }
+    },
+    {
+      "id": "hammer_out",
+      "name": "Blacksmith_Hammer_Out",
+      "dependsOn": ["hammer_loop_capture"],
+      "description": "Kimodo step-back exit seeded from hammer_loop_capture and snapped to stand_neutral.",
+      "source": {
+        "kind": "seed",
+        "seedId": "blacksmith.kimodo_hammer_out",
+        "host": "gpu-lab",
+        "seeds": [1, 2, 3, 4],
+        "startPoseFromClip": "hammer_loop_capture",
+        "startPoseTimeSec": 0.0
+      },
+      "props": { "R": "hammer", "L": "tongs" },
+      "finish": {
+        "hubOut": "stand_neutral",
+        "pinFeet": true,
+        "lockPropFingers": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "auditProps": true
+      }
+    },
+    {
+      "id": "dialogue_talk",
+      "name": "Blacksmith_Dialogue_Talk",
+      "station": "none",
+      "source": {
+        "kind": "seed",
+        "seedId": "villager.dialogue_talk_explain",
+        "host": "gpu-lab",
+        "seeds": [1, 2, 3, 4]
+      },
+      "finish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "audit": {
+        "strictHumanoid": true,
+        "loop": true
+      }
+    }
+  ],
+  "sequences": [
+    {
+      "id": "live_chain",
+      "name": "Blacksmith_Live_Chain",
+      "station": "anvil_work",
+      "props": { "R": "hammer", "L": "tongs" },
+      "segments": [
+        { "clip": "Blacksmith_Hammer_In", "loops": 1, "blendSec": 0.0, "rootAlign": "chain" },
+        { "clip": "Blacksmith_Hammer_Capture_Loop", "loops": 2, "blendSec": 0.18, "rootAlign": "in_place" },
+        { "clip": "Blacksmith_Interrupt_Ack", "loops": 1, "blendSec": 0.18, "rootAlign": "in_place" },
+        { "clip": "Blacksmith_Hammer_Out", "loops": 1, "blendSec": 0.18, "rootAlign": "chain" }
+      ]
+    }
+  ]
+}

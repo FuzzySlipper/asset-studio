@@ -27,22 +27,22 @@ function makeSimpleHumanoidRig(): { root: Group; skeleton: Skeleton } {
     return b;
   };
 
-  const pelvis = makeBone('pelvis', root, 0, 0.96, 0);
-  const spine1 = makeBone('spine_01', pelvis, 0, 0.14, 0);
-  const spine2 = makeBone('spine_02', spine1, 0, 0.16, 0);
-  const spine3 = makeBone('spine_03', spine2, 0, 0.18, 0);
+  const pelvis = makeBone('pelvis', root, 0, 0.96, 0.06);
+  const spine1 = makeBone('spine_01', pelvis, 0, 0.12, 0);
+  const spine2 = makeBone('spine_02', spine1, 0, 0.14, 0);
+  const spine3 = makeBone('spine_03', spine2, 0, 0.14, 0);
   const neck = makeBone('neck_01', spine3, 0, 0.12, 0);
   const head = makeBone('head', neck, 0, 0.12, 0);
 
-  const clavR = makeBone('clavicle_r', spine3, -0.06, 0.06, 0);
+  const clavR = makeBone('clavicle_r', spine3, -0.06, 0.05, 0);
   const upperR = makeBone('upperarm_r', clavR, -0.12, 0, 0);
-  const lowerR = makeBone('lowerarm_r', upperR, 0, -0.28, 0);
-  const handR = makeBone('hand_r', lowerR, 0, -0.26, 0);
+  const lowerR = makeBone('lowerarm_r', upperR, 0, -0.31, 0);
+  const handR = makeBone('hand_r', lowerR, 0, -0.27, 0);
 
-  const clavL = makeBone('clavicle_l', spine3, 0.06, 0.06, 0);
+  const clavL = makeBone('clavicle_l', spine3, 0.06, 0.05, 0);
   const upperL = makeBone('upperarm_l', clavL, 0.12, 0, 0);
-  const lowerL = makeBone('lowerarm_l', upperL, 0, -0.28, 0);
-  const handL = makeBone('hand_l', lowerL, 0, -0.26, 0);
+  const lowerL = makeBone('lowerarm_l', upperL, 0, -0.31, 0);
+  const handL = makeBone('hand_l', lowerL, 0, -0.27, 0);
 
   const thighL = makeBone('thigh_l', pelvis, 0.09, -0.06, 0);
   const calfL = makeBone('calf_l', thighL, 0, -0.44, 0);
@@ -118,7 +118,7 @@ function buildSwingClip(handRollDegAtImpact: number, handPitchDegAtImpact = 90):
   // Arm swings forward-down at t=0.5s (f=15) and lifts up at t=0 & t=1.0s
   for (let i = 0; i < N; i++) {
     const phase = Math.sin((Math.PI * i) / (N - 1)); // 0 at ends, 1 at strike (t=0.5s)
-    pelvisPos.push(0, 0.96, 0);
+    pelvisPos.push(0, 0.96, 0.06);
 
     // Shoulder pitches forward to put hand near anvil front (z~0.35, y~0.95)
     const qUR = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -0.55 - 0.55 * (1 - phase));

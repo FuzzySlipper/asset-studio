@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|library|build-pack|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -100,6 +100,10 @@ func runMotion(args []string) error {
       foot pinning + 2-bone leg IK + exact fitted-sole grounding, soft prop/station arm IK, and twist-helper solve.
   merge <a.glb[=NameA]> <b.glb[=NameB]> ... --out <pack.glb> [--reference-rig char.glb] [--rig mpfb-123] [--fps 30] [--json]
       Combine multiple skeleton-only clip GLBs into one runtime multi-clip pack GLB (+ merged .marks.json).
+  library <list|describe|verify> [--category C] [--quality Q] [--tag T] [--offline] [--json]
+      Browse, inspect, and verify the Golden Motion Seed Library (docs/motion/library/index.json).
+  build-pack <pack.json> --out-dir <dir> [--reference-rig char.glb] [--only id1,id2] [--force] [--dry-run] [--critique] [--critique-sequences] [--host gpu-lab|colab|local] [--json]
+      Run a declarative motion-pack/1 profession manifest end-to-end: auto-fit props, build clips in DAG order with SHA-256 caching, finish, audit, merge, and emit pack-report.json.
   retarget <in.glb> --out <out.glb> [--clip NAME | --clips a,b | --all-clips]
            [--rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
            [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
@@ -138,6 +142,12 @@ func runMotion(args []string) error {
 	}
 	if sub == "physics" {
 		return runMotionPhysics(subArgs)
+	}
+	if sub == "library" {
+		return runMotionLibrary(subArgs)
+	}
+	if sub == "build-pack" {
+		return runMotionBuildPack(subArgs)
 	}
 
 	repoRoot := findRepoRoot()

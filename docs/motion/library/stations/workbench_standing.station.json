@@ -1,0 +1,52 @@
+{
+  "schema": "station-spec/1",
+  "id": "workbench_standing",
+  "label": "Standing Workbench / Counter",
+  "description": "General 0.90 m standing counter for carpentry, alchemy, cooking, tailoring, and shopkeeping.",
+  "standOrigin": [0, 0, 0],
+  "hubIn": "stand_neutral",
+  "hubOut": "stand_neutral",
+  "approachRegion": {
+    "min": [-1.1, 0, -1.1],
+    "max": [1.1, 0, -0.15],
+    "facingDegRange": [-55, 55],
+    "speedMpsRange": [0.3, 1.8]
+  },
+  "slideAxis": { "axis": [1, 0, 0], "minM": -0.6, "maxM": 0.6 },
+  "pivotRangeDeg": [-30, 30],
+  "workSurface": {
+    "center": [0, 0.90, 0.55],
+    "size": [1.4, 0.06, 0.65],
+    "normal": [0, 1, 0],
+    "label": "Bench Top"
+  },
+  "proxies": [
+    { "id": "bench", "shape": "box", "center": [0, 0.45, 0.62], "size": [1.4, 0.90, 0.65], "color": "#78716c", "label": "Workbench" }
+  ],
+  "objectLocalContacts": [
+    {
+      "id": "work_right",
+      "bodyPart": "hand_r",
+      "position": [0.12, 0.94, 0.52],
+      "normal": [0, 1, 0],
+      "radiusM": 0.05,
+      "phase": "work"
+    },
+    {
+      "id": "work_left",
+      "bodyPart": "hand_l",
+      "position": [-0.14, 0.93, 0.50],
+      "normal": [0, 1, 0],
+      "radiusM": 0.05,
+      "phase": "hold"
+    }
+  ],
+  "validExits": [
+    { "id": "step_back", "hubOut": "stand_neutral", "yawDeg": 0, "clearanceM": 0.45 },
+    { "id": "turn_left", "hubOut": "stand_neutral", "yawDeg": 90, "clearanceM": 0.5 },
+    { "id": "turn_right", "hubOut": "stand_neutral", "yawDeg": -90, "clearanceM": 0.5 }
+  ],
+  "interruptPhases": [
+    { "phase": "work", "startNorm": 0.0, "endNorm": 1.0, "policy": "immediate_exit", "allowHeadLookAt": true, "occupiedHands": ["R"] }
+  ]
+}

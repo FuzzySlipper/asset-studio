@@ -1,0 +1,39 @@
+{
+  "schema": "station-spec/1",
+  "id": "chair_table",
+  "label": "Chair / Bench Seat",
+  "description": "Standard 0.45 m seated station supporting side/front approaches and optional table top.",
+  "standOrigin": [0, 0, 0.38],
+  "hubIn": "stand_neutral",
+  "hubOut": "stand_neutral",
+  "approachRegion": {
+    "min": [-0.95, 0, 0.15],
+    "max": [0.95, 0, 1.25],
+    "facingDegRange": [-95, 95],
+    "speedMpsRange": [0.3, 1.7]
+  },
+  "slideAxis": { "axis": [1, 0, 0], "minM": -0.35, "maxM": 0.35 },
+  "pivotRangeDeg": [-20, 20],
+  "workSurface": {
+    "center": [0, 0.45, 0],
+    "size": [0.46, 0.04, 0.44],
+    "normal": [0, 1, 0],
+    "label": "Seat Pan"
+  },
+  "proxies": [
+    { "id": "seat", "shape": "box", "center": [0, 0.43, 0], "size": [0.46, 0.05, 0.44], "color": "#a16207", "label": "Chair Seat" },
+    { "id": "backrest", "shape": "box", "center": [0, 0.72, -0.20], "size": [0.46, 0.54, 0.05], "color": "#854d0e", "label": "Backrest" }
+  ],
+  "objectLocalContacts": [
+    { "id": "pelvis_seat", "bodyPart": "pelvis", "position": [0, 0.49, 0.02], "normal": [0, 1, 0], "radiusM": 0.05, "phase": "seat" }
+  ],
+  "validExits": [
+    { "id": "stand_forward", "hubOut": "stand_neutral", "yawDeg": 0, "clearanceM": 0.5 },
+    { "id": "stand_left", "hubOut": "stand_neutral", "yawDeg": 65, "clearanceM": 0.5 },
+    { "id": "stand_right", "hubOut": "stand_neutral", "yawDeg": -65, "clearanceM": 0.5 }
+  ],
+  "interruptPhases": [
+    { "phase": "approach_before_weight", "startNorm": 0.0, "endNorm": 0.45, "policy": "abort", "allowHeadLookAt": true, "occupiedHands": [] },
+    { "phase": "seated_hold", "startNorm": 0.45, "endNorm": 1.0, "policy": "immediate_exit", "allowHeadLookAt": true, "occupiedHands": [] }
+  ]
+}

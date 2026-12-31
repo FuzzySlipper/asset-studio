@@ -1,0 +1,19 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "broom_sweep_loop",
+  "name": "Broom_Sweep_Loop",
+  "duration": 2.6,
+  "fps": 30,
+  "loop": true,
+  "prompts": [
+    {
+      "start": 0.0,
+      "end": 2.6,
+      "text": "A villager stands upright with planted feet holding a long-handled broom diagonally across their body with both hands, sweeping smoothly from right to left and back in two relaxed rhythmic strokes."
+    }
+  ],
+  "rootPath": [
+    { "t": 0.0, "x": 0.0, "z": 0.0, "yawDeg": 0 },
+    { "t": 2.6, "x": 0.0, "z": 0.0, "yawDeg": 0 }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "dialogue_listen_attentive",
+  "name": "Dialogue_Listen_Attentive",
+  "description": "3.2s seamless upright village NPC attentive listening loop: relaxed standing posture, subtle rhythmic breathing, gentle lateral weight shift, natural listening head tilt and quiet affirming nod, with soft relaxed fingers.",
+  "fps": 30,
+  "duration": 3.2,
+  "loop": true,
+  "marks": {
+    "start": 0.0,
+    "recover": 2.4,
+    "end": 3.2
+  },
+  "events": [
+    { "time": 1.35, "name": "listen_nod" }
+  ],
+  "stance": {
+    "from": "relaxed",
+    "values": {
+      "pelvis.height": 0.0,
+      "pelvis.shift": 0.0,
+      "L.leg.out": 6,
+      "R.leg.out": 6,
+      "L.knee.bend": 4,
+      "R.knee.bend": 4,
+      "spine.bend": 2,
+      "spine.lean": 0,
+      "spine.twist": 0,
+      "head.nod": 2,
+      "head.turn": 0,
+      "head.tilt": 0,
+      "L.arm.raise": 10,
+      "L.arm.direction": 20,
+      "L.elbow.bend": 18,
+      "L.hand.curl": 0.22,
+      "L.hand.spread": -0.05,
+      "L.hand.thumb": 0.25,
+      "R.arm.raise": 10,
+      "R.arm.direction": 20,
+      "R.elbow.bend": 18,
+      "R.hand.curl": 0.22,
+      "R.hand.spread": -0.05,
+      "R.hand.thumb": 0.25
+    }
+  },
+  "layers": [
+    { "track": "pelvis.shift", "mode": "set", "ease": "inOut", "keys": [[0.0, 0.0], [1.0, 0.014], [2.2, -0.012], [3.2, 0.0]] },
+    { "track": "spine.bend", "mode": "set", "ease": "inOut", "keys": [[0.0, 2], [0.8, 3.5], [1.6, 1.5], [2.4, 3.0], [3.2, 2]] },
+    { "track": "spine.lean", "mode": "set", "ease": "inOut", "keys": [[0.0, 0], [1.0, -2.5], [2.2, 2.0], [3.2, 0]] },
+    { "track": "spine.twist", "mode": "set", "ease": "inOut", "keys": [[0.0, 0], [1.2, 3.0], [2.3, -2.5], [3.2, 0]] },
+    { "track": "head.nod", "mode": "set", "ease": "inOut", "keys": [[0.0, 2], [0.95, 0], [1.35, 11], [1.75, 1], [2.4, 4], [3.2, 2]] },
+    { "track": "head.tilt", "mode": "set", "ease": "inOut", "keys": [[0.0, 0], [0.85, 5], [1.8, -3], [2.6, 2], [3.2, 0]] },
+    { "track": "head.turn", "mode": "set", "ease": "inOut", "keys": [[0.0, 0], [1.1, -4], [2.2, 3], [3.2, 0]] },
+    { "track": "L.arm.raise", "mode": "set", "ease": "inOut", "keys": [[0.0, 10], [1.6, 12], [3.2, 10]] },
+    { "track": "R.arm.raise", "mode": "set", "ease": "inOut", "keys": [[0.0, 10], [1.6, 12.5], [3.2, 10]] },
+    { "track": "L.elbow.bend", "mode": "set", "ease": "inOut", "keys": [[0.0, 18], [1.5, 22], [3.2, 18]] },
+    { "track": "R.elbow.bend", "mode": "set", "ease": "inOut", "keys": [[0.0, 18], [1.7, 23], [3.2, 18]] }
+  ]
+}

@@ -293,6 +293,7 @@ function setBoneWorldQuaternion(bone: Bone, worldQ: Quaternion): void {
 export function solveMpfbLimbTwistHelpers(
   bonesByName: ReadonlyMap<string, Bone>,
   restLocalQuats: ReadonlyMap<string, Quaternion>,
+  prevAngles?: Map<string, number>,
 ): void {
   const applyChainTwist = (parentName: string, childName: string, twists: Array<[string, number]>) => {
     const parent = bonesByName.get(parentName);
@@ -311,7 +312,14 @@ export function solveMpfbLimbTwistHelpers(
     const angle =
       2 * Math.atan2(Math.hypot(twistQ.x, twistQ.y, twistQ.z), Math.abs(twistQ.w)) * (twistQ.w < 0 ? -1 : 1);
     const sign = twistQ.x * axis.x + twistQ.y * axis.y + twistQ.z * axis.z >= 0 ? 1 : -1;
-    const signedAngle = angle * sign;
+    let signedAngle = angle * sign;
+    if (prevAngles) {
+      const prev = prevAngles.get(childName);
+      if (prev !== undefined) {
+        signedAngle = prev + wrapAngle(signedAngle - prev);
+      }
+      prevAngles.set(childName, signedAngle);
+    }
 
     for (const [tName, weight] of twists) {
       const tb = bonesByName.get(tName);
@@ -638,22 +646,26 @@ export function solveTwoBoneLimbIk(
   const dist = Math.max(minReach, Math.min(maxReach, rawDist));
   const tDir = toT.clone().divideScalar(rawDist);
 
-  // Determine bend plane normal using current elbow/knee offset, stabilized by optional pole direction
-  // so fast overhead-to-downward swings never cross `tDir` and flip the elbow/knee 180°.
-  const vAC = pC.clone().sub(pA);
+  // Determine bend plane normal using current elbow/knee offset, continuously stabilized by the
+  // optional anatomical pole direction so straight legs/arms and fast overhead swings never snap
+  // discontinuously across a hard threshold.
   let bendHint = vAB.clone().addScaledVector(tDir, -vAB.dot(tDir));
+  const rawBendLen = bendHint.length();
   if (poleHintWorld && poleHintWorld.lengthSq() > 1e-6) {
     const poleProj = poleHintWorld.clone().addScaledVector(tDir, -poleHintWorld.dot(tDir));
     if (poleProj.lengthSq() > 1e-6) {
       poleProj.normalize();
-      if (bendHint.lengthSq() < 1e-4) {
+      if (rawBendLen < 1e-6) {
         bendHint.copy(poleProj);
       } else {
-        bendHint.normalize();
-        // If current bend crossed over into the opposite hemisphere of the anatomical pole, blend back cleanly
-        if (bendHint.dot(poleProj) < 0.15) {
-          bendHint.addScaledVector(poleProj, 1.25).normalize();
-        }
+        bendHint.divideScalar(rawBendLen);
+        const wLen = smoothstep(0.005, 0.055, rawBendLen);
+        const wAlign = smoothstep(-0.15, 0.55, bendHint.dot(poleProj));
+        const wOrig = wLen * wAlign;
+        // Blend smoothly between current bend direction and anatomical pole (no hard if-snap!)
+        bendHint.multiplyScalar(wOrig).addScaledVector(poleProj, 1 - wOrig * 0.65);
+        if (bendHint.lengthSq() < 1e-6) bendHint.copy(poleProj);
+        else bendHint.normalize();
       }
     }
   }
@@ -700,8 +712,6 @@ export function solveTwoBoneLimbIk(
   const newMidW = qMidDelta.clone().multiply(curMidW).normalize();
   setBoneWorldQuaternion(mid, newMidW);
   mid.updateMatrixWorld(true);
-
-  void vAC;
 }
 
 // ── Canonical Hub Pose Evaluator ────────────────────────────────────────────────────────────
@@ -1526,6 +1536,33 @@ export function finishHumanoidClip(
         `rolling-contact foot pin (${soleSurfaceSource} sole, locks L=${footLocksCount.left} R=${footLocksCount.right})`,
       );
     }
+  } else if (!upperBodyOnly && soleSurfaceSource === 'skinned' && hasPelvisPos && pelvisWorldPos.length === frameCount && frameCount >= 2) {
+    // Even when stationary foot pinning is disabled (e.g. in-place treadmill walks or jumps),
+    // align the clip's global lowest skinned sole onto y = 0 so clips baked from one preset
+    // stand cleanly on the floor for any fitted target character height (`referenceRoot`).
+    let globalMinSole = Infinity;
+    for (let f = 0; f < frameCount; f++) {
+      applyFrameToScene(f);
+      for (const s of ['l', 'r'] as const) {
+        const foot = bonesByName.get(`foot_${s}`);
+        if (!foot) continue;
+        const ball = bonesByName.get(`ball_${s}`);
+        const sole = s === 'l' ? soleL : soleR;
+        const fp = foot.getWorldPosition(new Vector3());
+        const fq = foot.getWorldQuaternion(new Quaternion()).multiply(restWorldQ.get(`foot_${s}`)!.clone().invert()).normalize();
+        const bq = ball
+          ? ball.getWorldQuaternion(new Quaternion()).multiply(restWorldQ.get(`ball_${s}`)!.clone().invert()).normalize()
+          : fq.clone();
+        const soleY = fp.y - sole.soleHeight(fq, bq);
+        if (soleY < globalMinSole) globalMinSole = soleY;
+      }
+    }
+    if (Number.isFinite(globalMinSole) && Math.abs(globalMinSole) > 0.002) {
+      for (let f = 0; f < frameCount; f++) {
+        pelvisWorldPos[f].y -= globalMinSole;
+      }
+      notes.push(`global sole grounding (${soleSurfaceSource} sole, shift=${(-globalMinSole * 1000).toFixed(1)}mm)`);
+    }
   }
 
   // ── Stage D: Soft Station/Prop Hand Target Pinning & 2-Hand Coupling ──────────────────────
@@ -1561,6 +1598,36 @@ export function finishHumanoidClip(
         Boolean(shaftLocal || faceLocal) &&
         peakOrientWeight > 1e-4;
 
+      const peakF = Math.max(0, Math.min(frameCount - 1, Math.round(pin.timeSec * fps)));
+      applyFrameToScene(peakF);
+      const peakHandQ = hand.getWorldQuaternion(new Quaternion()).normalize();
+      const peakHandP = hand.getWorldPosition(new Vector3());
+      const beforeTip = peakHandP.clone();
+      if (tipLocal) {
+        beforeTip.add(tipLocal.clone().applyQuaternion(peakHandQ));
+      }
+      const beforeErrMm = beforeTip.distanceTo(targetPos) * 1000;
+
+      // Capture a singularity-free horizontal shaft reference at the peak frame (`peakF`) so
+      // `shaft=horiz` never flips 180° when a tool swings past vertical (+Y) during windup!
+      let peakShaftHoriz: Vector3 | null = null;
+      if (pin.targetShaftWorld === 'horiz') {
+        const refNormal = pin.targetFaceWorld
+          ? new Vector3(...pin.targetFaceWorld).normalize()
+          : new Vector3(0, -1, 0);
+        const peakShaftW = shaftLocal ? shaftLocal.clone().applyQuaternion(peakHandQ).normalize() : null;
+        const cand = peakShaftW ? peakShaftW.clone() : new Vector3(0, 0, 1);
+        cand.addScaledVector(refNormal, -cand.dot(refNormal));
+        if (cand.lengthSq() < 0.04) {
+          // Peak shaft itself was nearly vertical: fall back to hand -> target direction projected onto horizontal
+          const toT = targetPos.clone().sub(peakHandP);
+          toT.addScaledVector(refNormal, -toT.dot(refNormal));
+          cand.copy(toT.lengthSq() > 1e-4 ? toT : new Vector3(0, 0, 1));
+          cand.addScaledVector(refNormal, -cand.dot(refNormal));
+        }
+        if (cand.lengthSq() > 1e-6) peakShaftHoriz = cand.normalize();
+      }
+
       const computeTargetHandQuat = (curHandW: Quaternion, curHandP: Vector3): Quaternion | null => {
         const curShaftW = shaftLocal ? shaftLocal.clone().applyQuaternion(curHandW).normalize() : null;
         const curFaceW = faceLocal ? faceLocal.clone().applyQuaternion(curHandW).normalize() : null;
@@ -1579,8 +1646,6 @@ export function finishHumanoidClip(
           } else {
             desSideW = new Vector3(...pin.targetPlaneNormalWorld).normalize();
           }
-          // Project current shaft into the target plane (perp to desSideW), then derive in-plane face = desSideW × shaftInPlane
-          // so the tool NEVER rolls sideways AND the striking face strictly leads forward-down!
           const shaftInPlane = (curShaftW ?? new Vector3(0, 0, 1)).clone();
           shaftInPlane.addScaledVector(desSideW, -shaftInPlane.dot(desSideW));
           if (shaftInPlane.lengthSq() < 1e-5) {
@@ -1588,9 +1653,7 @@ export function finishHumanoidClip(
             shaftInPlane.addScaledVector(desSideW, -shaftInPlane.dot(desSideW));
           }
           shaftInPlane.normalize();
-          // Ensure shaft points generally forward/up (not flipped backwards into wrist)
           if (shaftInPlane.z < -0.55 && shaftInPlane.y < 0.2) shaftInPlane.negate();
-          // Right-handed: side = shaft × face => face = side × shaft!
           const faceInPlane = new Vector3().crossVectors(desSideW, shaftInPlane).normalize();
           const mDes = new Matrix4().makeBasis(shaftInPlane, faceInPlane, desSideW);
           const mLoc = new Matrix4().makeBasis(shaftLocal, faceLocal, sideLocal);
@@ -1598,17 +1661,21 @@ export function finishHumanoidClip(
           return new Quaternion().setFromRotationMatrix(mRot).normalize();
         }
 
-        let desFaceW = pin.targetFaceWorld ? new Vector3(...pin.targetFaceWorld).normalize() : null;
+        const desFaceW = pin.targetFaceWorld ? new Vector3(...pin.targetFaceWorld).normalize() : null;
         let desShaftW: Vector3 | null = null;
         if (pin.targetShaftWorld === 'horiz') {
-          const refNormal = desFaceW ?? new Vector3(0, -1, 0);
-          const base = curShaftW ? curShaftW.clone() : new Vector3(0, 0, 1);
-          base.addScaledVector(refNormal, -base.dot(refNormal));
-          if (base.lengthSq() < 1e-5) {
-            base.set(0, 0, 1);
+          if (peakShaftHoriz) {
+            desShaftW = peakShaftHoriz.clone();
+          } else {
+            const refNormal = desFaceW ?? new Vector3(0, -1, 0);
+            const base = curShaftW ? curShaftW.clone() : new Vector3(0, 0, 1);
             base.addScaledVector(refNormal, -base.dot(refNormal));
+            if (base.lengthSq() < 1e-5) {
+              base.set(0, 0, 1);
+              base.addScaledVector(refNormal, -base.dot(refNormal));
+            }
+            desShaftW = base.normalize();
           }
-          desShaftW = base.normalize();
         } else if (pin.targetShaftWorld === 'to-target') {
           const toTgt = targetPos.clone().sub(curHandP);
           if (toTgt.lengthSq() > 1e-6) desShaftW = toTgt.normalize();
@@ -1655,14 +1722,6 @@ export function finishHumanoidClip(
         return null;
       };
 
-      const peakF = Math.max(0, Math.min(frameCount - 1, Math.round(pin.timeSec * fps)));
-      applyFrameToScene(peakF);
-      const beforeTip = hand.getWorldPosition(new Vector3());
-      if (tipLocal) {
-        beforeTip.add(tipLocal.clone().applyQuaternion(hand.getWorldQuaternion(new Quaternion()).normalize()));
-      }
-      const beforeErrMm = beforeTip.distanceTo(targetPos) * 1000;
-
       for (let f = 0; f < frameCount; f++) {
         const t = times[f];
         let env = 0;
@@ -1696,7 +1755,23 @@ export function finishHumanoidClip(
             ? targetPos.clone().sub(tipLocal.clone().applyQuaternion(targetHandW))
             : targetPos.clone();
           const blendedWristP = curHandP.clone().lerp(desiredWristP, wPos);
-          const elbowPole = new Vector3(s === 'l' ? 0.45 : -0.45, -0.25, -0.85);
+          // Blend the anatomical elbow pole smoothly from the arm's current bend direction by `wPos`
+          // so ease-in entry (`wPos ≈ 0`) never snaps `upperarm`/`lowerarm` into a different swivel plane!
+          const targetPole = new Vector3(s === 'l' ? 0.45 : -0.45, -0.25, -0.85).normalize();
+          const pSh = uArm.getWorldPosition(new Vector3());
+          const pEl = lArm.getWorldPosition(new Vector3());
+          const toW = blendedWristP.clone().sub(pSh);
+          const toWDir = toW.lengthSq() > 1e-6 ? toW.clone().normalize() : new Vector3(0, -1, 0);
+          const curBend = pEl.clone().sub(pSh);
+          curBend.addScaledVector(toWDir, -curBend.dot(toWDir));
+          let elbowPole = targetPole;
+          if (curBend.lengthSq() > 1e-5) {
+            curBend.normalize();
+            const poleBlend = smoothstep(0, 0.75, wPos);
+            elbowPole = curBend.clone().lerp(targetPole, poleBlend);
+            if (elbowPole.lengthSq() < 1e-5) elbowPole.copy(targetPole);
+            else elbowPole.normalize();
+          }
           solveTwoBoneLimbIk(uArm, lArm, hand, blendedWristP, elbowPole, 0.985);
         }
 
@@ -1936,6 +2011,7 @@ export function finishHumanoidClip(
     }
   }
 
+  const twistPrevAngles = new Map<string, number>();
   for (let f = 0; f < frameCount; f++) {
     applyFrameToScene(f);
     if (options.fingerQuaternions) {
@@ -1944,7 +2020,7 @@ export function finishHumanoidClip(
         if (fb) fb.quaternion.set(fq[0], fq[1], fq[2], fq[3]).normalize();
       }
     }
-    solveMpfbLimbTwistHelpers(bonesByName, restLocalQ);
+    solveMpfbLimbTwistHelpers(bonesByName, restLocalQ, twistPrevAngles);
     captureFrameFromScene(f);
   }
 

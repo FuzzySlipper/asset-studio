@@ -1,0 +1,77 @@
+{
+  "schema": "motion-pack/1",
+  "id": "villager_social",
+  "version": "1.0.0",
+  "description": "Offline-ready baseline civilian NPC pack (idle, breathing, walk, attentive listening, nod, wave, shrug, point) portable across any Parahuman character GLB.",
+  "rig": "mpfb-123",
+  "fps": 30,
+  "clips": [
+    {
+      "id": "standing_idle",
+      "name": "Villager_Standing_Idle",
+      "source": { "kind": "seed", "seedId": "villager.standing_idle" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "idle_breathe",
+      "name": "Villager_Idle_Breathe",
+      "source": { "kind": "seed", "seedId": "villager.idle_breathe" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "walk",
+      "name": "Villager_Walk",
+      "source": { "kind": "seed", "seedId": "villager.walk_loop" },
+      "finish": { "loop": true, "loopBlendSec": 0.08, "loopTravel": "in_place", "pinFeet": false },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "listen",
+      "name": "Villager_Dialogue_Listen",
+      "source": { "kind": "seed", "seedId": "villager.dialogue_listen_attentive" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "nod",
+      "name": "Villager_Nod",
+      "source": { "kind": "seed", "seedId": "villager.nod" },
+      "finish": { "pinFeet": true },
+      "audit": { "strictHumanoid": true }
+    },
+    {
+      "id": "wave",
+      "name": "Villager_Wave",
+      "source": { "kind": "seed", "seedId": "villager.wave" },
+      "finish": { "pinFeet": true },
+      "audit": { "strictHumanoid": true }
+    },
+    {
+      "id": "shrug",
+      "name": "Villager_Shrug",
+      "source": { "kind": "seed", "seedId": "villager.shrug" },
+      "finish": { "pinFeet": true },
+      "audit": { "strictHumanoid": true }
+    },
+    {
+      "id": "point",
+      "name": "Villager_Point",
+      "source": { "kind": "seed", "seedId": "villager.point" },
+      "finish": { "pinFeet": true },
+      "audit": { "strictHumanoid": true }
+    }
+  ],
+  "sequences": [
+    {
+      "id": "greet_cycle",
+      "name": "Villager_Greet_Cycle",
+      "segments": [
+        { "clip": "Villager_Wave", "loops": 1, "blendSec": 0.0, "rootAlign": "in_place" },
+        { "clip": "Villager_Dialogue_Listen", "loops": 1, "blendSec": 0.22, "rootAlign": "in_place" },
+        { "clip": "Villager_Nod", "loops": 1, "blendSec": 0.20, "rootAlign": "in_place" }
+      ]
+    }
+  ]
+}
