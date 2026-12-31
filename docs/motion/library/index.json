@@ -1,6 +1,6 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "updatedAt": "2026-12-31",
   "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
@@ -820,10 +820,42 @@
         "strictHumanoid": false,
         "loop": true
       },
-      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 4, prompt \"A person walks forward in a straight line at a relaxed steady pace, upright, with the supporting leg straight under the body at every step and the arms swinging loosely at the sides.\" (villager_walk_loop.choreo.json). Frames 98 to 131, cut with workers/py/motion_kimodo/cut_seed.py loop --arms 5. 1.44 m a stride (1.3 m/s) on a body of 1.0 m hip height, 17 to 19 degrees in the knee at mid-stance. Begins with the left foot passing the right one.",
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 4, prompt \"A person walks forward in a straight line at a relaxed steady pace, upright, with the supporting leg straight under the body at every step and the arms swinging loosely at the sides.\" (villager_walk_loop.choreo.json). Frames 98 to 131, cut with workers/py/motion_kimodo/cut_seed.py loop --arms 5 --lean 2.5, because the take leaned back about 4 degrees; now about 2 forward. 1.44 m a stride (1.3 m/s) on a body of 1.0 m hip height, 17 to 19 degrees in the knee at mid-stance. Begins with the left foot passing the right one.",
       "tags": [
         "villager",
         "walk",
+        "locomotion",
+        "kimodo",
+        "loop",
+        "in_place"
+      ]
+    },
+    {
+      "id": "villager.run_loop",
+      "label": "Easy Run Loop, One Stride on the Spot (Kimodo SOMA-77)",
+      "category": "locomotion",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 0.467,
+      "loop": true,
+      "source": {
+        "kind": "glb",
+        "path": "docs/motion/library/specs/villager_run_loop.soma.json"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": false,
+        "loopTravel": "in_place"
+      },
+      "recommendedAudit": {
+        "strictHumanoid": false,
+        "loop": true
+      },
+      "captureNotes": "Origin: made here on 2026-12-31 with nvidia/Kimodo-SOMA-RP-v1.2 (NVIDIA Open Model License, which claims no ownership of outputs), seed 4, prompt \"A person is jogging forward.\" (villager_run_loop.choreo.json). Frames 59 to 73, cut with workers/py/motion_kimodo/cut_seed.py loop --arms 4 --lean 7. 2.3 m a stride on a body of 1.0 m hip height, so 3.3 m/s when it is played in 0.7 s. An easy run with little time in the air. Begins with the left foot passing the right one, as villager.walk_loop does, so the two can be mixed by phase.",
+      "tags": [
+        "villager",
+        "run",
         "locomotion",
         "kimodo",
         "loop",

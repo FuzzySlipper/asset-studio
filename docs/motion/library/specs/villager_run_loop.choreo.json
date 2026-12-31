@@ -1,0 +1,29 @@
+{
+  "schema": "motion-choreo/1",
+  "id": "villager_run_loop",
+  "name": "Villager_Run_Loop",
+  "duration": 6.0,
+  "fps": 30,
+  "loop": false,
+  "prompts": [
+    {
+      "start": 0,
+      "end": 6.0,
+      "text": "A person is jogging forward."
+    }
+  ],
+  "rootPath": [
+    {
+      "t": 0.0,
+      "x": 0.0,
+      "z": 0.0,
+      "yawDeg": 0
+    },
+    {
+      "t": 6,
+      "x": 0.0,
+      "z": 19.799999999999997,
+      "yawDeg": 0
+    }
+  ]
+}
