@@ -3,7 +3,7 @@
   "id": "villager_social",
   "version": "1.1.0",
   "description": "Offline-ready baseline civilian NPC pack (Kimodo SOMA-77 dialogue talk & friendly wave, attentive listening, breathing/standing idles, and affirming nod) with zero wonky hand-keyed body gestures.",
-  "rig": "mpfb-123",
+  "rig": "ue5-core-82",
   "fps": 30,
   "clips": [
     {

@@ -70,7 +70,7 @@ func runMotionCapture(args []string) error {
 
   Retarget / Finish / Critique flags:
     --out FILE.glb                           Final retargeted/finished GLB output (required)
-    --rig mpfb-123|mpfb-57-fps|mixamo-22     Target skeleton profile (default: mpfb-123)
+    --rig ue5-core-82|mpfb-123|mpfb-57-fps|mixamo-22 Target skeleton profile (default: ue5-core-82)
     --reference-rig char.glb                 Fitted skinned character GLB for proportions, sole & finger solving
     --station ID|file.json                   Workstation context (anvil_work|chair_table|crate_2h|workbench_standing)
     --finish                                 Run Clip Finisher (auto-enabled by --loop/--root-offset/--hand-pin/--finger-rig)
@@ -126,7 +126,7 @@ func runMotionCapture(args []string) error {
 	ingestResult := fs.String("ingest-result", "", "Ingest existing capture result directory (result.json + *.soma.json)")
 	workDirFlag := fs.String("work-dir", "", "Directory for capture intermediate files")
 
-	rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile")
+	rigProfile := fs.String("rig", "ue5-core-82", "Target skeleton profile")
 	referenceRig := fs.String("reference-rig", "", "Fitted character GLB")
 	stationArg := fs.String("station", "", "Workstation spec file or built-in ID")
 	finishFlag := fs.Bool("finish", false, "Run shared Clip Finisher after retargeting")

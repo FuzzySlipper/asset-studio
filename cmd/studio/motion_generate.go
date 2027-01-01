@@ -255,7 +255,7 @@ func buildMotionJobManifest(items []map[string]any, model string, seeds []int, f
 
 func runMotionGenerate(args []string) error {
 	const usage = `usage: studio motion generate <spec.choreo.json | dir> [--out winner.glb] [--out-dir dir]
-  [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig char.glb] [--dual-mixamo out.glb]
+  [--rig ue5-core-82|mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig char.glb] [--dual-mixamo out.glb]
   [--station anvil_work|chair_table|crate_2h|workbench_standing|file.json]
   [--finger-rig weapon-rig.json] [--additive-spec tweak.motion.json] [--upper-body]
   [--model kimodo-soma-rp|kimodo-soma-seed] [--seeds 1,2,3,4] [--fps 30]
@@ -264,7 +264,7 @@ func runMotionGenerate(args []string) error {
   [--critique-out DIR] [--strict-humanoid] [--dry-run] [--json]
 
   Generates N candidate SOMA-77 takes via Kimodo (gpu-lab, Google Colab via colab ssh, local, or Colab bundle),
-  retargets every candidate via the canonical SOMA -> mpfb-123 bridge, scores all takes with
+  retargets every candidate via the canonical SOMA -> ue5-core-82 bridge, scores all takes with
   the Step 1 humanoid verifier, promotes rank #1 to --out (+ .marks.json + candidates.json),
   optionally exports a compact portable Golden Seed (--emit-soma-seed), and renders a 2x2 blind critique.`
 
@@ -299,7 +299,7 @@ func runMotionGenerate(args []string) error {
 	fs := flag.NewFlagSet("motion generate", flag.ExitOnError)
 	outPath := fs.String("out", "", "Winning baked GLB output path (single-choreo mode)")
 	outDir := fs.String("out-dir", "", "Output directory for batch choreo runs & candidate scoreboards")
-	rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile (mpfb-123|mpfb-57-fps|mixamo-22)")
+	rigProfile := fs.String("rig", "ue5-core-82", "Target skeleton profile (ue5-core-82|mpfb-123|mpfb-57-fps|mixamo-22)")
 	referenceRig := fs.String("reference-rig", "", "Fitted Parahuman character GLB for canonical retarget & skinned-sole audit")
 	dualMixamo := fs.String("dual-mixamo", "", "Optional secondary Mixamo-22 GLB path baked from the winning master")
 	stationArg := fs.String("station", "", "Optional station-spec/1 path or built-in ID")

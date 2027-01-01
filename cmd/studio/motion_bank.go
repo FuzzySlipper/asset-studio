@@ -381,7 +381,8 @@ type gltfMinimalDoc struct {
 		Matrix      []float64 `json:"matrix"`
 	} `json:"nodes"`
 	Skins []struct {
-		Joints []int `json:"joints"`
+		Joints              []int `json:"joints"`
+		InverseBindMatrices *int  `json:"inverseBindMatrices"`
 	} `json:"skins"`
 	Meshes []struct {
 		Extras struct {
@@ -389,14 +390,120 @@ type gltfMinimalDoc struct {
 		} `json:"extras"`
 	} `json:"meshes"`
 	Accessors []struct {
-		Max []float64 `json:"max"`
+		BufferView    *int      `json:"bufferView"`
+		ByteOffset    int       `json:"byteOffset"`
+		ComponentType int       `json:"componentType"`
+		Count         int       `json:"count"`
+		Type          string    `json:"type"`
+		Max           []float64 `json:"max"`
 	} `json:"accessors"`
+	BufferViews []struct {
+		ByteOffset int `json:"byteOffset"`
+		ByteLength int `json:"byteLength"`
+		ByteStride int `json:"byteStride"`
+	} `json:"bufferViews"`
 	Animations []struct {
 		Name     string `json:"name"`
 		Samplers []struct {
 			Input int `json:"input"`
 		} `json:"samplers"`
 	} `json:"animations"`
+}
+
+// composeRigLocalMatrix matches Rusty Engine's `render_model::compose_rig_local_matrix`
+// (column-major TRS: scale, then rotation [x,y,z,w], then translation).
+func composeRigLocalMatrix(t [3]float64, r [4]float64, s [3]float64) [16]float64 {
+	x, y, z, w := r[0], r[1], r[2], r[3]
+	x2, y2, z2 := x+x, y+y, z+z
+	xx, xy, xz := x*x2, x*y2, x*z2
+	yy, yz, zz := y*y2, y*z2, z*z2
+	wx, wy, wz := w*x2, w*y2, w*z2
+	sx, sy, sz := s[0], s[1], s[2]
+	return [16]float64{
+		(1.0 - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx, 0.0,
+		(xy - wz) * sy, (1.0 - (xx + zz)) * sy, (yz + wx) * sy, 0.0,
+		(xz + wy) * sz, (yz - wx) * sz, (1.0 - (xx + yy)) * sz, 0.0,
+		t[0], t[1], t[2], 1.0,
+	}
+}
+
+func decomposeRigLocalMatrix(m []float64) ([3]float64, [4]float64, [3]float64) {
+	t := [3]float64{m[12], m[13], m[14]}
+	det := m[0]*(m[5]*m[10]-m[6]*m[9]) - m[4]*(m[1]*m[10]-m[2]*m[9]) + m[8]*(m[1]*m[6]-m[2]*m[5])
+	if det == 0 {
+		return t, [4]float64{0, 0, 0, 1}, [3]float64{1, 1, 1}
+	}
+	sx := math.Sqrt(m[0]*m[0] + m[1]*m[1] + m[2]*m[2])
+	sy := math.Sqrt(m[4]*m[4] + m[5]*m[5] + m[6]*m[6])
+	sz := math.Sqrt(m[8]*m[8] + m[9]*m[9] + m[10]*m[10])
+	if det < 0 {
+		sx = -sx
+	}
+	if sx == 0 || sy == 0 || sz == 0 {
+		return t, [4]float64{0, 0, 0, 1}, [3]float64{1, 1, 1}
+	}
+	r00, r10, r20 := m[0]/sx, m[1]/sx, m[2]/sx
+	r01, r11, r21 := m[4]/sy, m[5]/sy, m[6]/sy
+	r02, r12, r22 := m[8]/sz, m[9]/sz, m[10]/sz
+	var q [4]float64
+	trace := r00 + r11 + r22
+	if trace > 0 {
+		s := 0.5 / math.Sqrt(trace+1.0)
+		q = [4]float64{(r21 - r12) * s, (r02 - r20) * s, (r10 - r01) * s, 0.25 / s}
+	} else if r00 > r11 && r00 > r22 {
+		s := 2.0 * math.Sqrt(1.0+r00-r11-r22)
+		q = [4]float64{0.25 * s, (r01 + r10) / s, (r02 + r20) / s, (r21 - r12) / s}
+	} else if r11 > r22 {
+		s := 2.0 * math.Sqrt(1.0+r11-r00-r22)
+		q = [4]float64{(r01 + r10) / s, 0.25 * s, (r12 + r21) / s, (r02 - r20) / s}
+	} else {
+		s := 2.0 * math.Sqrt(1.0+r22-r00-r11)
+		q = [4]float64{(r02 + r20) / s, (r12 + r21) / s, 0.25 * s, (r10 - r01) / s}
+	}
+	return t, q, [3]float64{sx, sy, sz}
+}
+
+func readInverseBindMatrices(doc *gltfMinimalDoc, binChunk []byte, accIdx *int, count int) [][16]float64 {
+	identity := [16]float64{
+		1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 1, 0,
+		0, 0, 0, 1,
+	}
+	out := make([][16]float64, count)
+	for i := range out {
+		out[i] = identity
+	}
+	if accIdx == nil || *accIdx < 0 || *accIdx >= len(doc.Accessors) {
+		return out
+	}
+	acc := doc.Accessors[*accIdx]
+	if acc.BufferView == nil || *acc.BufferView < 0 || *acc.BufferView >= len(doc.BufferViews) || acc.ComponentType != 5126 || acc.Type != "MAT4" {
+		return out
+	}
+	bv := doc.BufferViews[*acc.BufferView]
+	stride := bv.ByteStride
+	if stride == 0 {
+		stride = 64
+	}
+	base := bv.ByteOffset + acc.ByteOffset
+	limit := count
+	if acc.Count < limit {
+		limit = acc.Count
+	}
+	for i := 0; i < limit; i++ {
+		off := base + i*stride
+		if off < 0 || off+64 > len(binChunk) {
+			break
+		}
+		var m [16]float64
+		for k := 0; k < 16; k++ {
+			bits := binary.LittleEndian.Uint32(binChunk[off+k*4 : off+k*4+4])
+			m[k] = float64(math.Float32frombits(bits))
+		}
+		out[i] = m
+	}
+	return out
 }
 
 func inspectGlbMetadata(glbPath string) (*glbInspectResult, error) {
@@ -416,6 +523,14 @@ func inspectGlbMetadata(glbPath string) (*glbInspectResult, error) {
 	if err := json.Unmarshal(raw[20:20+jsonLen], &doc); err != nil {
 		return nil, fmt.Errorf("%s: parse GLB JSON: %w", glbPath, err)
 	}
+	var binChunk []byte
+	binOff := int(20 + jsonLen)
+	if binOff+8 <= len(raw) && binary.LittleEndian.Uint32(raw[binOff+4:binOff+8]) == 0x004e4942 {
+		binLen := int(binary.LittleEndian.Uint32(raw[binOff : binOff+4]))
+		if binOff+8+binLen <= len(raw) {
+			binChunk = raw[binOff+8 : binOff+8+binLen]
+		}
+	}
 
 	res := &glbInspectResult{
 		ClipDurations: map[string]float64{},
@@ -429,42 +544,75 @@ func inspectGlbMetadata(glbPath string) (*glbInspectResult, error) {
 		}
 	}
 
-	// Compute deterministic rest-skeleton signature from skins[0].joints (quantized to 0.1 mm / 1e-4 quat)
+	// Compute deterministic rest-skeleton signature matching Rusty Engine's `AnimationRigSignature`
+	// (`render_model::animation_rig_bind_rest`: sorted by joint id, both `local_rest_matrix` and
+	// `inverse_bind_matrix` rounded to millionths (1e-6), skin-joint parent forest only).
 	if len(doc.Skins) > 0 && len(doc.Skins[0].Joints) > 0 {
-		h := sha256.New()
-		h.Write([]byte("rig-sig/1:"))
-		for _, jIdx := range doc.Skins[0].Joints {
+		skin := doc.Skins[0]
+		jointNodeSet := make(map[int]string, len(skin.Joints))
+		for _, jIdx := range skin.Joints {
+			if jIdx >= 0 && jIdx < len(doc.Nodes) && doc.Nodes[jIdx].Name != "" {
+				jointNodeSet[jIdx] = doc.Nodes[jIdx].Name
+			}
+		}
+		ibms := readInverseBindMatrices(&doc, binChunk, skin.InverseBindMatrices, len(skin.Joints))
+		type sigJoint struct {
+			name   string
+			parent string
+			local  [16]float64
+			ibm    [16]float64
+		}
+		ordered := make([]sigJoint, 0, len(skin.Joints))
+		for i, jIdx := range skin.Joints {
 			if jIdx < 0 || jIdx >= len(doc.Nodes) {
 				continue
 			}
 			n := doc.Nodes[jIdx]
+			if n.Name == "" {
+				continue
+			}
 			res.JointNames = append(res.JointNames, n.Name)
 			parentName := ""
-			if pIdx, ok := parentOf[jIdx]; ok && pIdx >= 0 && pIdx < len(doc.Nodes) {
-				parentName = doc.Nodes[pIdx].Name
-			}
-			t := [3]float64{0, 0, 0}
-			if len(n.Translation) == 3 {
-				copy(t[:], n.Translation)
-			}
-			r := [4]float64{0, 0, 0, 1}
-			if len(n.Rotation) == 4 {
-				copy(r[:], n.Rotation)
-				// Canonicalize quaternion hemisphere so q and -q produce identical signatures
-				if r[3] < 0 || (r[3] == 0 && (r[0] < 0 || (r[0] == 0 && (r[1] < 0 || (r[1] == 0 && r[2] < 0))))) {
-					r[0], r[1], r[2], r[3] = -r[0], -r[1], -r[2], -r[3]
+			if pIdx, ok := parentOf[jIdx]; ok {
+				if pn, inSkin := jointNodeSet[pIdx]; inSkin {
+					parentName = pn
 				}
 			}
+			var t [3]float64
+			r := [4]float64{0, 0, 0, 1}
 			s := [3]float64{1, 1, 1}
-			if len(n.Scale) == 3 {
-				copy(s[:], n.Scale)
+			if len(n.Matrix) == 16 {
+				t, r, s = decomposeRigLocalMatrix(n.Matrix)
+			} else {
+				if len(n.Translation) == 3 {
+					copy(t[:], n.Translation)
+				}
+				if len(n.Rotation) == 4 {
+					copy(r[:], n.Rotation)
+				}
+				if len(n.Scale) == 3 {
+					copy(s[:], n.Scale)
+				}
 			}
-			fmt.Fprintf(h, "%s|%s|%.4f,%.4f,%.4f|%.4f,%.4f,%.4f,%.4f|%.3f,%.3f,%.3f;",
-				n.Name, parentName,
-				roundTo(t[0], 1e4), roundTo(t[1], 1e4), roundTo(t[2], 1e4),
-				roundTo(r[0], 1e4), roundTo(r[1], 1e4), roundTo(r[2], 1e4), roundTo(r[3], 1e4),
-				roundTo(s[0], 1e3), roundTo(s[1], 1e3), roundTo(s[2], 1e3),
-			)
+			ordered = append(ordered, sigJoint{
+				name:   n.Name,
+				parent: parentName,
+				local:  composeRigLocalMatrix(t, r, s),
+				ibm:    ibms[i],
+			})
+		}
+		sort.Slice(ordered, func(i, j int) bool { return ordered[i].name < ordered[j].name })
+		h := sha256.New()
+		h.Write([]byte("rig-sig/2:"))
+		for _, j := range ordered {
+			fmt.Fprintf(h, "%s|%s|", j.name, j.parent)
+			for k := 0; k < 16; k++ {
+				fmt.Fprintf(h, "%d,", int64(math.Round(j.local[k]*1_000_000.0)))
+			}
+			for k := 0; k < 16; k++ {
+				fmt.Fprintf(h, "%d,", int64(math.Round(j.ibm[k]*1_000_000.0)))
+			}
+			h.Write([]byte(";"))
 		}
 		res.JointCount = len(res.JointNames)
 		res.RigSignature = "sha256:" + hex.EncodeToString(h.Sum(nil))[:24]
@@ -662,7 +810,7 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 
 	rigProfile := bank.Rig
 	if rigProfile == "" {
-		rigProfile = "mpfb-123"
+		rigProfile = "ue5-core-82"
 	}
 	fps := bank.FPS
 	if fps <= 0 {
@@ -941,6 +1089,20 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 				frameRigSig[b.Frame] = sig
 				frameRefBodyName[b.Frame] = bid
 			}
+			if farAbs != "" {
+				if _, err := os.Stat(farAbs); err == nil {
+					farMeta, ferr := inspectGlbMetadata(farAbs)
+					if ferr != nil {
+						return nil, fmt.Errorf("motion build-bank: inspect far body %q (%s): %w", bid, farAbs, ferr)
+					}
+					if sig != "" && farMeta.RigSignature != "" && farMeta.RigSignature != sig {
+						return nil, fmt.Errorf(
+							"motion build-bank: near/far LOD rest-skeleton mismatch on body %q: near (%s) != far (%s)",
+							bid, sig, farMeta.RigSignature,
+						)
+					}
+				}
+			}
 		}
 
 		runtimeBodies[bid] = runtimeBodyEntry{
@@ -975,6 +1137,7 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 	}
 
 	frameRefAbs := map[string]string{}
+	frameRefJointCount := map[string]int{}
 	runtimeFrames := map[string]runtimeFrameEntry{}
 	for _, fid := range frameIDs {
 		f := bank.Frames[fid]
@@ -1001,6 +1164,7 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 			}
 			if meta.RigSignature != "" {
 				frameRigSig[fid] = meta.RigSignature
+				frameRefJointCount[fid] = meta.JointCount
 			}
 		}
 		frameRefAbs[fid] = refAbs
@@ -1090,7 +1254,7 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 			}
 		}
 
-		// Inspect merged GLB for exact durations & morph targets
+		// Inspect merged GLB for exact durations, morph targets, and engine-compatible rigSignature
 		var glbMeta *glbInspectResult
 		if packRep.MergedGlb != "" {
 			glbMeta, _ = inspectGlbMetadata(outGlbAbs)
@@ -1106,6 +1270,18 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 		}
 
 		frameEntry := runtimeFrames[rp.FrameID]
+		if glbMeta != nil && glbMeta.RigSignature != "" {
+			if frameEntry.RigSignature == "" {
+				frameEntry.RigSignature = glbMeta.RigSignature
+				frameRigSig[rp.FrameID] = glbMeta.RigSignature
+				frameRefJointCount[rp.FrameID] = glbMeta.JointCount
+			} else if frameRefJointCount[rp.FrameID] == glbMeta.JointCount && frameEntry.RigSignature != glbMeta.RigSignature {
+				errMsg := fmt.Sprintf("%s/%s: clip-pack rigSignature (%s) disagrees with frame %q body (%s) at 1e-6 bind/rest precision",
+					rp.FrameID, rp.Pack.ID, glbMeta.RigSignature, rp.FrameID, frameEntry.RigSignature)
+				report.OK = false
+				report.Errors = append(report.Errors, errMsg)
+			}
+		}
 		cachedCount := 0
 		hasWarn := false
 		var packClipNames []string

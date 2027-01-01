@@ -605,16 +605,21 @@ export async function runMotionMergeRpc(params: Record<string, unknown>): Promis
 
   const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30;
   const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(
-    typeof params.rig === 'string' && params.rig.trim() ? params.rig.trim() : 'mpfb-123',
+    typeof params.rig === 'string' && params.rig.trim() ? params.rig.trim() : 'ue5-core-82',
   );
 
   let targetSkeleton: Skeleton | undefined;
+  let preservedFirstPersonExtras: Record<string, unknown> | undefined;
   if (typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
     const refLoaded = readArrayBuffer(params.referenceRig.trim());
     const refAsset = await loadGlbAsset(refLoaded.buffer, { skipTextures: true });
     const refSkel = extractSkeletonFromGlbScene(refAsset.scene, refAsset.skeletons, refAsset.animations);
     if (!refSkel) throw new Error(`motion.merge: --reference-rig ${refLoaded.abs} has no skeleton`);
     targetSkeleton = refSkel.skeleton;
+    const refEx = refAsset.asset?.extras as Record<string, unknown> | undefined;
+    if (refEx?.firstPerson && typeof refEx.firstPerson === 'object') {
+      preservedFirstPersonExtras = structuredClone(refEx.firstPerson as Record<string, unknown>);
+    }
   }
 
   const allClips: Array<{ clip: AnimationClip }> = [];
@@ -632,6 +637,16 @@ export async function runMotionMergeRpc(params: Record<string, unknown>): Promis
     if (!targetSkeleton) {
       const ex = extractSkeletonFromGlbScene(loaded.scene, loaded.skeletons, loaded.animations);
       if (ex) targetSkeleton = ex.skeleton;
+    }
+    if (rigProfile === 'fp-view-68') {
+      const inEx = loaded.asset?.extras as Record<string, unknown> | undefined;
+      if (inEx?.firstPerson && typeof inEx.firstPerson === 'object') {
+        const fpIn = inEx.firstPerson as Record<string, unknown>;
+        preservedFirstPersonExtras = {
+          ...(preservedFirstPersonExtras ?? {}),
+          ...fpIn,
+        };
+      }
     }
 
     const sidecarPath = abs.replace(/\.glb$/i, '.marks.json');
@@ -671,7 +686,12 @@ export async function runMotionMergeRpc(params: Record<string, unknown>): Promis
     rig: rigProfile,
     fps,
     referenceSkeleton: targetSkeleton,
-    assetExtras: { mergedCount: allClips.length },
+    assetExtras: {
+      mergedCount: allClips.length,
+      ...(rigProfile === 'fp-view-68' ? { contractVersion: 'first-person-v1' } : {}),
+      ...(rigProfile === 'ue5-core-82' ? { contractVersion: 'humanoid-v2' } : {}),
+      ...(preservedFirstPersonExtras ? { firstPerson: preservedFirstPersonExtras } : {}),
+    },
   });
 
   const outAbs = path.resolve(outPath);

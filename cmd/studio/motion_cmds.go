@@ -56,10 +56,10 @@ func runMotion(args []string) error {
       Render a contact sheet PNG or looping MP4/WebM video proof (+ optional audio cue clicks) with WYSIWYG FPS aim-axis HUD.
   critique (<clip.glb> --clip NAME | <spec.motion.json> | --sequence seq.json) --out-dir DIR [--video] [--views quad-2x2] [--loop-cycles 3] [--station SPEC|ID] [--diagnostics] [--times a,b,c] [preview flags]
       Render clean FPS keyframes OR a 2x2 multi-angle / stitched-sequence MP4 with an unprimed prompt for a fresh critic subagent.
-  generate <spec.choreo.json | dir> [--out winner.glb] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig char.glb]
+  generate <spec.choreo.json | dir> [--out winner.glb] [--rig ue5-core-82|mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig char.glb]
            [--station SPEC|ID] [--finger-rig weapon-rig.json] [--additive-spec tweak.motion.json] [--upper-body]
            [--model kimodo-soma-rp|kimodo-soma-seed] [--seeds 1,2,3,4] [--host gpu-lab|local] [--colab-out DIR] [--ingest-result DIR] [--critique-out DIR] [--json]
-      Generate Best-of-N SOMA-77 takes via Kimodo (gpu-lab, local, or Colab manifest), retarget via canonical SOMA -> mpfb-123, rank with Step 1 humanoid audit, and promote the winner.
+      Generate Best-of-N SOMA-77 takes via Kimodo (gpu-lab, local, or Colab manifest), retarget via canonical SOMA -> ue5-core-82, rank with Step 1 humanoid audit, and promote the winner.
   capture (<video.mp4|webm|mov> | --from-smpl-npz FILE | --ingest-result DIR) --out <clip.glb> [--host colab|gpu-lab|local] [--colab-host colab-bake]
           [--start SEC] [--end SEC] [--fps 30] [--clip-name NAME] [--static-cam] [--smooth-hz 8.0] [--align-facing +Z] [--yaw-offset DEG]
           [--reference-rig char.glb] [--station ID] [--loop] [--root-offset x,y,z] [--hand-pin SPEC] [--finger-rig R.json] [--finger-rig-l L.json] [--critique-out DIR] [--json]
@@ -79,7 +79,7 @@ func runMotion(args []string) error {
        [--hand R|L] [--flip] [--flip-edge] [--roll DEG] [--pitch DEG] [--slide M] [--depth M] [--stop guard|butt|mid|trigger]
        [--pick x,y,z] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--weapon-rig in.weapon-rig.json] [--recipe-json parahuman.json] [--rig-glb character.glb]
        [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-weapon-rig weapon-rig.json] [--out-glb grip.glb] [--proof sheet.png] [--weapon-gizmos]
-       [--rig mpfb-57-fps|mpfb-123] [--preset P] [--surface styled|blockout|mannequin] [--json]
+       [--rig ue5-core-82|fp-view-68|mpfb-57-fps|mpfb-123] [--preset P] [--surface styled|blockout|mannequin] [--json]
       Auto-detect weapon handle (or honor authored --weapon-rig parts), seat flush into palm, solve contact-driven finger grip, emit weapon-rig/1 sidecar, and optionally render a 4-angle proof sheet.
   weapon-init <weapon.glb> [--out weapon-rig.json] [--recipe axe|sword|rifle|longarm|pistol|...] [--hand R|L] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--flip-edge] [--json]
       Scan a weapon GLB and emit an editable weapon-rig/1 metadata sidecar with auto-detected parts (primaryGrip, cuttingEdge/muzzle, offHand) and candidate movingParts (pump, bolt, mag, trigger, bowstring, limbs).
@@ -91,14 +91,14 @@ func runMotion(args []string) error {
       Bake a motion-sequence/1 action with persistent per-hand intents and report contact errors.
   hands <in.glb> --clip NAME --layer gesture.hand.json --out <out.glb> [--as NEW_NAME] [--json]
       Apply hand-layer/1 to fingers only. Keep all other channels and clips. Use --as to add a variant.
-  finish <in.glb> --out <out.glb> [--clip NAME] [--rename NEW_NAME] [--reference-rig char.glb] [--rig mpfb-123]
+  finish <in.glb> --out <out.glb> [--clip NAME] [--rename NEW_NAME] [--reference-rig char.glb] [--rig ue5-core-82]
          [--loop] [--loop-blend-sec 0.28] [--loop-travel auto|in_place|locomotion]
          [--hub-in stand_neutral|stand_carry_2h|sit_chair|kneel_work|combat_guard] [--hub-out HUB] [--hub-blend-sec 0.26]
          [--no-pin-feet] [--use-marks-contacts] [--hand-pin R@0.58:x,y,z|tip=0,0.28,0] [--two-hand-lock R:0.72..1.80]
          [--finger-rig weapon-rig.json] [--station ID|file.json] [--marks in.marks.json] [--upper-body] [--fps 30] [--json]
       Shared Clip Finisher: C0/C1 Hermite loop closure, canonical hub-stance snapping, graduated rolling-contact
       foot pinning + 2-bone leg IK + exact fitted-sole grounding, soft prop/station arm IK, and twist-helper solve.
-  merge <a.glb[=NameA]> <b.glb[=NameB]> ... --out <pack.glb> [--reference-rig char.glb] [--rig ue5-core-82|ue5-fps-72|mpfb-123] [--fps 30] [--json]
+  merge <a.glb[=NameA]> <b.glb[=NameB]> ... --out <pack.glb> [--reference-rig char.glb] [--rig ue5-core-82|fp-view-68|ue5-fps-72|mpfb-123] [--fps 30] [--json]
       Combine multiple skeleton-only clip GLBs into one runtime multi-clip pack GLB (+ merged .marks.json).
   convert-rig <in.glb> --out <out.glb> [--rig ue5-core-82|fp-view-68|ue5-fps-72] [--eye-anchor x,y,z] [--json]
       Losslessly re-rig any humanoid character GLB (MetaHuman 342, GNM 125, MPFB2 125, or UE5) onto the locked humanoid-v2 skeleton (ue5-core-82), or onto the eye-rooted first-person rig (fp-view-68), with identity Y-up root, strict max-4 skin weights, preserved textures/morphs/sockets, and 0.00 mm rest drift.
@@ -293,7 +293,7 @@ func runMotion(args []string) error {
 		socketJSONPath := fs.String("socket-json", "", "Optional game socket JSON file or inline JSON (validate --fps)")
 		muzzleAxisStr := fs.String("muzzle-axis", "", "Optional weapon-local muzzle/barrel axis (+Z|-Z|+Y|-Y|+X|-X|x,y,z)")
 		skeletonOnly := fs.Bool("skeleton-only", false, "Export bone-only animation GLB without mesh geometry (bake)")
-		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for bake (ue5-core-82|fp-view-68|ue5-fps-72|mpfb-123|mpfb-57-fps|mixamo-22; mixamo-22 auto-enables --skeleton-only)")
+		rigProfile := fs.String("rig", "ue5-core-82", "Target skeleton profile for bake (ue5-core-82|fp-view-68|ue5-fps-72|mpfb-123|mpfb-57-fps|mixamo-22; mixamo-22 auto-enables --skeleton-only)")
 		referenceRig := fs.String("reference-rig", "", "Character GLB that will play the clip: mpfb rigs solve the arm on its proportions, mixamo-22 uses its bind pose")
 		clipsArg := fs.String("clips", "", "Comma-separated .motion.json paths for multi-clip pack export (bake)")
 		keepDigitsNeutral := fs.Bool("keep-digits-neutral", false, "Omit finger bone tracks so engine-side grip shaping owns digits (bake)")
@@ -878,7 +878,7 @@ func runMotion(args []string) error {
 		outGlb := fs.String("out-glb", "", "Write skeleton-only single-pose grip GLB clip")
 		proofPath := fs.String("proof", "", "Render a close-up grip proof PNG (player's eye, palm, fingertips, thumb, back of hand) to this path")
 		weaponGizmos := fs.Bool("weapon-gizmos", false, "Render 3D WeaponRigGizmo overlay on --proof contact sheet")
-		rigProfile := fs.String("rig", "mpfb-57-fps", "Target skeleton profile for --out-glb (ue5-core-82|fp-view-68|ue5-fps-72|mpfb-57-fps|mpfb-123)")
+		rigProfile := fs.String("rig", "ue5-core-82", "Target skeleton profile for --out-glb (ue5-core-82|fp-view-68|ue5-fps-72|mpfb-57-fps|mpfb-123)")
 		preset := fs.String("preset", "", "MPFB2 preset ID")
 		surface := fs.String("surface", "styled", "Surface mode (styled|blockout|mannequin)")
 		quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
@@ -1193,7 +1193,7 @@ func runMotion(args []string) error {
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion audit-glb", flag.ExitOnError)
 		clipName := fs.String("clip", "", "Optional single clip name to audit (default: all clips)")
-		targetRig := fs.String("target-rig", "mixamo-22", "Target runtime skeleton (ue5-core-82|fp-view-68|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
+		targetRig := fs.String("target-rig", "ue5-core-82", "Target runtime skeleton (ue5-core-82|fp-view-68|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
 		rigAlias := fs.String("rig", "", "Alias for --target-rig")
 		referenceRig := fs.String("reference-rig", "", "Optional reference GLB whose rest pose overrides canonical bind pose")
 		footStyle := fs.String("foot-style", "", "Creature foot style override (digitigrade|unguligrade|plantigrade|graviportal)")
@@ -1406,7 +1406,7 @@ func runMotion(args []string) error {
 		clipName := fs.String("clip", "", "Single clip name to finish (default: all clips)")
 		rename := fs.String("rename", "", "Optional output clip name override")
 		refRig := fs.String("reference-rig", "", "Fitted skinned Parahuman GLB (provides exact sole geometry & inverse binds)")
-		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile (ue5-core-82|ue5-fps-72|mpfb-123|mpfb-57-fps|mixamo-22)")
+		rigProfile := fs.String("rig", "ue5-core-82", "Target skeleton profile (ue5-core-82|ue5-fps-72|mpfb-123|mpfb-57-fps|mixamo-22)")
 		loop := fs.Bool("loop", false, "Apply seamless C0/C1 Hermite loop closure")
 		loopBlendSec := fs.Float64("loop-blend-sec", 0, "Loop boundary blend window in seconds")
 		loopTravel := fs.String("loop-travel", "auto", "Loop root mode: auto | in_place | locomotion")
@@ -1575,7 +1575,7 @@ func runMotion(args []string) error {
 		fs := flag.NewFlagSet("motion merge", flag.ExitOnError)
 		outPath := fs.String("out", "", "Output merged multi-clip GLB path (required)")
 		refRig := fs.String("reference-rig", "", "Optional fitted reference GLB skeleton")
-		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile")
+		rigProfile := fs.String("rig", "ue5-core-82", "Target skeleton profile (ue5-core-82|fp-view-68|ue5-fps-72|mpfb-123)")
 		fps := fs.Float64("fps", 30, "Target FPS")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		_ = fs.Parse(flags)
@@ -1756,7 +1756,7 @@ func runMotion(args []string) error {
 		clipName := fs.String("clip", "", "Single clip name to retarget (default: first clip)")
 		clipsArg := fs.String("clips", "", "Comma-separated clip names to retarget into one pack")
 		allClips := fs.Bool("all-clips", false, "Retarget every clip in the input GLB")
-		rigProfile := fs.String("rig", "mixamo-22", "Target skeleton profile (ue5-core-82|fp-view-68|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
+		rigProfile := fs.String("rig", "ue5-core-82", "Target skeleton profile (ue5-core-82|fp-view-68|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
 		targetRigAlias := fs.String("target-rig", "", "Alias for --rig")
 		referenceRig := fs.String("reference-rig", "", "Optional reference GLB bind pose")
 		sourceConvention := fs.String("source-convention", "", "Optional creature source bone-map convention (e.g. mesh2motion/fox, mesh2motion/horse, creature-v1)")

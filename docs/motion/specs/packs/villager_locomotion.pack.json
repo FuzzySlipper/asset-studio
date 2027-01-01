@@ -3,7 +3,7 @@
   "id": "villager_locomotion",
   "version": "1.0.0",
   "description": "Offline-ready baseline villager locomotion, seating, and item handoff pack (Kimodo SOMA-77 in-place walk/run cycles, chair sit/stand transitions, and synchronized give/take handoff clips).",
-  "rig": "mpfb-123",
+  "rig": "ue5-core-82",
   "fps": 30,
   "clips": [
     {

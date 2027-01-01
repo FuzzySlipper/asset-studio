@@ -275,10 +275,10 @@ func runMotionPhysicsAudit(args []string) error {
 
 func runMotionPhysics(args []string) error {
 	fs := flag.NewFlagSet("motion physics", flag.ExitOnError)
-	outGlb := fs.String("out", "", "Optional retargeted output GLB path (mpfb-123 / mixamo-22)")
+	outGlb := fs.String("out", "", "Optional retargeted output GLB path (ue5-core-82 / mpfb-123 / mixamo-22)")
 	outDir := fs.String("out-dir", "", "Output directory for physics artifacts, tracked SOMA/BVH, and A/B reports")
 	mode := fs.String("mode", "protomotions", "Physics backend: protomotions | mujoco-pd")
-	rig := fs.String("rig", "mpfb-123", "Target retarget rig when emitting GLB")
+	rig := fs.String("rig", "ue5-core-82", "Target retarget rig when emitting GLB")
 	refRig := fs.String("reference-rig", "", "Reference skinned Parahuman GLB for retargeting and skinned audit-glb")
 	sourceBvh := fs.String("source-bvh", "", "Optional Kimodo SOMA-77 .bvh template for articulated finger re-composition")
 	sourceNpz := fs.String("source-npz", "", "Optional Kimodo SOMA-77 .npz source")
@@ -299,7 +299,7 @@ func runMotionPhysics(args []string) error {
 
 	fs.Usage = func() {
 		fmt.Println(`usage: studio motion physics <clip.npz|.bvh|.soma.json|.glb> [--out tracked.glb] [--out-dir DIR]
-  [--mode protomotions|mujoco-pd] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig char.glb]
+  [--mode protomotions|mujoco-pd] [--rig ue5-core-82|mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig char.glb]
   [--source-bvh orig.bvh] [--source-npz orig.npz] [--station ID] [--impact-times t1,t2]
   [--additive-spec tweak.motion.json] [--finger-rig weapon-rig.json]
   [--hand-pose auto|relaxed|source|neutral] [--wrist-smooth-hz 5.0] [--mass-kg 75] [--fps 30]

@@ -870,7 +870,7 @@ func runMotionBuildPack(args []string) error {
   Flags:
     --out-dir DIR                Output directory for pack artifacts, cache, and scoreboard
     --reference-rig char.glb     Fitted skinned Parahuman GLB for proportions, sole & prop grip fitting
-    --rig PROFILE                Override pack rig (mpfb-123|mpfb-57-fps|mixamo-22)
+    --rig PROFILE                Override pack rig (ue5-core-82|mpfb-123|mpfb-57-fps|mixamo-22)
     --only id1,id2               Build only specified clip IDs (auto-includes transitive dependsOn)
     --force                      Bypass incremental SHA-256 cache and rebuild selected props & clips
     --dry-run                    Validate pack, resolve seeds, and print execution/cache plan only
@@ -1047,7 +1047,7 @@ func executeMotionBuildPack(opts motionBuildPackOpts) (*packBuildReport, error) 
 
 	rigProfile := pack.Rig
 	if rigProfile == "" {
-		rigProfile = "mpfb-123"
+		rigProfile = "ue5-core-82"
 	}
 	if strings.TrimSpace(*rigOverride) != "" {
 		rigProfile = strings.TrimSpace(*rigOverride)

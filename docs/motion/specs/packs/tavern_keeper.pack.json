@@ -3,7 +3,7 @@
   "id": "tavern_keeper",
   "version": "1.0.0",
   "description": "Offline-ready village tavern keeper & shopkeeper pack combining Kimodo counter wiping, drink/item serving, merchandise inspection, and dialogue gesturing with baseline idles.",
-  "rig": "mpfb-123",
+  "rig": "ue5-core-82",
   "fps": 30,
   "station": "workbench_standing",
   "clips": [

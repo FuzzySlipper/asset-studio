@@ -253,8 +253,9 @@ function writeFileEnsuringDir(file: string, bytes: Uint8Array | string): string 
 }
 
 /**
- * Strip morph targets, mesh/node morph weights, and embedded animations from a GLB and compact
- * unused accessors & bufferViews so far-LOD crowd bodies carry zero unused facial/clip bytes.
+ * Strip morph targets, mesh/node morph weights, and embedded animations from a GLB, stabilize
+ * far-LOD hair cards (matching scalp cap material + outward spherical hair normals & winding),
+ * and compact unused accessors & bufferViews so far-LOD crowd bodies carry zero wasted bytes.
  */
 function stripGlbMorphsAndClips(bytes: Buffer): Buffer {
   if (bytes.length < 28 || bytes.readUInt32LE(0) !== 0x46546c67) {
@@ -266,7 +267,89 @@ function stripGlbMorphsAndClips(bytes: Buffer): Buffer {
   const doc = JSON.parse(bytes.subarray(20, 20 + jsonLen).toString('utf8')) as Record<string, unknown>;
   const binOff = 20 + jsonLen;
   const binLen = binOff + 8 <= bytes.length ? bytes.readUInt32LE(binOff) : 0;
-  const binChunk = binLen > 0 ? bytes.subarray(binOff + 8, binOff + 8 + binLen) : Buffer.alloc(0);
+  // Clone binary buffer so far-LOD hair normal/winding updates never mutate caller bytes
+  const binChunk = binLen > 0 ? Buffer.from(bytes.subarray(binOff + 8, binOff + 8 + binLen)) : Buffer.alloc(0);
+
+  const rawMeshes = Array.isArray(doc.meshes) ? (doc.meshes as Record<string, unknown>[]) : [];
+  const rawAccessors = Array.isArray(doc.accessors) ? (doc.accessors as Record<string, unknown>[]) : [];
+  const rawViews = Array.isArray(doc.bufferViews) ? (doc.bufferViews as Record<string, unknown>[]) : [];
+
+  // Far-LOD hair stabilization: color hair.scalp with hair.main's material to hide thinned gaps,
+  // and point hair.main normals & triangle winding radially outward from the scalp center.
+  const firstPrimOf = (name: string): Record<string, unknown> | undefined => {
+    const m = rawMeshes.find((entry) => entry.name === name);
+    const prims = m && Array.isArray(m.primitives) ? (m.primitives as Record<string, unknown>[]) : [];
+    return prims[0];
+  };
+  const capPrim = firstPrimOf('hair.scalp');
+  const hairPrim = firstPrimOf('hair.main');
+  if (capPrim && hairPrim && binChunk.length > 0) {
+    if (hairPrim.material !== undefined) capPrim.material = hairPrim.material;
+    const capAttrs = capPrim.attributes as Record<string, number> | undefined;
+    const hairAttrs = hairPrim.attributes as Record<string, number> | undefined;
+    if (capAttrs) delete capAttrs.COLOR_0;
+    if (hairAttrs) delete hairAttrs.TANGENT;
+    const capPosAcc = typeof capAttrs?.POSITION === 'number' ? rawAccessors[capAttrs.POSITION] : undefined;
+    const hairPosAcc = typeof hairAttrs?.POSITION === 'number' ? rawAccessors[hairAttrs.POSITION] : undefined;
+    const hairNrmAcc = typeof hairAttrs?.NORMAL === 'number' ? rawAccessors[hairAttrs.NORMAL] : undefined;
+    const hairIdxAcc = typeof hairPrim.indices === 'number' ? rawAccessors[hairPrim.indices] : undefined;
+    const accOffset = (acc: Record<string, unknown> | undefined): number => {
+      if (!acc || typeof acc.bufferView !== 'number') return -1;
+      const bv = rawViews[acc.bufferView];
+      if (!bv) return -1;
+      return (typeof bv.byteOffset === 'number' ? bv.byteOffset : 0) + (typeof acc.byteOffset === 'number' ? acc.byteOffset : 0);
+    };
+    const capMin = Array.isArray(capPosAcc?.min) ? (capPosAcc.min as number[]) : undefined;
+    const capMax = Array.isArray(capPosAcc?.max) ? (capPosAcc.max as number[]) : undefined;
+    const posOff = accOffset(hairPosAcc);
+    const nrmOff = accOffset(hairNrmAcc);
+    const vCount = typeof hairPosAcc?.count === 'number' ? hairPosAcc.count : 0;
+    if (capMin?.length === 3 && capMax?.length === 3 && posOff >= 0 && nrmOff >= 0 && vCount > 0 && posOff + vCount * 12 <= binChunk.length && nrmOff + vCount * 12 <= binChunk.length) {
+      const midX = (capMin[0] + capMax[0]) * 0.5;
+      const midY = (capMin[1] + capMax[1]) * 0.5;
+      const midZ = (capMin[2] + capMax[2]) * 0.5;
+      for (let i = 0; i < vCount; i++) {
+        const px = binChunk.readFloatLE(posOff + i * 12);
+        const py = binChunk.readFloatLE(posOff + i * 12 + 4);
+        const pz = binChunk.readFloatLE(posOff + i * 12 + 8);
+        const ox = px - midX;
+        const oy = Math.max(0, py - midY);
+        const oz = pz - midZ;
+        const len = Math.hypot(ox, oy, oz) || 1;
+        binChunk.writeFloatLE(ox / len, nrmOff + i * 12);
+        binChunk.writeFloatLE(oy / len, nrmOff + i * 12 + 4);
+        binChunk.writeFloatLE(oz / len, nrmOff + i * 12 + 8);
+      }
+      const idxOff = accOffset(hairIdxAcc);
+      const idxCount = typeof hairIdxAcc?.count === 'number' ? hairIdxAcc.count : 0;
+      const compType = typeof hairIdxAcc?.componentType === 'number' ? hairIdxAcc.componentType : 0;
+      const wide = compType === 5125 ? 4 : compType === 5123 ? 2 : 0;
+      if (idxOff >= 0 && wide > 0 && idxCount >= 3 && idxOff + idxCount * wide <= binChunk.length) {
+        const readIdx = (k: number) => (wide === 4 ? binChunk.readUInt32LE(idxOff + k * 4) : binChunk.readUInt16LE(idxOff + k * 2));
+        const writeIdx = (k: number, v: number) => {
+          if (wide === 4) binChunk.writeUInt32LE(v, idxOff + k * 4);
+          else binChunk.writeUInt16LE(v, idxOff + k * 2);
+        };
+        for (let i = 0; i + 2 < idxCount; i += 3) {
+          const a = readIdx(i);
+          const b = readIdx(i + 1);
+          const c = readIdx(i + 2);
+          if (a >= vCount || b >= vCount || c >= vCount) continue;
+          const ax = binChunk.readFloatLE(posOff + a * 12), ay = binChunk.readFloatLE(posOff + a * 12 + 4), az = binChunk.readFloatLE(posOff + a * 12 + 8);
+          const bx = binChunk.readFloatLE(posOff + b * 12), by = binChunk.readFloatLE(posOff + b * 12 + 4), bz = binChunk.readFloatLE(posOff + b * 12 + 8);
+          const cx = binChunk.readFloatLE(posOff + c * 12), cy = binChunk.readFloatLE(posOff + c * 12 + 4), cz = binChunk.readFloatLE(posOff + c * 12 + 8);
+          const nx = binChunk.readFloatLE(nrmOff + a * 12), ny = binChunk.readFloatLE(nrmOff + a * 12 + 4), nz = binChunk.readFloatLE(nrmOff + a * 12 + 8);
+          const ux = bx - ax, uy = by - ay, uz = bz - az;
+          const vx = cx - ax, vy = cy - ay, vz = cz - az;
+          const dot = (uy * vz - uz * vy) * nx + (uz * vx - ux * vz) * ny + (ux * vy - uy * vx) * nz;
+          if (dot < 0) {
+            writeIdx(i + 1, c);
+            writeIdx(i + 2, b);
+          }
+        }
+      }
+    }
+  }
 
   delete doc.animations;
   const nodes = Array.isArray(doc.nodes) ? (doc.nodes as Record<string, unknown>[]) : [];
@@ -496,7 +579,11 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       const reqRig = typeof params.rig === 'string' ? params.rig.trim() : '';
       let rigConversion: unknown;
       if (isCanonicalUe5Profile(reqRig)) {
-        const eye = human.getEyeAnchorRest().toArray();
+        const rawEye = params.eyeAnchorM;
+        const eye: [number, number, number] =
+          Array.isArray(rawEye) && rawEye.length === 3 && rawEye.every((n) => typeof n === 'number' && Number.isFinite(n))
+            ? [rawEye[0], rawEye[1], rawEye[2]]
+            : (human.getEyeAnchorRest().toArray() as [number, number, number]);
         const converted = convertGlbToUe5Core82(finalBytes, { profile: reqRig, eyeAnchorM: eye });
         finalBytes = Buffer.from(converted.glb);
         rigConversion = converted.report;

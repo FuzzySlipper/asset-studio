@@ -3,7 +3,7 @@
   "id": "blacksmith_live",
   "version": "1.0.0",
   "description": "Hybrid GPU blacksmith pack demonstrating GVHMR video capture (Möhkön seed) combined with pose-chained Kimodo entry, exit, and interrupt clips via dependsOn + startPoseFromClip/endPoseFromClip.",
-  "rig": "mpfb-123",
+  "rig": "ue5-core-82",
   "fps": 30,
   "station": "anvil_work",
   "props": {

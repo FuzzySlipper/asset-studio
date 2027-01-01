@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -585,6 +586,8 @@ func runParahuman(args []string) error {
 		onlyVisible := fs.Bool("only-visible", false, "Omit hidden meshes from exported GLB (auto-enabled by --headless)")
 		triangleBudget := fs.Int("triangle-budget", 0, "Target total dressed GLB triangles, e.g. 20000, 8000 or 3000 (defaults to four skin influences)")
 		maxWeights := fs.Int("max-weights", 0, "Optional max bone influences per vertex (e.g. 4 for JOINTS_0/WEIGHTS_0 only)")
+		rigProfile := fs.String("rig", "", "Optional target rig profile (ue5-core-82|fp-view-68|ue5-fps-72; empty keeps body basis rig)")
+		eyeAnchor := fs.String("eye-anchor", "", "Optional x,y,z rest eye position in metres for --rig fp-view-68")
 		outPath := fs.String("out", "", "Output .glb path")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		_ = fs.Parse(subArgs)
@@ -602,6 +605,24 @@ func runParahuman(args []string) error {
 			"pose":     *pose,
 			"out":      *outPath,
 			"headless": *headless,
+		}
+		if strings.TrimSpace(*rigProfile) != "" {
+			rpcParams["rig"] = strings.TrimSpace(*rigProfile)
+		}
+		if strings.TrimSpace(*eyeAnchor) != "" {
+			parts := strings.Split(strings.TrimSpace(*eyeAnchor), ",")
+			if len(parts) != 3 {
+				return fmt.Errorf("--eye-anchor must be x,y,z")
+			}
+			vec := make([]float64, 3)
+			for i, p := range parts {
+				v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+				if err != nil {
+					return fmt.Errorf("--eye-anchor: %w", err)
+				}
+				vec[i] = v
+			}
+			rpcParams["eyeAnchorM"] = vec
 		}
 		if visited["only-visible"] {
 			rpcParams["onlyVisible"] = *onlyVisible
@@ -670,6 +691,9 @@ func runParahuman(args []string) error {
 					rpcParams["onlyVisible"] = true
 				}
 			}
+			if rg, ok := cfg["rig"].(string); ok && rg != "" && !visited["rig"] {
+				rpcParams["rig"] = rg
+			}
 		}
 		var out map[string]any
 		if err := worker.Call(ctx, "parahuman.export_glb", rpcParams, &out); err != nil {
@@ -678,8 +702,8 @@ func runParahuman(args []string) error {
 		if *asJSON {
 			return writeJSON(out)
 		}
-		fmt.Printf("Exported Parahuman GLB -> %s (%v bytes, headless=%v, onlyVisible=%v, maxWeights=%v)\n",
-			out["out"], out["bytes"], out["headless"], out["onlyVisible"], out["maxWeights"])
+		fmt.Printf("Exported Parahuman GLB -> %s (%v bytes, rig=%v, headless=%v, onlyVisible=%v, maxWeights=%v)\n",
+			out["out"], out["bytes"], out["rig"], out["headless"], out["onlyVisible"], out["maxWeights"])
 		return nil
 
 	case "export-vdtm":

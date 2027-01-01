@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "title": "Village-Life Starter Motion Bank (Offline-Ready)",
   "description": "Portable starter motion-bank/1 manifest demonstrating how a game groups its cast frames, offline Golden Seed profession packs, domain activities, prop sockets, and Astra/MotionBricks handoff interactions into one reproducible build.",
-  "rig": "mpfb-123",
+  "rig": "ue5-core-82",
   "fps": 30,
   "lod": {
     "near": {

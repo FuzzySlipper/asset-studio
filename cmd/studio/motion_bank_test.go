@@ -3,18 +3,24 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// makeMinimalTestGlb builds a tiny valid glTF 2.0 binary GLB with one skin & rest joint list for unit tests.
+// makeMinimalTestGlb builds a tiny valid glTF 2.0 binary GLB with one skin, inverseBindMatrices & rest joint list for unit tests.
 func makeMinimalTestGlb(t *testing.T, jointTrans map[string][3]float64, clipDuration float64) []byte {
+	return makeMinimalTestGlbWithIbm(t, jointTrans, nil, clipDuration)
+}
+
+func makeMinimalTestGlbWithIbm(t *testing.T, jointTrans map[string][3]float64, ibmTweak map[string]float32, clipDuration float64) []byte {
 	t.Helper()
 	names := []string{"root", "pelvis", "spine_01", "hand_r"}
 	nodes := make([]map[string]any, 0, len(names))
 	joints := make([]int, 0, len(names))
+	ibmBuf := make([]byte, len(names)*64)
 	for i, name := range names {
 		tr := [3]float64{0, float64(i) * 0.4, 0}
 		if v, ok := jointTrans[name]; ok {
@@ -30,16 +36,29 @@ func makeMinimalTestGlb(t *testing.T, jointTrans map[string][3]float64, clipDura
 		}
 		nodes = append(nodes, n)
 		joints = append(joints, i)
+		m := [16]float32{
+			1, 0, 0, 0,
+			0, 1, 0, 0,
+			0, 0, 1, 0,
+			float32(-tr[0]), float32(-tr[1]), float32(-tr[2]), 1,
+		}
+		if delta, ok := ibmTweak[name]; ok {
+			m[13] += delta
+		}
+		for k := 0; k < 16; k++ {
+			binary.LittleEndian.PutUint32(ibmBuf[i*64+k*4:], math.Float32bits(m[k]))
+		}
 	}
 	doc := map[string]any{
 		"asset": map[string]any{"version": "2.0"},
 		"nodes": nodes,
-		"skins": []map[string]any{{"joints": joints}},
+		"skins": []map[string]any{{"joints": joints, "inverseBindMatrices": 1}},
 		"meshes": []map[string]any{
-			{"name": "face", "primitives": []any{}, "extras": map[string]any{"targetNames": []string{"blink_l", "blink_r"}}},
+			{"name": "face", "primitives": []any{}, "extras": map[string]any{"targetNames": []string{"blink_L", "blink_R"}}},
 		},
 		"accessors": []map[string]any{
 			{"componentType": 5126, "count": 2, "type": "SCALAR", "min": []float64{0}, "max": []float64{clipDuration}},
+			{"bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": len(names), "type": "MAT4"},
 		},
 		"animations": []map[string]any{
 			{
@@ -48,8 +67,10 @@ func makeMinimalTestGlb(t *testing.T, jointTrans map[string][3]float64, clipDura
 				"channels": []any{},
 			},
 		},
-		"bufferViews": []any{},
-		"buffers":     []map[string]any{{"byteLength": 0}},
+		"bufferViews": []map[string]any{
+			{"buffer": 0, "byteOffset": 0, "byteLength": len(ibmBuf)},
+		},
+		"buffers": []map[string]any{{"byteLength": len(ibmBuf)}},
 	}
 	jsonRaw, err := json.Marshal(doc)
 	if err != nil {
@@ -58,7 +79,7 @@ func makeMinimalTestGlb(t *testing.T, jointTrans map[string][3]float64, clipDura
 	for len(jsonRaw)%4 != 0 {
 		jsonRaw = append(jsonRaw, ' ')
 	}
-	total := 12 + 8 + len(jsonRaw) + 8
+	total := 12 + 8 + len(jsonRaw) + 8 + len(ibmBuf)
 	buf := make([]byte, total)
 	binary.LittleEndian.PutUint32(buf[0:4], 0x46546c67)
 	binary.LittleEndian.PutUint32(buf[4:8], 2)
@@ -67,8 +88,9 @@ func makeMinimalTestGlb(t *testing.T, jointTrans map[string][3]float64, clipDura
 	binary.LittleEndian.PutUint32(buf[16:20], 0x4e4f534a)
 	copy(buf[20:20+len(jsonRaw)], jsonRaw)
 	binOff := 20 + len(jsonRaw)
-	binary.LittleEndian.PutUint32(buf[binOff:binOff+4], 0)
+	binary.LittleEndian.PutUint32(buf[binOff:binOff+4], uint32(len(ibmBuf)))
 	binary.LittleEndian.PutUint32(buf[binOff+4:binOff+8], 0x004e4942)
+	copy(buf[binOff+8:], ibmBuf)
 	return buf
 }
 
@@ -119,6 +141,7 @@ func TestMotionBankSameFrameSignatureCheck(t *testing.T) {
 	glbA := filepath.Join(tmpDir, "a.glb")
 	glbB := filepath.Join(tmpDir, "b.glb")
 	glbDifferent := filepath.Join(tmpDir, "tall.glb")
+	glbBadIbm := filepath.Join(tmpDir, "bad_ibm.glb")
 
 	if err := os.WriteFile(glbA, makeMinimalTestGlb(t, nil, 1.5), 0o644); err != nil {
 		t.Fatal(err)
@@ -127,6 +150,9 @@ func TestMotionBankSameFrameSignatureCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(glbDifferent, makeMinimalTestGlb(t, map[string][3]float64{"pelvis": {0, 0.55, 0}}, 1.5), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(glbBadIbm, makeMinimalTestGlbWithIbm(t, nil, map[string]float32{"pelvis": 5e-6}, 1.5), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -142,17 +168,24 @@ func TestMotionBankSameFrameSignatureCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	metaBadIbm, err := inspectGlbMetadata(glbBadIbm)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if metaA.RigSignature == "" || metaA.RigSignature != metaB.RigSignature {
 		t.Fatalf("expected identical rig signatures, got A=%q B=%q", metaA.RigSignature, metaB.RigSignature)
 	}
 	if metaA.RigSignature == metaTall.RigSignature {
 		t.Fatalf("expected different rig signature when pelvis offset changed, both=%q", metaA.RigSignature)
 	}
+	if metaA.RigSignature == metaBadIbm.RigSignature {
+		t.Fatalf("expected different rig signature when inverseBindMatrix drifted by 5e-6, both=%q", metaA.RigSignature)
+	}
 	if metaA.ClipDurations["TestClip"] != 1.5 {
 		t.Fatalf("expected duration 1.5, got %v", metaA.ClipDurations["TestClip"])
 	}
-	if len(metaA.MorphTargets) != 2 || metaA.MorphTargets[0] != "blink_l" {
-		t.Fatalf("expected morphTargets [blink_l blink_r], got %v", metaA.MorphTargets)
+	if len(metaA.MorphTargets) != 2 || metaA.MorphTargets[0] != "blink_L" {
+		t.Fatalf("expected morphTargets [blink_L blink_R], got %v", metaA.MorphTargets)
 	}
 }
 

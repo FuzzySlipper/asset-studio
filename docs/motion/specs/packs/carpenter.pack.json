@@ -3,7 +3,7 @@
   "id": "carpenter",
   "version": "1.1.0",
   "description": "Offline-ready village carpenter & craftsman pack combining Golden Kimodo workbench sawing & work-piece inspection seeds with standing idle and attentive listening.",
-  "rig": "mpfb-123",
+  "rig": "ue5-core-82",
   "fps": 30,
   "station": "workbench_standing",
   "clips": [

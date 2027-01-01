@@ -3,7 +3,7 @@
   "id": "blacksmith",
   "version": "1.0.0",
   "description": "Offline-ready village blacksmith NPC animation pack: entry -> rhythmic two-beat forge strike loop -> customer interrupt acknowledgment -> exit, plus baseline standing idle. Auto-fits hammer & tongs per target character body and enforces strict humanoid + 6-check prop orientation gates.",
-  "rig": "mpfb-123",
+  "rig": "ue5-core-82",
   "fps": 30,
   "station": "anvil_work",
   "props": {

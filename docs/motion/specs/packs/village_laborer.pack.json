@@ -3,7 +3,7 @@
   "id": "village_laborer",
   "version": "1.0.0",
   "description": "Offline-ready village laborer, woodsman, hauler & watchman pack combining Kimodo two-handed wood chopping, rigid two-hand crate pickup, vigilant watch idle, and friendly greeting wave with baseline standing idle.",
-  "rig": "mpfb-123",
+  "rig": "ue5-core-82",
   "fps": 30,
   "clips": [
     {

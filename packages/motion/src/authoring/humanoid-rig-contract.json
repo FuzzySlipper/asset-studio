@@ -2366,6 +2366,16 @@
       "soleOffsetM": 0.079
     }
   ],
+  "faceMorphTargets": [
+    "blink_L",
+    "blink_R",
+    "mouth_open",
+    "mouth_oh",
+    "mouth_smile",
+    "mouth_frown",
+    "brow_up",
+    "brow_furrow"
+  ],
   "legacyMigration": {
     "deprecatedProfiles": [
       "mpfb-123",

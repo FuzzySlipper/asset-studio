@@ -17,7 +17,7 @@ This document defines the **one** humanoid skeleton all new characters, animatio
 | **`root` Bone Transform** | **Identity** (`T = [0,0,0]`, `Q = [0,0,0,1]`, `S = [1,1,1]`) — zero `-90°` Z-up `Armature`/`Root` rotation |
 | **Skin Influences** | Strict **max 4 weights/vertex** (`JOINTS_0`/`WEIGHTS_0` only, renormalized to `1.0`) |
 | **Naming** | Lowercase `snake_case`, `_l` / `_r` side suffixes; forbidden `.`, `:`, spaces |
-| **Face** | Morph targets (`blink_l`, `blink_r`, jaw/mouth/expressions) + `eye_l` / `eye_r` gaze bones (no 870-joint face DNA at runtime) |
+| **Face** | Canonical 8 morph targets (`blink_L`, `blink_R`, `mouth_open`, `mouth_oh`, `mouth_smile`, `mouth_frown`, `brow_up`, `brow_furrow`) + `eye_l` / `eye_r` gaze bones (no 870-joint face DNA at runtime) |
 
 ---
 
