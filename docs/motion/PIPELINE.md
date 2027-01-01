@@ -2,6 +2,8 @@
 
 This document is the **single front door** for humanoid animation across `asset-studio`, `rusty-worlds`, and `rusty-engine`.
 
+> **Locked Canonical Rig (`humanoid-v2`):** All new humanoid characters, motion packs, and motion banks target **`ue5-core-82`** (82 UE5/MetaHuman Core deform joints with identity Y-up `root`, strict max-4 skin weights, and facial morphs + `eye_l`/`eye_r`) and its strict 72-joint FPS subset **`ue5-fps-72`**. See the authoritative specification & migration commands in [`docs/motion/HUMANOID_RIG_CONTRACT.md`](HUMANOID_RIG_CONTRACT.md). Legacy profiles (`mpfb-123`, `mpfb-57-fps`, `mixamo-22`) remain supported during migration.
+
 Instead of scattering clip lists, prop sockets, stride lengths, and body LOD scripts across ad-hoc scripts and C# tables, every game declares **one** `motion-bank/1` manifest (`bank.json`), builds it with **one** command (`studio motion build-bank`), and loads **one** compiled `motion-bank-runtime/1` manifest (`bank.runtime.json`) into the engine.
 
 ---
@@ -83,7 +85,7 @@ Minimal example:
   "schema": "motion-bank/1",
   "id": "crossroads",
   "version": "1.0.0",
-  "rig": "mpfb-123",
+  "rig": "ue5-core-82",
   "fps": 30,
   "lod": {
     "near": { "triangles": 24000, "picture": 2048, "cleanFace": true, "keepCoveredAuto": true },

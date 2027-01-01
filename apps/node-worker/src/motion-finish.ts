@@ -9,15 +9,18 @@ import {
   buildExtendedMotionMarksEntry,
   buildMotionMarksDocument,
   BUILTIN_STATION_SPECS,
+  convertCharacterSceneToUe5Core82,
   exportSkeletonOnlyClipsGlb,
   extractSkeletonFromGlbScene,
   finishHumanoidClip,
+  isUe5DistalFirstTwistLayout,
   loadGlbAsset,
   normalizeBakeRigProfile,
   parseSocketDocument,
   rebaseClipOntoRest,
   resolveWeaponParts,
   validateStationSpec,
+  type CanonicalUe5Profile,
   type FinishHumanoidClipOptions,
   type FinishHumanoidClipSummary,
   type FootContactInterval,
@@ -338,6 +341,12 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
     );
   }
 
+  const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30;
+  const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(
+    typeof params.rig === 'string' && params.rig.trim() ? params.rig.trim() : 'mpfb-123',
+  );
+  const loop = params.loop === true;
+
   let refBuf: ArrayBuffer | undefined;
   let targetRoot: Object3D = loaded.scene;
   let targetSkeleton: Skeleton = extracted.skeleton;
@@ -348,16 +357,26 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
     const refAsset = await loadGlbAsset(refBuf, { skipTextures: true });
     const refSkel = extractSkeletonFromGlbScene(refAsset.scene, refAsset.skeletons, refAsset.animations);
     if (!refSkel) throw new Error(`motion.finish: --reference-rig ${refLoaded.abs} has no skeleton`);
-    targetRoot = refAsset.scene;
-    targetSkeleton = refSkel.skeleton;
-    referenceSkeleton = refSkel.skeleton;
+    if (rigProfile === 'ue5-core-82' || rigProfile === 'ue5-fps-72') {
+      const refMap = new Map(refSkel.skeleton.bones.map((b) => [b.name, b]));
+      const refIsUe5 = refMap.has('spine_05') && refMap.has('neck_02') && isUe5DistalFirstTwistLayout(refMap);
+      if (!refIsUe5) {
+        const conv = convertCharacterSceneToUe5Core82(refAsset.scene, { profile: rigProfile as CanonicalUe5Profile });
+        targetRoot = conv.root;
+        targetSkeleton = conv.skeleton;
+        referenceSkeleton = conv.skeleton;
+        refBuf = undefined;
+      } else {
+        targetRoot = refAsset.scene;
+        targetSkeleton = refSkel.skeleton;
+        referenceSkeleton = refSkel.skeleton;
+      }
+    } else {
+      targetRoot = refAsset.scene;
+      targetSkeleton = refSkel.skeleton;
+      referenceSkeleton = refSkel.skeleton;
+    }
   }
-
-  const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30;
-  const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(
-    typeof params.rig === 'string' && params.rig.trim() ? params.rig.trim() : 'mpfb-123',
-  );
-  const loop = params.loop === true;
 
   // Optional finger grip lock (`weapon-rig/1`): supports comma-separated paths or `fingerRigLPath`
   // so both right (e.g. hammer) and left (e.g. tongs) hands can be locked simultaneously.

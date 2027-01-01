@@ -443,7 +443,7 @@ func validateMotionPackGo(p *motionPackSpec) []string {
 	if strings.TrimSpace(p.ID) == "" {
 		errs = append(errs, "pack requires non-empty \"id\"")
 	}
-	if p.Rig != "" && p.Rig != "mpfb-123" && p.Rig != "mpfb-57-fps" && p.Rig != "mixamo-22" {
+	if p.Rig != "" && p.Rig != "ue5-core-82" && p.Rig != "ue5-fps-72" && p.Rig != "mpfb-123" && p.Rig != "mpfb-57-fps" && p.Rig != "mixamo-22" {
 		errs = append(errs, fmt.Sprintf("unsupported rig %q", p.Rig))
 	}
 	for k, prop := range p.Props {

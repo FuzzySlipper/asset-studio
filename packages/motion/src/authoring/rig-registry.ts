@@ -11,9 +11,16 @@
 import rigContractJson from '@asset-studio/paracritter-data/rig-contract.json' with { type: 'json' };
 import familiesJson from '@asset-studio/paracritter-data/families.json' with { type: 'json' };
 import boneMapsJson from '@asset-studio/paracritter-data/bone-maps.json' with { type: 'json' };
+import humanoidRigContractJson from './humanoid-rig-contract.json' with { type: 'json' };
 import { MIXAMO_22_BONE_SPECS, MIXAMO_22_OPTIONAL_EYES } from './mixamo-rig.js';
 
-export type HumanoidRigProfileId = 'mixamo-22' | 'mpfb-57-fps' | 'mpfb-123';
+export type HumanoidRigProfileId = 'ue5-core-82' | 'ue5-fps-72' | 'mpfb-123' | 'mpfb-57-fps' | 'mixamo-22';
+
+export const CANONICAL_HUMANOID_RIG_ID: HumanoidRigProfileId = 'ue5-core-82';
+export const CANONICAL_FPS_RIG_ID: HumanoidRigProfileId = 'ue5-fps-72';
+export const HUMANOID_RIG_CONTRACT = humanoidRigContractJson;
+export const UE5_CORE_82_JOINT_NAMES: readonly string[] = humanoidRigContractJson.joints.map((j) => j.name);
+export const UE5_FPS_72_JOINT_NAMES: readonly string[] = [...humanoidRigContractJson.fpsJointNames];
 
 export type CreatureFamilyId =
   | 'quad-v1'
@@ -102,7 +109,7 @@ export interface RigProfileDefinition {
   label: string;
   aliases: readonly string[];
   kind: 'humanoid' | 'creature';
-  contractVersion: 'humanoid-v1' | 'creature-v1';
+  contractVersion: 'humanoid-v2' | 'humanoid-v1' | 'creature-v1';
   family?: CreatureFamilyId;
   contactLayout: ContactLayoutKind;
   rootBone: string;
@@ -178,6 +185,114 @@ const MIXAMO_REST_CHILD_PAIRS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 const HUMANOID_PROFILES: RigProfileDefinition[] = [
+  {
+    id: 'ue5-core-82',
+    label: 'UE5/MetaHuman Core 82-Bone Canonical Humanoid (humanoid-v2)',
+    aliases: ['humanoid-v2', 'ue5-core', 'metahuman-core', 'ue5', 'ue5-82'],
+    kind: 'humanoid',
+    contractVersion: 'humanoid-v2',
+    contactLayout: 'bipedal_hind',
+    rootBone: 'root',
+    primaryRoot: 'pelvis',
+    torsoAnchor: 'spine_05',
+    expectedJointCount: UE5_CORE_82_JOINT_NAMES.length,
+    requiredJoints: UE5_CORE_82_JOINT_NAMES,
+    optionalJoints: [],
+    optionalPatterns: [],
+    declaredChains: {},
+    ikLegs: [
+      {
+        id: 'hl',
+        side: 'l',
+        kind: 'hind',
+        parent: 'pelvis',
+        bones: ['thigh_l', 'calf_l', 'foot_l', 'ball_l'],
+        requiredBones: ['thigh_l', 'calf_l', 'foot_l', 'ball_l'],
+        optionalBones: [],
+        leaf: 'ball_l',
+      },
+      {
+        id: 'hr',
+        side: 'r',
+        kind: 'hind',
+        parent: 'pelvis',
+        bones: ['thigh_r', 'calf_r', 'foot_r', 'ball_r'],
+        requiredBones: ['thigh_r', 'calf_r', 'foot_r', 'ball_r'],
+        optionalBones: [],
+        leaf: 'ball_r',
+      },
+    ],
+    footNodes: [
+      { name: 'ball_l', soleOffsetM: 0.015 },
+      { name: 'ball_r', soleOffsetM: 0.015 },
+      { name: 'foot_l', soleOffsetM: 0.079 },
+      { name: 'foot_r', soleOffsetM: 0.079 },
+    ],
+    allowPrefixStripping: false,
+    expectedRest: {
+      up: '+Y',
+      forward: '+Z',
+      left: '+X',
+      grounded: true,
+      facingCheckPair: ['thigh_l', 'thigh_r'],
+      hipsHeightBoundsM: [0.55, 1.35],
+      hipsMotionBoundsM: [0.20, 1.55],
+    },
+  },
+  {
+    id: 'ue5-fps-72',
+    label: 'UE5/MetaHuman Core 72-Bone First-Person Subset (humanoid-v2)',
+    aliases: ['humanoid-v2-fps', 'ue5-fps', 'ue5-72-fps'],
+    kind: 'humanoid',
+    contractVersion: 'humanoid-v2',
+    contactLayout: 'bipedal_hind',
+    rootBone: 'root',
+    primaryRoot: 'pelvis',
+    torsoAnchor: 'spine_05',
+    expectedJointCount: UE5_FPS_72_JOINT_NAMES.length,
+    requiredJoints: UE5_FPS_72_JOINT_NAMES,
+    optionalJoints: [],
+    optionalPatterns: [],
+    declaredChains: {},
+    ikLegs: [
+      {
+        id: 'hl',
+        side: 'l',
+        kind: 'hind',
+        parent: 'pelvis',
+        bones: ['thigh_l', 'calf_l', 'foot_l', 'ball_l'],
+        requiredBones: ['thigh_l', 'calf_l', 'foot_l', 'ball_l'],
+        optionalBones: [],
+        leaf: 'ball_l',
+      },
+      {
+        id: 'hr',
+        side: 'r',
+        kind: 'hind',
+        parent: 'pelvis',
+        bones: ['thigh_r', 'calf_r', 'foot_r', 'ball_r'],
+        requiredBones: ['thigh_r', 'calf_r', 'foot_r', 'ball_r'],
+        optionalBones: [],
+        leaf: 'ball_r',
+      },
+    ],
+    footNodes: [
+      { name: 'ball_l', soleOffsetM: 0.015 },
+      { name: 'ball_r', soleOffsetM: 0.015 },
+      { name: 'foot_l', soleOffsetM: 0.079 },
+      { name: 'foot_r', soleOffsetM: 0.079 },
+    ],
+    allowPrefixStripping: false,
+    expectedRest: {
+      up: '+Y',
+      forward: '+Z',
+      left: '+X',
+      grounded: true,
+      facingCheckPair: ['thigh_l', 'thigh_r'],
+      hipsHeightBoundsM: [0.55, 1.35],
+      hipsMotionBoundsM: [0.20, 1.55],
+    },
+  },
   {
     id: 'mixamo-22',
     label: 'Mixamo-22 Humanoid',

@@ -48,6 +48,7 @@ import {
   SOMA_30_JOINT_NAMES,
   SOMA_30_USD_REST_GLOBAL_QUATS,
 } from './soma-30.js';
+import { isUe5DistalFirstTwistLayout, solveUe5TwistBones } from './ue5-rig.js';
 
 export {
   SOMA_30_DEFAULT_PARENTS,
@@ -269,13 +270,15 @@ interface TargetMappingRule {
 }
 
 const MPFB_CANONICAL_RULES: readonly TargetMappingRule[] = [
-  // Pelvis & 4-bone MPFB spine
+  // Pelvis & spine (supports both 4-bone legacy MPFB spine_01..04 and 5-bone UE5 spine_01..05 + 2-bone neck)
   { target: 'pelvis', sources: ['Hips', 'pelvis', 'mixamorig:Hips', 'mixamorigHips'] },
   { target: 'spine_01', sources: ['Spine1', 'spine1', 'spine_01', 'Spine', 'mixamorig:Spine', 'mixamorigSpine'] },
   { target: 'spine_02', sources: ['Spine2', 'spine2', 'spine_02', 'Spine1', 'mixamorig:Spine1', 'mixamorigSpine1'] },
   { target: 'spine_03', sources: ['Chest', 'spine3', 'spine_03', 'Spine2', 'mixamorig:Spine2', 'mixamorigSpine2'], splitWeight: 0.55 },
   { target: 'spine_04', sources: ['Chest', 'spine3', 'spine_04', 'Spine2', 'mixamorig:Spine2', 'mixamorigSpine2'], splitWeight: 0.45 },
-  { target: 'neck_01', sources: ['Neck1', 'neck', 'neck_01', 'Neck', 'mixamorig:Neck', 'mixamorigNeck'] },
+  { target: 'spine_05', sources: ['Chest', 'spine3', 'spine_05', 'spine_04', 'Spine2', 'mixamorig:Spine2', 'mixamorigSpine2'] },
+  { target: 'neck_01', sources: ['Neck1', 'neck', 'neck_01', 'Neck', 'mixamorig:Neck', 'mixamorigNeck'], splitWeight: 0.55 },
+  { target: 'neck_02', sources: ['Neck2', 'neck_02', 'Neck1', 'neck', 'neck_01', 'Neck', 'mixamorig:Neck', 'mixamorigNeck'] },
   { target: 'head', sources: ['Head', 'head', 'mixamorig:Head', 'mixamorigHead'] },
   { target: 'eye_l', sources: ['LeftEye', 'eye_l', 'left_eye'] },
   { target: 'eye_r', sources: ['RightEye', 'eye_r', 'right_eye'] },
@@ -433,6 +436,10 @@ function resolveSourceBoneForRule(
 }
 
 function solveMpfbTwistHelpers(bonesByName: Map<string, Bone>, restLocalQuats: Map<string, Quaternion>): void {
+  if (isUe5DistalFirstTwistLayout(bonesByName)) {
+    solveUe5TwistBones(bonesByName, restLocalQuats);
+    return;
+  }
   const applyChainTwist = (parentName: string, childName: string, twists: Array<[string, number]>) => {
     const parent = bonesByName.get(parentName);
     const child = bonesByName.get(childName);
@@ -502,6 +509,13 @@ export interface CanonicalRetargetOptions {
   applyGarmentClearance?: boolean;
   /** Compute 4-stage drift attribution checkpoints (default true). */
   trackDrift?: boolean;
+  /**
+   * Align rest limb axes (T-pose -> A-pose) when retargeting across skeleton conventions.
+   * Defaults to `false` when source is already a standing A-pose Parahuman/UE5 skeleton
+   * (`pelvis` + `upperarm_l` + `foot_l`) so pure world-space rest deltas transfer without
+   * distorting fitted A-pose shoulder/boot rest slopes, and `true` otherwise (SOMA/Mixamo/SMPL-X).
+   */
+  alignRestAxes?: boolean;
 }
 
 export interface CanonicalRetargetResult {
@@ -743,9 +757,16 @@ export function retargetCanonicalHumanoid(
     }
     return undefined;
   };
+  // Same-family A-pose Parahuman/UE5 skeletons share standing rest posture; cross-convention rigs
+  // (SOMA/SMPL-X/Mixamo T-pose -> A-pose) use rest-limb axis alignment.
+  const srcIsParahumanFamily =
+    srcByExact.has('pelvis') && srcByExact.has('upperarm_l') && srcByExact.has('foot_l');
+  const shouldAlignRestAxes = options.alignRestAxes ?? !srcIsParahumanFamily;
+
   const handAlignBySide: Record<'l' | 'r', Quaternion | null> = { l: null, r: null };
   const forearmAlignBySide: Record<'l' | 'r', Quaternion | null> = { l: null, r: null };
-  for (const side of ['l', 'r'] as const) {
+  if (shouldAlignRestAxes) {
+    for (const side of ['l', 'r'] as const) {
     const Side = side === 'l' ? 'Left' : 'Right';
     const sideWord = side === 'l' ? 'left' : 'right';
 
@@ -783,11 +804,12 @@ export function retargetCanonicalHumanoid(
 
     const dstArmFwd = dstForeP && dstHandP ? dstHandP.clone().sub(dstForeP) : null;
     const srcArmFwd = srcForeP && srcHandP ? srcHandP.clone().sub(srcForeP) : null;
-    if (dstArmFwd && srcArmFwd) {
-      forearmAlignBySide[side] = basisAlignmentQuat(
-        makeOrthonormalBasis(dstArmFwd, dstSpan),
-        makeOrthonormalBasis(srcArmFwd, srcSpan),
-      );
+      if (dstArmFwd && srcArmFwd) {
+        forearmAlignBySide[side] = basisAlignmentQuat(
+          makeOrthonormalBasis(dstArmFwd, dstSpan),
+          makeOrthonormalBasis(srcArmFwd, srcSpan),
+        );
+      }
     }
   }
 
@@ -912,7 +934,9 @@ export function retargetCanonicalHumanoid(
     // Compute rest-limb axis alignment (3D orthonormal basis for hands/forearms/fingers;
     // shortest-arc limb direction alignment for upperarms/clavicles/legs/feet).
     let alignQ = new Quaternion();
-    if (rule.target === 'hand_l' && handAlignBySide.l) {
+    if (!shouldAlignRestAxes) {
+      // Same-family Parahuman/UE5 A-pose -> pure world-space rest-delta transfer.
+    } else if (rule.target === 'hand_l' && handAlignBySide.l) {
       alignQ = handAlignBySide.l.clone();
     } else if (rule.target === 'hand_r' && handAlignBySide.r) {
       alignQ = handAlignBySide.r.clone();
@@ -969,10 +993,12 @@ export function retargetCanonicalHumanoid(
   activeMappings.sort((a, b) => depthOf(a.targetBone) - depthOf(b.targetBone));
   const mappingByTarget = new Map(activeMappings.map((m) => [m.targetBone.name, m]));
 
-  // Compute hips rest height ratio for ground-preserving root translation transfer
+  // Compute hips rest height ratio & horizontal rest anchors for ground- and origin-preserving root transfer
   const pelvisMap = activeMappings.find((m) => m.targetBone.name === 'pelvis');
-  const srcHipsRestY = pelvisMap ? Math.max(0.2, srcRestWorldP.get(pelvisMap.sourceBone.name)!.y) : 0.95;
-  const dstHipsRestY = pelvisMap ? Math.max(0.2, dstRestWorldP.get('pelvis')!.y) : 0.95;
+  const srcHipsRestP = pelvisMap ? srcRestWorldP.get(pelvisMap.sourceBone.name)! : new Vector3(0, 0.95, 0);
+  const dstHipsRestP = pelvisMap ? dstRestWorldP.get('pelvis')! : new Vector3(0, 0.95, 0);
+  const srcHipsRestY = Math.max(0.2, srcHipsRestP.y);
+  const dstHipsRestY = Math.max(0.2, dstHipsRestP.y);
   const hipsScale = dstHipsRestY / srcHipsRestY;
 
   // Optional Parahuman finishing passes (sole clearance & garment arm clearance)
@@ -1001,6 +1027,7 @@ export function retargetCanonicalHumanoid(
       `lowerarm_twist_01_${s}`, `lowerarm_twist_02_${s}`,
       `upperarm_twist_01_${s}`, `upperarm_twist_02_${s}`,
       `thigh_twist_01_${s}`, `thigh_twist_02_${s}`,
+      `calf_twist_01_${s}`, `calf_twist_02_${s}`,
     ]) {
       if (dstByName.has(tw)) trackedBones.add(tw);
     }
@@ -1048,10 +1075,16 @@ export function retargetCanonicalHumanoid(
     // Reset target to bind pose before applying this frame top-down
     restoreSnap(targetRoot, dstSnap);
 
-    // 1. Root pelvis translation scaled by target/source leg-hips stature ratio
+    // 1. Root pelvis translation scaled by target/source leg-hips stature ratio,
+    // anchored to target's rest XZ so source rigs with non-zero rest pelvis Z (e.g. GNM -0.12 m)
+    // do not shift the target character horizontally away from stations/props.
     if (pelvisMap) {
       pelvisMap.sourceBone.getWorldPosition(tmpSrcPos);
-      tmpWorldPos.set(tmpSrcPos.x * hipsScale, tmpSrcPos.y * hipsScale, tmpSrcPos.z * hipsScale);
+      tmpWorldPos.set(
+        dstHipsRestP.x + (tmpSrcPos.x - srcHipsRestP.x) * hipsScale,
+        tmpSrcPos.y * hipsScale,
+        dstHipsRestP.z + (tmpSrcPos.z - srcHipsRestP.z) * hipsScale,
+      );
       const pelvisParent = pelvisMap.targetBone.parent;
       if (pelvisParent) {
         pelvisParent.updateWorldMatrix(true, false);
@@ -1071,19 +1104,36 @@ export function retargetCanonicalHumanoid(
       m.sourceBone.getWorldQuaternion(tmpSrcQ).normalize();
       tmpDeltaQ.copy(tmpSrcQ).multiply(m.srcRestInvQ).normalize();
       if (m.splitWeight < 0.999) {
+        const hasSpine05 = dstByName.has('spine_05');
+        const hasNeck02 = dstByName.has('neck_02');
         if (m.targetBone.name === 'spine_03') {
-          // Interpolate halfway between parent spine_02's world delta and Chest's full world delta
-          // in parent-relative space (immune to 180° character heading turns!).
+          const frac = hasSpine05 ? 0.35 : m.splitWeight;
           const parDelta = targetWorldDelta.get('spine_02') ?? targetWorldDelta.get('spine_01') ?? targetWorldDelta.get('pelvis');
           if (parDelta) {
             tmpRelDelta.copy(parDelta).invert().multiply(tmpDeltaQ).normalize();
             if (tmpRelDelta.w < 0) tmpRelDelta.set(-tmpRelDelta.x, -tmpRelDelta.y, -tmpRelDelta.z, -tmpRelDelta.w);
-            tmpRelDelta.slerp(idQ, 1 - m.splitWeight).normalize();
+            tmpRelDelta.slerp(idQ, 1 - frac).normalize();
+            tmpDeltaQ.copy(parDelta).multiply(tmpRelDelta).normalize();
+          }
+        } else if (m.targetBone.name === 'spine_04' && hasSpine05) {
+          // On 5-bone UE5 spine, spine_04 takes ~55% of remaining Chest bend; spine_05 takes full Chest world delta.
+          const parDelta = targetWorldDelta.get('spine_03') ?? targetWorldDelta.get('spine_02') ?? targetWorldDelta.get('pelvis');
+          if (parDelta) {
+            tmpRelDelta.copy(parDelta).invert().multiply(tmpDeltaQ).normalize();
+            if (tmpRelDelta.w < 0) tmpRelDelta.set(-tmpRelDelta.x, -tmpRelDelta.y, -tmpRelDelta.z, -tmpRelDelta.w);
+            tmpRelDelta.slerp(idQ, 0.45).normalize();
+            tmpDeltaQ.copy(parDelta).multiply(tmpRelDelta).normalize();
+          }
+        } else if (m.targetBone.name === 'neck_01' && hasNeck02 && !srcByExact.has('Neck2') && !srcByExact.has('neck_02')) {
+          const parDelta = targetWorldDelta.get('spine_05') ?? targetWorldDelta.get('spine_04') ?? targetWorldDelta.get('pelvis');
+          if (parDelta) {
+            tmpRelDelta.copy(parDelta).invert().multiply(tmpDeltaQ).normalize();
+            if (tmpRelDelta.w < 0) tmpRelDelta.set(-tmpRelDelta.x, -tmpRelDelta.y, -tmpRelDelta.z, -tmpRelDelta.w);
+            tmpRelDelta.slerp(idQ, 0.45).normalize();
             tmpDeltaQ.copy(parDelta).multiply(tmpRelDelta).normalize();
           }
         }
-        // Note: spine_04 takes Chest's full world delta (`tmpDeltaQ` untouched!) so total chest
-        // orientation (and shoulder/head placement) stays exact after spine_03 took 55% of the bend.
+        // Top chest (`spine_05` on UE5, `spine_04` on legacy MPFB) and top neck (`neck_02`/`neck_01`) take full world delta.
       }
       targetWorldDelta.set(m.targetBone.name, tmpDeltaQ.clone());
       tmpDstWorldQ.copy(tmpDeltaQ).multiply(m.dstAlignedRestWorldQ).normalize();

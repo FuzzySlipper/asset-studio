@@ -310,7 +310,7 @@ export interface MotionBankValidationResult {
   spec?: MotionBankSpec;
 }
 
-const VALID_RIGS = new Set<MotionPackRigProfile>(['mpfb-123', 'mpfb-57-fps', 'mixamo-22']);
+const VALID_RIGS = new Set<MotionPackRigProfile>(['ue5-core-82', 'ue5-fps-72', 'mpfb-123', 'mpfb-57-fps', 'mixamo-22']);
 const VALID_ACTIVITY_MODES = new Set<MotionBankActivityMode>(['loop', 'oneshot', 'station', 'locomotion', 'pose']);
 const VALID_INTERACTION_KINDS = new Set(['handoff_standing', 'handoff_seated', 'coupled_action']);
 const VALID_HAND_MODES = new Set(['hold', 'support', 'reach', 'rest', 'release', 'free']);
@@ -348,7 +348,7 @@ export function validateMotionBankSpec(raw: unknown): MotionBankValidationResult
     errors.push('version must be a non-empty string');
   }
   if (raw.rig !== undefined && !VALID_RIGS.has(raw.rig as MotionPackRigProfile)) {
-    errors.push(`rig must be one of mpfb-123 | mpfb-57-fps | mixamo-22, got ${JSON.stringify(raw.rig)}`);
+    errors.push(`rig must be one of ue5-core-82 | ue5-fps-72 | mpfb-123 | mpfb-57-fps | mixamo-22, got ${JSON.stringify(raw.rig)}`);
   }
   if (raw.fps !== undefined && (typeof raw.fps !== 'number' || !Number.isFinite(raw.fps) || raw.fps <= 0)) {
     errors.push(`fps must be a positive number, got ${JSON.stringify(raw.fps)}`);

@@ -38,6 +38,7 @@ import {
 } from '../authoring/foundry-schemas.js';
 import { ensureQuaternionContinuity } from '../authoring/mixamo-rig.js';
 import { PARAHUMAN_MPFB_123_V1 } from '../authoring/profiles/parahuman-mpfb-123-v1.js';
+import { isUe5DistalFirstTwistLayout, solveUe5TwistBones } from './ue5-rig.js';
 
 const DIGIT_BONE_RE = /^(?:thumb|index|middle|ring|pinky)_0[1-3]_[lr]$/i;
 const LOWER_BODY_BONE_RE = /^(?:pelvis|thigh_|calf_|foot_|ball_)/i;
@@ -300,6 +301,10 @@ export function solveMpfbLimbTwistHelpers(
   restLocalQuats: ReadonlyMap<string, Quaternion>,
   prevAngles?: Map<string, number>,
 ): void {
+  if (isUe5DistalFirstTwistLayout(bonesByName)) {
+    solveUe5TwistBones(bonesByName, restLocalQuats);
+    return;
+  }
   const applyChainTwist = (parentName: string, childName: string, twists: Array<[string, number]>) => {
     const parent = bonesByName.get(parentName);
     const child = bonesByName.get(childName);

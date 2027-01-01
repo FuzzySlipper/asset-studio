@@ -13,6 +13,7 @@ import {
   applyAdditiveMotionSpec,
   applyWeaponRigFingerGrip,
   auditGlbAnimation,
+  buildCanonicalUe5Skeleton,
   buildExtendedMotionMarksEntry,
   buildFpsWeaponProxy,
   buildGripAnimationClip,
@@ -22,6 +23,8 @@ import {
   BUILTIN_STATION_SPECS,
   compareMotionToClip,
   computeStageDriftReport,
+  convertCharacterSceneToUe5Core82,
+  convertGlbToUe5Core82,
   CREATURE_CLIP_SPEC_SCHEMA,
   buildFpsStarterPack,
   defaultFpsPropConfig,
@@ -47,6 +50,7 @@ import {
   inferWeaponAimFromObject,
   inlineAnchorPoseIntoSpec,
   isCreatureRigProfile,
+  isUe5DistalFirstTwistLayout,
   loadGlbAsset,
   maskClipToUpperBody,
   MOTION_SPEC_SCHEMA,
@@ -76,6 +80,7 @@ import {
   socketScale,
   validateGlbFpsMotion,
   WEAPON_RIG_SCHEMA,
+  type CanonicalUe5Profile,
   type ControlRig,
   type CreatureClipEntrySpec,
   type CreatureClipSpec,
@@ -183,6 +188,7 @@ export const MOTION_METHODS = new Set([
   'motion.describe',
   'motion.initFps',
   'motion.weaponInit',
+  'motion.convertRig',
   'motion.validate',
   'motion.bake',
   'motion.extract',
@@ -206,6 +212,30 @@ export async function handleMotion(
 ): Promise<unknown> {
   // Motion work defaults to a light stick figure unless a surface is asked for.
   const humanReq = { ...params, surface: params.surface ?? 'stick', quality: params.quality ?? 'low' };
+
+  if (method === 'motion.convertRig') {
+    const inGlb = typeof params.inGlb === 'string' ? params.inGlb.trim() : '';
+    const outPath = typeof params.out === 'string' ? params.out.trim() : '';
+    if (!inGlb) throw new Error('motion.convertRig requires params.inGlb');
+    if (!outPath) throw new Error('motion.convertRig requires params.out');
+    const rawRig = typeof params.rig === 'string' && params.rig.trim() ? params.rig.trim() : 'ue5-core-82';
+    const normRig = normalizeBakeRigProfile(rawRig);
+    if (normRig !== 'ue5-core-82' && normRig !== 'ue5-fps-72') {
+      throw new Error(`motion.convertRig: target --rig must be ue5-core-82 or ue5-fps-72 (got "${rawRig}")`);
+    }
+    const { abs: inAbs, buffer } = readFileArrayBuffer(inGlb);
+    const converted = convertGlbToUe5Core82(buffer, { profile: normRig as CanonicalUe5Profile });
+    const outAbs = path.resolve(outPath);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    fs.writeFileSync(outAbs, Buffer.from(converted.glb));
+    return {
+      ok: true,
+      inGlb: inAbs,
+      out: outAbs,
+      bytes: converted.glb.byteLength,
+      ...converted.report,
+    };
+  }
 
   if (method === 'motion.creatureDescribe') {
     const allBackends = describeCreatureClipGenerators();
@@ -709,8 +739,15 @@ export async function handleMotion(
       rig = rigFor(human);
       rig.reset();
       human.root.updateMatrixWorld(true);
-      targetRoot = human.root;
-      targetSkeleton = human.skeleton.skeleton;
+      const reqGripRig = normalizeBakeRigProfile(typeof params.rig === 'string' ? params.rig : undefined);
+      if (reqGripRig === 'ue5-core-82' || reqGripRig === 'ue5-fps-72') {
+        const converted = convertCharacterSceneToUe5Core82(human.root, { profile: reqGripRig });
+        targetRoot = converted.root;
+        targetSkeleton = converted.skeleton;
+      } else {
+        targetRoot = human.root;
+        targetSkeleton = human.skeleton.skeleton;
+      }
     }
 
     const propPresetRaw = typeof params.prop === 'string' ? params.prop.trim().toLowerCase() : '';
@@ -1281,19 +1318,49 @@ export async function handleMotion(
         ...(fittedRig ? { weaponRigOut: fittedPath, fit: fittedRig.fit, supportPenetrationMm: fittedRig.support?.maxPenetrationMm } : {}),
       };
     }
-    // Canonical humanoid bridge for SOMA-30 / SOMA-77 / SMPL-X / Mixamo -> fitted mpfb-123 (or mpfb-57-fps),
-    // preserving original performance & root path, optional additive motion-spec/1 polish, finger locks,
-    // upper-body masking, dual mixamo-22 export, and extended motion-marks/1 emission.
+    // Canonical humanoid bridge for SOMA-30 / SOMA-77 / SMPL-X / Mixamo -> fitted ue5-core-82 /
+    // ue5-fps-72 / mpfb-123 / mpfb-57-fps, preserving original performance & root path, optional
+    // additive motion-spec/1 polish, finger locks, upper-body masking, dual mixamo-22 export, and
+    // extended motion-marks/1 emission.
     const srcBoneSet = new Set(extracted.skeleton.bones.map((b) => b.name));
+    const isUe5Target = rigProfile === 'ue5-core-82' || rigProfile === 'ue5-fps-72';
     const isSourceAlreadyMpfb = srcBoneSet.has('pelvis') && srcBoneSet.has('spine_04') && srcBoneSet.has('upperarm_l');
+    const isSourceAlreadyUe5 =
+      srcBoneSet.has('pelvis') &&
+      srcBoneSet.has('spine_05') &&
+      srcBoneSet.has('neck_02') &&
+      srcBoneSet.has('index_metacarpal_l');
     const wantsCanonicalMpfb =
-      (rigProfile === 'mpfb-123' || rigProfile === 'mpfb-57-fps') &&
-      (sourceFormat !== 'glb' || !isSourceAlreadyMpfb || params.canonical === true || Boolean(params.additiveSpecPath) || params.upperBody === true);
+      (isUe5Target || rigProfile === 'mpfb-123' || rigProfile === 'mpfb-57-fps') &&
+      (sourceFormat !== 'glb' ||
+        (isUe5Target ? !isSourceAlreadyUe5 : !isSourceAlreadyMpfb) ||
+        params.canonical === true ||
+        Boolean(params.additiveSpecPath) ||
+        params.upperBody === true);
 
     if (wantsCanonicalMpfb) {
       let targetRoot = referenceRoot;
       let targetSkeleton = referenceSkeleton;
-      if (!targetRoot || !targetSkeleton) {
+      if (isUe5Target) {
+        const ue5Profile = rigProfile as CanonicalUe5Profile;
+        if (targetRoot && targetSkeleton) {
+          const refBoneMap = new Map(targetSkeleton.bones.map((b) => [b.name, b]));
+          const refIsAlreadyUe5 =
+            refBoneMap.has('spine_05') &&
+            refBoneMap.has('neck_02') &&
+            isUe5DistalFirstTwistLayout(refBoneMap);
+          if (!refIsAlreadyUe5) {
+            const conv = convertCharacterSceneToUe5Core82(targetRoot, { profile: ue5Profile });
+            targetRoot = conv.root;
+            targetSkeleton = conv.skeleton;
+            referenceGlbBuffer = undefined;
+          }
+        } else {
+          const builtUe5 = buildCanonicalUe5Skeleton(ue5Profile);
+          targetRoot = builtUe5.root;
+          targetSkeleton = builtUe5.skeleton;
+        }
+      } else if (!targetRoot || !targetSkeleton) {
         const human = await getHuman(humanReq);
         human.root.updateMatrixWorld(true);
         targetRoot = human.root;
@@ -1993,6 +2060,7 @@ export async function handleMotion(
   let bakeRigBridge: WeaponIkRigBridge | undefined;
   let fittedEyeAnchor: import('three').Vector3 | undefined;
   let solvedOnReference = false;
+  let referenceRootForBake: Object3D | undefined;
   let referenceSkeleton: import('three').Skeleton | undefined;
   const bridgeGlbPath =
     (typeof params.characterGlb === 'string' && params.characterGlb.trim()) ||
@@ -2003,6 +2071,7 @@ export async function handleMotion(
     const refLoaded = await withSilentStdout(() => loadGlbAsset(ref.buffer, { skipTextures: true }));
     const refExt = extractSkeletonFromGlbScene(refLoaded.scene, refLoaded.skeletons, refLoaded.animations);
     if (refExt && typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
+      referenceRootForBake = refLoaded.scene;
       referenceSkeleton = refExt.skeleton;
     }
     bakeRigBridge = extractWeaponIkRigBridge(refLoaded.scene, refLoaded.asset?.extras);
@@ -2097,17 +2166,64 @@ export async function handleMotion(
   rig.reset();
   human.root.updateMatrixWorld(true);
 
+  const isUe5Bake = rigProfile === 'ue5-core-82' || rigProfile === 'ue5-fps-72';
+  const ue5BakeProfile: CanonicalUe5Profile = rigProfile === 'ue5-fps-72' ? 'ue5-fps-72' : 'ue5-core-82';
   let glb: ArrayBuffer;
   if (skeletonOnly) {
+    let exportSourceSkeleton = human.skeleton.skeleton;
+    let exportRefSkeleton = referenceSkeleton;
+    let exportClipList = bakedClips.map((b) => ({ clip: b.clip, extras: b.extras }));
+
+    if (isUe5Bake) {
+      let ue5Root: Object3D;
+      let ue5Skel: Skeleton;
+      if (referenceRootForBake && referenceSkeleton) {
+        const refMap = new Map(referenceSkeleton.bones.map((b) => [b.name, b]));
+        if (refMap.has('spine_05') && refMap.has('neck_02') && isUe5DistalFirstTwistLayout(refMap)) {
+          ue5Root = referenceRootForBake;
+          ue5Skel = referenceSkeleton;
+        } else {
+          const conv = convertCharacterSceneToUe5Core82(referenceRootForBake, { profile: ue5BakeProfile });
+          ue5Root = conv.root;
+          ue5Skel = conv.skeleton;
+        }
+      } else {
+        const built = buildCanonicalUe5Skeleton(ue5BakeProfile);
+        ue5Root = built.root;
+        ue5Skel = built.skeleton;
+      }
+      exportClipList = bakedClips.map((b) => {
+        const ret = retargetCanonicalHumanoid(
+          human.root,
+          human.skeleton.skeleton,
+          b.clip,
+          ue5Root,
+          ue5Skel,
+          {
+            fps: b.spec.fps ?? primary.spec.fps ?? 30,
+            clipName: b.clip.name,
+            keepDigitsNeutral: keepDigitsNeutral || b.spec.keepDigitsNeutral === true,
+            handMode: keepDigitsNeutral ? 'neutral' : 'source',
+            applySoleClearance: false,
+            applyGarmentClearance: false,
+            trackDrift: false,
+          },
+        );
+        return { clip: ret.clip, extras: b.extras };
+      });
+      exportSourceSkeleton = ue5Skel;
+      exportRefSkeleton = ue5Skel;
+    }
+
     glb = await withSilentStdout(() =>
       exportSkeletonOnlyClipsGlb(
-        human.skeleton.skeleton,
-        bakedClips.map((b) => ({ clip: b.clip, extras: b.extras })),
+        exportSourceSkeleton,
+        exportClipList,
         {
           rig: rigProfile,
           keepDigitsNeutral,
           fps: primary.spec.fps ?? 30,
-          referenceSkeleton,
+          referenceSkeleton: exportRefSkeleton,
           postRetargetClip:
             bakeWeaponIk.socket && (bakeWeaponIk.offHandGrip || bakeWeaponIk.offHandSocket)
               ? (retClip, skelRoot, clipIdx) => {
@@ -2129,12 +2245,37 @@ export async function handleMotion(
       ),
     );
   } else {
-    const rawGlb = await exportGLB(human.root, {
-      animations: bakedClips.map((b) => b.clip),
+    let exportRoot: Object3D = human.root;
+    let exportAnims = bakedClips.map((b) => b.clip);
+    if (isUe5Bake) {
+      const converted = convertCharacterSceneToUe5Core82(human.root, { profile: ue5BakeProfile });
+      exportRoot = converted.root;
+      exportAnims = bakedClips.map((b) =>
+        retargetCanonicalHumanoid(
+          human.root,
+          human.skeleton.skeleton,
+          b.clip,
+          converted.root,
+          converted.skeleton,
+          {
+            fps: b.spec.fps ?? primary.spec.fps ?? 30,
+            clipName: b.clip.name,
+            keepDigitsNeutral: keepDigitsNeutral || b.spec.keepDigitsNeutral === true,
+            handMode: keepDigitsNeutral ? 'neutral' : 'source',
+            applySoleClearance: false,
+            applyGarmentClearance: false,
+            trackDrift: false,
+          },
+        ).clip,
+      );
+    }
+    const rawGlb = await exportGLB(exportRoot, {
+      animations: exportAnims,
       onlyVisible: Boolean(params.onlyVisible || params.headless),
-      maxWeights: typeof params.maxWeights === 'number' && params.maxWeights > 0 ? Math.round(params.maxWeights) : undefined,
+      maxWeights: isUe5Bake ? 4 : typeof params.maxWeights === 'number' && params.maxWeights > 0 ? Math.round(params.maxWeights) : undefined,
     });
     glb = patchGlbExtras(rawGlb, {
+      ...(isUe5Bake ? { assetExtras: { rigProfile, contractVersion: 'humanoid-v2', boneCount: rigProfile === 'ue5-fps-72' ? 72 : 82 } } : {}),
       animationExtras: bakedClips.map((b) => b.extras),
     });
   }

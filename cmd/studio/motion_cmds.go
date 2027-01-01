@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|library|build-pack|build-bank|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|convert-rig|library|build-pack|build-bank|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -42,7 +42,7 @@ func runMotion(args []string) error {
            [--prop preset|weapon.glb] [--weapon-rig rig.json] [--grip grip.json] [--socket-json sock.json] [--muzzle-axis +Z] [--no-diagnostics] [--json]
       Compile and run the spec (or validate a baked GLB directly); report errors, clamps, body overlaps, and FPS clearance/barrel-aim/occlusion checks.
   bake [<spec.motion.json>] (--out FILE.glb | --project DIR) [--clips a.motion.json,b.motion.json]
-       [--skeleton-only] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig ref.glb] [--keep-digits-neutral]
+       [--skeleton-only] [--rig ue5-core-82|ue5-fps-72|mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig ref.glb] [--keep-digits-neutral]
        [--fps-context ctx.json] [--character-glb char.glb] [--prop preset|weapon.glb] [--weapon-rig rig.json] [--socket-json sock.json]
        [--fps-fov 75] [--eye-height M] [--fps-offset r,u,f] [--muzzle-axis +Z] [--preset P] [--surface S] [--strict] [--json]
       Validate and bake one or more specs to a GLB clip/pack (solves weaponIk layers & anchors, preserves exact key/mark/event samples).
@@ -83,7 +83,7 @@ func runMotion(args []string) error {
       Auto-detect weapon handle (or honor authored --weapon-rig parts), seat flush into palm, solve contact-driven finger grip, emit weapon-rig/1 sidecar, and optionally render a 4-angle proof sheet.
   weapon-init <weapon.glb> [--out weapon-rig.json] [--recipe axe|sword|rifle|longarm|pistol|...] [--hand R|L] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--flip-edge] [--json]
       Scan a weapon GLB and emit an editable weapon-rig/1 metadata sidecar with auto-detected parts (primaryGrip, cuttingEdge/muzzle, offHand) and candidate movingParts (pump, bolt, mag, trigger, bowstring, limbs).
-  audit-glb <clip.glb> [--clip NAME] [--target-rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1]
+  audit-glb <clip.glb> [--clip NAME] [--target-rig ue5-core-82|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1]
             [--reference-rig ref.glb] [--foot-style digitigrade|unguligrade|plantigrade|graviportal]
             [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
       Audit any humanoid or creature GLB clip for joint coverage, root scale/pivot traps, rest-pose divergence, scale-normalized foot slide, ground penetration (joints + skinned surface), jitter/pops, stance sweep, IK bend, triangle stretch, and loop seams.
@@ -98,8 +98,10 @@ func runMotion(args []string) error {
          [--finger-rig weapon-rig.json] [--station ID|file.json] [--marks in.marks.json] [--upper-body] [--fps 30] [--json]
       Shared Clip Finisher: C0/C1 Hermite loop closure, canonical hub-stance snapping, graduated rolling-contact
       foot pinning + 2-bone leg IK + exact fitted-sole grounding, soft prop/station arm IK, and twist-helper solve.
-  merge <a.glb[=NameA]> <b.glb[=NameB]> ... --out <pack.glb> [--reference-rig char.glb] [--rig mpfb-123] [--fps 30] [--json]
+  merge <a.glb[=NameA]> <b.glb[=NameB]> ... --out <pack.glb> [--reference-rig char.glb] [--rig ue5-core-82|ue5-fps-72|mpfb-123] [--fps 30] [--json]
       Combine multiple skeleton-only clip GLBs into one runtime multi-clip pack GLB (+ merged .marks.json).
+  convert-rig <in.glb> --out <out.glb> [--rig ue5-core-82|ue5-fps-72] [--json]
+      Losslessly re-rig any humanoid character GLB (MetaHuman 342, GNM 125, MPFB2 125, or UE5) onto the locked humanoid-v2 skeleton (ue5-core-82 / ue5-fps-72) with identity Y-up root, strict max-4 skin weights, preserved textures/morphs/sockets, and 0.00 mm rest drift.
   library <list|describe|verify> [--category C] [--quality Q] [--tag T] [--offline] [--json]
       Browse, inspect, and verify the Golden Motion Seed Library (docs/motion/library/index.json).
   build-pack <pack.json> --out-dir <dir> [--reference-rig char.glb] [--only id1,id2] [--force] [--dry-run] [--critique] [--critique-sequences] [--host gpu-lab|colab|local] [--json]
@@ -107,7 +109,7 @@ func runMotion(args []string) error {
   build-bank <bank.json> --out-dir <dir> [--reference-rig char.glb] [--motions-only] [--only pack,...] [--force] [--dry-run] [--critique] [--host gpu-lab|colab|local] [--json]
       Build a complete game motion-bank/1: optionally export near/far bodies, verify sameFrame rest skeletons, build per-frame packs, and emit bank.runtime.json + LICENSES.md.
   retarget <in.glb> --out <out.glb> [--clip NAME | --clips a,b | --all-clips]
-           [--rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
+           [--rig ue5-core-82|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
            [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
            [--no-replant-feet] [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
            [--first-person --target-eye x,y,z [--source-eye 0,0,0] [--source-forward +Z|-Z] [--tolerance 0.05]]
@@ -291,7 +293,7 @@ func runMotion(args []string) error {
 		socketJSONPath := fs.String("socket-json", "", "Optional game socket JSON file or inline JSON (validate --fps)")
 		muzzleAxisStr := fs.String("muzzle-axis", "", "Optional weapon-local muzzle/barrel axis (+Z|-Z|+Y|-Y|+X|-X|x,y,z)")
 		skeletonOnly := fs.Bool("skeleton-only", false, "Export bone-only animation GLB without mesh geometry (bake)")
-		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for bake (mpfb-123|mpfb-57-fps|mixamo-22; mixamo-22 auto-enables --skeleton-only)")
+		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for bake (ue5-core-82|ue5-fps-72|mpfb-123|mpfb-57-fps|mixamo-22; mixamo-22 auto-enables --skeleton-only)")
 		referenceRig := fs.String("reference-rig", "", "Character GLB that will play the clip: mpfb rigs solve the arm on its proportions, mixamo-22 uses its bind pose")
 		clipsArg := fs.String("clips", "", "Comma-separated .motion.json paths for multi-clip pack export (bake)")
 		keepDigitsNeutral := fs.Bool("keep-digits-neutral", false, "Omit finger bone tracks so engine-side grip shaping owns digits (bake)")
@@ -876,7 +878,7 @@ func runMotion(args []string) error {
 		outGlb := fs.String("out-glb", "", "Write skeleton-only single-pose grip GLB clip")
 		proofPath := fs.String("proof", "", "Render a close-up grip proof PNG (player's eye, palm, fingertips, thumb, back of hand) to this path")
 		weaponGizmos := fs.Bool("weapon-gizmos", false, "Render 3D WeaponRigGizmo overlay on --proof contact sheet")
-		rigProfile := fs.String("rig", "mpfb-57-fps", "Target skeleton profile for --out-glb (mpfb-57-fps|mpfb-123)")
+		rigProfile := fs.String("rig", "mpfb-57-fps", "Target skeleton profile for --out-glb (ue5-core-82|ue5-fps-72|mpfb-57-fps|mpfb-123)")
 		preset := fs.String("preset", "", "MPFB2 preset ID")
 		surface := fs.String("surface", "styled", "Surface mode (styled|blockout|mannequin)")
 		quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
@@ -1191,7 +1193,7 @@ func runMotion(args []string) error {
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion audit-glb", flag.ExitOnError)
 		clipName := fs.String("clip", "", "Optional single clip name to audit (default: all clips)")
-		targetRig := fs.String("target-rig", "mixamo-22", "Target runtime skeleton (mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
+		targetRig := fs.String("target-rig", "mixamo-22", "Target runtime skeleton (ue5-core-82|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
 		rigAlias := fs.String("rig", "", "Alias for --target-rig")
 		referenceRig := fs.String("reference-rig", "", "Optional reference GLB whose rest pose overrides canonical bind pose")
 		footStyle := fs.String("foot-style", "", "Creature foot style override (digitigrade|unguligrade|plantigrade|graviportal)")
@@ -1404,7 +1406,7 @@ func runMotion(args []string) error {
 		clipName := fs.String("clip", "", "Single clip name to finish (default: all clips)")
 		rename := fs.String("rename", "", "Optional output clip name override")
 		refRig := fs.String("reference-rig", "", "Fitted skinned Parahuman GLB (provides exact sole geometry & inverse binds)")
-		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile (mpfb-123|mpfb-57-fps|mixamo-22)")
+		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile (ue5-core-82|ue5-fps-72|mpfb-123|mpfb-57-fps|mixamo-22)")
 		loop := fs.Bool("loop", false, "Apply seamless C0/C1 Hermite loop closure")
 		loopBlendSec := fs.Float64("loop-blend-sec", 0, "Loop boundary blend window in seconds")
 		loopTravel := fs.String("loop-travel", "auto", "Loop root mode: auto | in_place | locomotion")
@@ -1623,6 +1625,65 @@ func runMotion(args []string) error {
 		}
 		fmt.Printf("OK  motion merge -> %v (%v bytes, %d clips)\n", report["out"], report["bytes"], len(resolvedInputs))
 		return nil
+
+	case "convert-rig":
+		takes := map[string]bool{
+			"--out": true, "-out": true, "-o": true,
+			"--rig": true, "-rig": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion convert-rig", flag.ExitOnError)
+		outPath := fs.String("out", "", "Output converted GLB path (required)")
+		outShort := fs.String("o", "", "Alias for --out")
+		rigProfile := fs.String("rig", "ue5-core-82", "Target canonical humanoid-v2 profile (ue5-core-82|ue5-fps-72)")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		effOut := strings.TrimSpace(*outPath)
+		if effOut == "" {
+			effOut = strings.TrimSpace(*outShort)
+		}
+		if len(pos) != 1 || effOut == "" {
+			return fmt.Errorf("usage: studio motion convert-rig <in.glb> --out <out.glb> [--rig ue5-core-82|ue5-fps-72] [--json]")
+		}
+		inAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		outAbs, err := filepath.Abs(effOut)
+		if err != nil {
+			return err
+		}
+		params := map[string]any{
+			"inGlb": inAbs,
+			"out":   outAbs,
+			"rig":   strings.TrimSpace(*rigProfile),
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		var report map[string]any
+		if err := worker.Call(ctx, "motion.convertRig", params, &report); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(report)
+		}
+		bytesVal, _ := report["bytes"].(float64)
+		fmt.Printf("OK  motion convert-rig (%v) -> %v (%.1f KB)\n", report["profile"], report["out"], bytesVal/1024.0)
+		fmt.Printf("    joints: %v -> %v  meshes: %v  maxRestDrift: %v mm  legacyMpfb: %v\n",
+			report["sourceJointCount"], report["targetJointCount"], report["convertedMeshes"],
+			report["maxRestVertexDriftMm"], report["sourceWasLegacyMpfb"])
+		if ins, ok := report["jointsInserted"].([]any); ok && len(ins) > 0 {
+			fmt.Printf("    inserted: %v\n", ins)
+		}
+		if socks, ok := report["preservedSockets"].([]any); ok && len(socks) > 0 {
+			fmt.Printf("    sockets:  %v\n", socks)
+		}
+		if stripped, ok := report["strippedAnimations"].([]any); ok && len(stripped) > 0 {
+			fmt.Printf("    stripped legacy animations: %v\n", stripped)
+		}
+		return nil
+
 	case "retarget":
 		takes := map[string]bool{
 			"--out": true, "-out": true,
@@ -1686,7 +1747,7 @@ func runMotion(args []string) error {
 		clipName := fs.String("clip", "", "Single clip name to retarget (default: first clip)")
 		clipsArg := fs.String("clips", "", "Comma-separated clip names to retarget into one pack")
 		allClips := fs.Bool("all-clips", false, "Retarget every clip in the input GLB")
-		rigProfile := fs.String("rig", "mixamo-22", "Target skeleton profile (mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
+		rigProfile := fs.String("rig", "mixamo-22", "Target skeleton profile (ue5-core-82|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
 		targetRigAlias := fs.String("target-rig", "", "Alias for --rig")
 		referenceRig := fs.String("reference-rig", "", "Optional reference GLB bind pose")
 		sourceConvention := fs.String("source-convention", "", "Optional creature source bone-map convention (e.g. mesh2motion/fox, mesh2motion/horse, creature-v1)")

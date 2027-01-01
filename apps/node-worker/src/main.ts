@@ -65,6 +65,7 @@ import {
 import { CLOTH_METHODS, handleCloth } from './cloth';
 import { buildProcMesh, exportProcMeshGLB, type ProcMeshRecipe } from '@asset-studio/proc-mesh';
 import { handleMotion, MOTION_METHODS } from './motion.js';
+import { convertGlbToUe5Core82, type CanonicalUe5Profile } from '@asset-studio/motion';
 import { handleParabot, PARABOT_METHODS } from './parabot.js';
 import { handleParacritter, PARACRITTER_METHODS } from './paracritter.js';
 import { handleVoxel, VOXEL_METHODS } from './voxel.js';
@@ -491,15 +492,24 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       const maxWeights =
         typeof params.maxWeights === 'number' && params.maxWeights > 0 ? Math.round(params.maxWeights) : triangleBudget ? 4 : undefined;
       const glb = await human.exportGLB({ onlyVisible, maxWeights, triangleBudget });
+      let finalBytes = Buffer.from(glb);
+      const reqRig = typeof params.rig === 'string' ? params.rig.trim() : '';
+      let rigConversion: unknown;
+      if (reqRig === 'ue5-core-82' || reqRig === 'ue5-fps-72') {
+        const converted = convertGlbToUe5Core82(finalBytes, { profile: reqRig as CanonicalUe5Profile });
+        finalBytes = Buffer.from(converted.glb);
+        rigConversion = converted.report;
+      }
       fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-      fs.writeFileSync(outPath, Buffer.from(glb));
+      fs.writeFileSync(outPath, finalBytes);
       return {
         out: path.resolve(outPath),
-        bytes: glb.byteLength,
+        bytes: finalBytes.byteLength,
         basis: human.basis,
         headless: human.headless,
         onlyVisible,
-        maxWeights: maxWeights ?? null,
+        maxWeights: reqRig === 'ue5-core-82' || reqRig === 'ue5-fps-72' ? 4 : (maxWeights ?? null),
+        ...(rigConversion ? { rig: reqRig, rigConversion } : {}),
       };
     }
 

@@ -278,7 +278,7 @@ func validateMotionBankGo(b *motionBankSpec) []string {
 	if strings.TrimSpace(b.Version) == "" {
 		errs = append(errs, "bank requires non-empty \"version\"")
 	}
-	if b.Rig != "" && b.Rig != "mpfb-123" && b.Rig != "mpfb-57-fps" && b.Rig != "mixamo-22" {
+	if b.Rig != "" && b.Rig != "ue5-core-82" && b.Rig != "ue5-fps-72" && b.Rig != "mpfb-123" && b.Rig != "mpfb-57-fps" && b.Rig != "mixamo-22" {
 		errs = append(errs, fmt.Sprintf("unsupported rig %q", b.Rig))
 	}
 	if len(b.Frames) == 0 {
@@ -904,7 +904,7 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 
 		if !opts.MotionsOnly && strings.TrimSpace(b.Recipe) != "" {
 			recipeAbs := resolvePathRelOrRepo(b.Recipe, bankDir, repoRoot)
-			cached, err := exportBankBodyLod(worker, bid, recipeAbs, nearAbs, farAbs, cacheRoot, bank.LOD, opts.Force)
+			cached, err := exportBankBodyLod(worker, bid, recipeAbs, nearAbs, farAbs, cacheRoot, rigProfile, bank.LOD, opts.Force)
 			if err != nil {
 				return nil, fmt.Errorf("motion build-bank: export body %q: %w", bid, err)
 			}
@@ -1453,7 +1453,7 @@ func resolveClipLicense(c motionPackClipSpec, seedByID map[string]motionSeedEntr
 
 func exportBankBodyLod(
 	worker *nodeworker.Client,
-	bodyID, recipeAbs, nearAbs, farAbs, cacheRoot string,
+	bodyID, recipeAbs, nearAbs, farAbs, cacheRoot, rigProfile string,
 	lod *motionBankLodConfig,
 	force bool,
 ) (bool, error) {
@@ -1467,7 +1467,7 @@ func exportBankBodyLod(
 	}
 
 	h := sha256.New()
-	h.Write([]byte("bank-body/1:" + bodyID + ":"))
+	h.Write([]byte("bank-body/1:" + bodyID + ":" + rigProfile + ":"))
 	h.Write(rawRecipe)
 	lodBytes, _ := json.Marshal(lod)
 	h.Write(lodBytes)
@@ -1488,6 +1488,9 @@ func exportBankBodyLod(
 		exportParams[k] = v
 	}
 	exportParams["out"] = fullAbs
+	if rigProfile == "ue5-core-82" || rigProfile == "ue5-fps-72" {
+		exportParams["rig"] = rigProfile
+	}
 	if _, hasDir := exportParams["assetDir"]; !hasDir {
 		exportParams["assetDir"] = filepath.Dir(recipeAbs)
 	}

@@ -531,6 +531,7 @@ export async function auditGlbAnimation(
       const upperNode =
         matchedBones.get('head') ??
         matchedBones.get('mixamorig:Head') ??
+        matchedBones.get('spine_05') ??
         matchedBones.get('spine_04') ??
         matchedBones.get('spine_03');
       if (upperNode) {

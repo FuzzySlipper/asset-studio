@@ -23,7 +23,7 @@ import type { Side } from './types.js';
 export const MOTION_PACK_SCHEMA = 'motion-pack/1' as const;
 export const MOTION_SEED_LIBRARY_SCHEMA = 'motion-seed-library/1' as const;
 
-export type MotionPackRigProfile = 'mpfb-123' | 'mpfb-57-fps' | 'mixamo-22';
+export type MotionPackRigProfile = 'ue5-core-82' | 'ue5-fps-72' | 'mpfb-123' | 'mpfb-57-fps' | 'mixamo-22';
 
 // ── 1. Declarative Pack Schema (`motion-pack/1`) ────────────────────────────────────────────
 
@@ -315,7 +315,7 @@ function isNonEmptyString(v: unknown): v is string {
   return typeof v === 'string' && v.trim().length > 0;
 }
 
-const VALID_RIGS = new Set(['mpfb-123', 'mpfb-57-fps', 'mixamo-22']);
+const VALID_RIGS = new Set(['ue5-core-82', 'ue5-fps-72', 'mpfb-123', 'mpfb-57-fps', 'mixamo-22']);
 const VALID_SIDES = new Set(['L', 'R']);
 const VALID_SEED_CATEGORIES = new Set<MotionSeedCategory>([
   'craft',
@@ -431,7 +431,7 @@ export function validateMotionPackSpec(raw: unknown): {
     errors.push('motion-pack/1 requires non-empty string "id"');
   }
   if (obj.rig !== undefined && (!isNonEmptyString(obj.rig) || !VALID_RIGS.has(obj.rig))) {
-    errors.push(`invalid rig ${JSON.stringify(obj.rig)} (expected mpfb-123 | mpfb-57-fps | mixamo-22)`);
+    errors.push(`invalid rig ${JSON.stringify(obj.rig)} (expected ue5-core-82 | ue5-fps-72 | mpfb-123 | mpfb-57-fps | mixamo-22)`);
   }
   if (obj.fps !== undefined && (typeof obj.fps !== 'number' || !Number.isFinite(obj.fps) || obj.fps <= 0)) {
     errors.push('"fps" must be a positive number');

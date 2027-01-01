@@ -37,6 +37,8 @@ import {
   getRigProfile,
   isCreatureRigProfile,
   resolveRigProfile,
+  UE5_CORE_82_JOINT_NAMES,
+  UE5_FPS_72_JOINT_NAMES,
 } from './rig-registry.js';
 import {
   retargetCreatureClip,
@@ -368,9 +370,47 @@ export function buildSkeletonOnlyRoot(sourceSkeleton: Skeleton, rig: MotionBakeR
     return buildCanonicalMixamo22Skeleton().root;
   }
   const rootGroup = new Group();
-  rootGroup.name = norm === 'mpfb-57-fps' ? 'ParahumanMPFB57FPSRig' : 'ParahumanMPFB123Rig';
+  rootGroup.name =
+    norm === 'ue5-core-82'
+      ? 'CanonicalUE5Core82Rig'
+      : norm === 'ue5-fps-72'
+        ? 'CanonicalUE5Fps72Rig'
+        : norm === 'mpfb-57-fps'
+          ? 'ParahumanMPFB57FPSRig'
+          : 'ParahumanMPFB123Rig';
   const srcByName = new Map<string, Bone>(sourceSkeleton.bones.map((b) => [b.name, b]));
   sourceSkeleton.bones[0]?.updateMatrixWorld(true);
+
+  if (norm === 'ue5-core-82' || norm === 'ue5-fps-72') {
+    const orderedNames = norm === 'ue5-fps-72' ? UE5_FPS_72_JOINT_NAMES : UE5_CORE_82_JOINT_NAMES;
+    const dstByName = new Map<string, Bone>();
+    for (const jName of orderedNames) {
+      const src = srcByName.get(jName);
+      if (!src) continue;
+      const dst = new Bone();
+      dst.name = src.name;
+      dst.position.copy(src.position);
+      dst.quaternion.copy(src.quaternion);
+      dst.scale.copy(src.scale);
+      dstByName.set(jName, dst);
+    }
+    for (const jName of orderedNames) {
+      const src = srcByName.get(jName);
+      const dst = dstByName.get(jName);
+      if (!src || !dst) continue;
+      let par: Object3D | null = src.parent;
+      while (par && (!((par as Bone).isBone) || !dstByName.has(par.name))) {
+        par = par.parent;
+      }
+      if (par && dstByName.has(par.name)) {
+        dstByName.get(par.name)!.add(dst);
+      } else {
+        rootGroup.add(dst);
+      }
+    }
+    rootGroup.updateMatrixWorld(true);
+    return rootGroup;
+  }
 
   if (norm === 'mpfb-57-fps') {
     const dstByName = new Map<string, Bone>();
@@ -862,7 +902,15 @@ export async function exportSkeletonOnlyClipsGlb(
     void targetSkel;
   } else {
     skelRoot = buildSkeletonOnlyRoot(sourceSkeleton, rig);
-    exportedBoneCount = rig === 'mpfb-57-fps' ? MPFB_57_FPS_BONE_SPECS.length : sourceSkeleton.bones.length;
+    const ue5FpsAllowed = rig === 'ue5-fps-72' ? new Set(UE5_FPS_72_JOINT_NAMES) : null;
+    exportedBoneCount =
+      rig === 'mpfb-57-fps'
+        ? MPFB_57_FPS_BONE_SPECS.length
+        : rig === 'ue5-fps-72'
+          ? UE5_FPS_72_JOINT_NAMES.length
+          : rig === 'ue5-core-82'
+            ? UE5_CORE_82_JOINT_NAMES.length
+            : sourceSkeleton.bones.length;
     exportClips = clips.map((entry) => {
       if (rig === 'mpfb-57-fps') {
         return ensureQuaternionContinuity(
@@ -871,7 +919,15 @@ export async function exportSkeletonOnlyClipsGlb(
           }),
         );
       }
-      const base = options.keepDigitsNeutral ? stripDigitTracks(entry.clip) : entry.clip.clone();
+      let base = options.keepDigitsNeutral ? stripDigitTracks(entry.clip) : entry.clip.clone();
+      if (ue5FpsAllowed) {
+        const filtered = base.tracks.filter((tr) => {
+          const dot = tr.name.lastIndexOf('.');
+          const bName = dot > 0 ? tr.name.slice(0, dot) : tr.name;
+          return ue5FpsAllowed.has(bName);
+        });
+        base = new AnimationClip(base.name, base.duration, filtered);
+      }
       return ensureQuaternionContinuity(base);
     });
   }
@@ -885,7 +941,7 @@ export async function exportSkeletonOnlyClipsGlb(
     if ((o as Bone).isBone) skinBones.push(o as Bone);
   });
   let referenceBinds: Map<string, Matrix4> | undefined;
-  if (rig === 'mpfb-123' || rig === 'mpfb-57-fps') {
+  if (rig === 'mpfb-123' || rig === 'mpfb-57-fps' || rig === 'ue5-core-82' || rig === 'ue5-fps-72') {
     referenceBinds = preserveReferenceRest(skinBones, options.referenceSkeleton ?? sourceSkeleton);
     skelRoot.updateMatrixWorld(true);
   }
