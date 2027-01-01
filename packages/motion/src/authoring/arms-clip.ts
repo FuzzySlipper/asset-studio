@@ -92,6 +92,11 @@ const between = (a: Rigid, b: Rigid, u: number): Rigid => ({ p: a.p.clone().lerp
 const direction = (from: Vector3, to: Vector3) => to.clone().sub(from).normalize();
 const swing = (from: Vector3, to: Vector3) => new Quaternion().setFromUnitVectors(from, to);
 
+/** The joint a weapon rig hangs its weapon from when that is not a hand, such as `weapon_r`. */
+export function weaponCarrier(rig: { handBone?: string }, bones: { has(name: string): boolean }): string | null {
+  return rig.handBone && /^weapon_[lr]$/.test(rig.handBone) && bones.has(rig.handBone) ? rig.handBone : null;
+}
+
 const seat = ({ socket }: WeaponRigSpec): Rigid => ({ p: new Vector3(...socket.position), q: new Quaternion(...socket.quaternion).normalize() });
 
 /** Where `other` is, seen from the weapon it stands in for: sights on sights between guns, else grip on grip. */
@@ -140,6 +145,8 @@ export class ArmsClip {
   private readonly rig: SpecRig;
   private readonly weaponRig: WeaponRigSpec;
   private readonly socket: Rigid;
+  /** The joint that carries the weapon, when its rig names one of its own. Otherwise the hand does. */
+  private readonly carrier: string | null;
   private readonly refit: { socket: Rigid; from: Rigid; fingers: Array<[Bone, Quaternion]> } | null;
   private readonly wrist: WristRange;
   private camera: FpsCameraConfig;
@@ -167,8 +174,10 @@ export class ArmsClip {
     const held = gripForHandAxes(options.weaponRig, options.skeleton);
     this.weaponRig = scaleWeaponGeometry(held, socketScale(held.socket));
     this.socket = seat(held);
+    this.carrier = weaponCarrier(held, this.bones);
     this.refit = null;
     if (options.refit) {
+      if (this.carrier || weaponCarrier(options.refit, this.bones)) throw new Error('a weapon on its own joint cannot be refitted: its rig does not say how the hand holds it');
       const other = gripForHandAxes(options.refit, options.skeleton);
       const fingers = Object.entries(other.fingerQuaternions ?? {}).flatMap(([name, q]): Array<[Bone, Quaternion]> => {
         const bone = this.bones.get(name);
@@ -238,7 +247,7 @@ export class ArmsClip {
     if (moved.p.length() < 1e-7 && moved.q.angleTo(new Quaternion()) < 1e-6 && Math.abs(when - t) < 1e-7 && spec === this.baked.compiled.spec && !this.refit) return still;
 
     const ask = (side: 'l' | 'r', plan: Plan, time: number) => this.forearmAsked(plan.layer!, side === main ? 'forearm' : 'offForearm', time);
-    const hand = times(this.refit ? times(now, this.refit.from) : now, inverse(this.refit?.socket ?? this.socket));
+    const hand = this.carrier ? times(moved, states[main].hand) : times(this.refit ? times(now, this.refit.from) : now, inverse(this.refit?.socket ?? this.socket));
     const gave = this.place(main, states[main], hand, moved, ask(main, this.baked, when), ask(main, edit.plan, t));
     if (joint?.parent && jointWas) this.setWorld(joint, times(moved, jointWas));
 
@@ -350,10 +359,14 @@ export class ArmsClip {
     return new Vector3().addScaledVector(right, way.x).addScaledVector(up, way.y).addScaledVector(forward, way.z).normalize();
   }
 
-  /** How much the support hand is on the weapon: 1 while the clip has it in its place there. */
+  /**
+   * How much the support hand goes with the weapon: 1 while the clip has it in its place there. Where the weapon has a
+   * joint of its own, hands may slide along it or work at it, so they go with it wherever they are.
+   */
   private holding(plan: Plan, t: number, weapon: Rigid, hand: Rigid): number {
     const side = plan.layer!.weaponIk;
     if (!this.support || !evaluateWeaponIkAt(plan.compiled, t)[side]?.lockOffHand) return 0;
+    if (this.carrier) return 1;
     const off = times(weapon, this.support).p.distanceTo(hand.p);
     const u = clamp((HOLD_FAR_M - off) / (HOLD_FAR_M - HOLD_NEAR_M), 0, 1);
     return u * u * (3 - 2 * u);
@@ -401,7 +414,7 @@ export class ArmsClip {
   }
 
   private weaponIn(side: 'l' | 'r'): Rigid {
-    return times(this.at(`hand_${side}`), this.socket);
+    return times(this.at(this.carrier ?? `hand_${side}`), this.socket);
   }
 
   private arm(s: 'l' | 'r'): ArmState {

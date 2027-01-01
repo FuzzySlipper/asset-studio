@@ -587,7 +587,11 @@ animations: {
 }
 ```
 
+A clip can have several items with the same `clipName`, each with a spec of its own: `{ id: 'Reload.left', label: 'Reload (left hand)', clipName: 'Reload', edit: … }` edits the left hand of a reload, with a rig for that bare hand. They are listed below the clip's first item. The project's bake applies one after the other.
+
 A layer's `posAt` names the part of the weapon rig that its keys' `pos` places, in place of `aim.origin`. Give a weapon `autoGrip: false` when its rig already holds the game's own hold. Without it, a rig with a primary grip is fitted to the hand again, and the weapon no longer sits where the keys say.
+
+Set the rig's `handBone` to the arms' weapon joint (`weapon_r`), with `socket` in that joint's space and no `handAxes`, when a hand moves on the weapon: a swing that slides the hands along a haft, or a reload. The Lab and `rekey` then read the weapon from the joint, and every hand that goes with it (`lockOffHand` for the support hand) keeps its place on it at each moment. Without it the weapon is taken from the leading hand, and the support hand follows only while it is where the clip started it. Such a rig cannot be used with `refit`. worlds-chaos uses it for all its weapons.
 
 #### Baking the edits without the project's old pipeline (`studio motion rekey`)
 

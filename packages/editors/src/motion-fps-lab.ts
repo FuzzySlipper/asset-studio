@@ -17,6 +17,7 @@ import {
   aimFrameFromHandle,
   applyWeaponRigFingerGrip,
   socketScale,
+  weaponCarrier,
   applySolvedHandGripPose,
   applyWeaponMovingParts,
   buildFpsWeaponProxy,
@@ -332,7 +333,8 @@ export class MotionFpsLab {
     // Direct hand-bone socket path (works identically on Parahuman AND external mixamo-22 / custom GLBs!)
     if (this.explicitSocket && this.customPropScene) {
       const cloned = cloneModel(this.customPropScene);
-      const mounted = mountPropWithGrip(handBone, cloned, this.explicitSocket);
+      const joint = skeleton && this.activeWeaponRig && weaponCarrier(this.activeWeaponRig, new Set(skeleton.bones.map((b) => b.name)));
+      const mounted = mountPropWithGrip((joint && skeleton.bones.find((b) => b.name === joint)) || handBone, cloned, this.explicitSocket);
       this.propAnchor = mounted as THREE.Group;
       this.propInner = cloned as THREE.Group;
       this.mountedPropObject = mounted;

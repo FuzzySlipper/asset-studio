@@ -150,6 +150,24 @@ describe('editing weapon keys on arms that play a baked clip', () => {
     expect(mm(grip(aimed), grip(spec))).toBeLessThan(0.01 + mm(view.weaponNow().position, asked.position));
   });
 
+  it('takes the weapon from its own joint, and both hands along wherever they are on it', () => {
+    const spec = specOf({ lockOffHand: true });
+    const { root, skeleton, clip, bones } = arms(spec);
+    // The right hand swings along a weapon that stands still, and the left one is nowhere near it.
+    const weaponRig = { ...WEAPON, handAxes: undefined, handBone: 'weapon_r', socket: { position: [0, 0, 0.1], quaternion: [0, 0, 0, 1] } } as unknown as WeaponRigSpec;
+    const view = new ArmsClip({ root, skeleton, clip, spec, rig, weaponRig });
+    const edited = withLayer(spec, offsetWeaponKeys(layerOf(spec), [1], { pos: [6, 5, 0.02], aim: [4, -8] }));
+    const seen = (s: MotionSpec) => {
+      view.pose(s, 0.4);
+      const back = bones.get('weapon_r')!.matrixWorld.clone().invert();
+      return { weapon: at(bones.get('weapon_r')!), hands: ['hand_r', 'hand_l'].map((n) => at(bones.get(n)!).applyMatrix4(back)) };
+    };
+    const [was, now] = [seen(spec), seen(edited)];
+    expect(mm(was.weapon, now.weapon)).toBeGreaterThan(40);
+    now.hands.forEach((h, i) => expect(mm(h, was.hands[i])).toBeLessThan(0.01));
+    expect(() => new ArmsClip({ root, skeleton, clip, spec, rig, weaponRig, refit: WEAPON })).toThrow(/refitted/);
+  });
+
   it('gives the forearm way before the wrist bends too far', () => {
     const spec = specOf({});
     const { view } = arms(spec);

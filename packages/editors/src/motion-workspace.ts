@@ -342,7 +342,8 @@ export function mountMotionWorkspace(
     const prefix = (animCfg.embeddedPrefix ?? '').trim().toLowerCase();
 
     const entries: typeof allAnimEntries = [];
-    const known = new Map((animCfg.items ?? []).filter((i) => i.kind === 'embedded').map((i) => [i.clipName ?? i.id, i]));
+    const known = new Map<string, MotionWorkspaceAnimationItem[]>();
+    for (const i of (animCfg.items ?? []).filter((i) => i.kind === 'embedded')) known.set(i.clipName ?? i.id, [...(known.get(i.clipName ?? i.id) ?? []), i]);
 
     if (includeEmbedded && embeddedClips.length > 0) {
       const sorted = [...embeddedClips].sort((a, b) => {
@@ -354,12 +355,16 @@ export function mountMotionWorkspace(
         return a.name.localeCompare(b.name);
       });
       for (const c of sorted) {
-        entries.push({
-          key: `embedded:${c.name}`,
-          label: `${c.name} (${c.duration.toFixed(2)}s)${unsaved.has(c.name) ? ' · not saved' : ''}`,
+        const [main, ...others] = known.get(c.name) ?? [];
+        const entry = (item: MotionWorkspaceAnimationItem, name: string) => entries.push({
+          key: `embedded:${item.id}`,
+          label: `${name} (${c.duration.toFixed(2)}s)${unsaved.has(item.id) ? ' · not saved' : ''}`,
           group: 'embedded',
-          item: { ...known.get(c.name), id: c.name, label: c.name, kind: 'embedded', clipName: c.name },
+          item: { ...item, label: name, clipName: c.name },
         });
+        entry({ ...main, id: c.name, kind: 'embedded' }, c.name);
+        // The same clip with other keys to edit, such as its other hand.
+        for (const item of others) entry(item, item.label || item.id);
       }
     }
 
@@ -520,7 +525,7 @@ export function mountMotionWorkspace(
       if (disposed || !editorHandle || activeAnimKey !== key || getActiveChar() !== arms) return;
       const source: ClipSpecSource = {
         spec,
-        edited: unsaved.get(clipName),
+        edited: unsaved.get(item.id),
         weaponRig: heldRig,
         wrist,
         keyNote: specs.keyNote,
@@ -529,9 +534,9 @@ export function mountMotionWorkspace(
           return `${resolveProjectUrl(ctx, arms.glb!)}?saved=${Date.now()}`;
         },
         onEdited: (edited) => {
-          if (Boolean(edited) !== unsaved.has(clipName)) setTimeout(rebuildAnimationEntries);
-          if (edited) unsaved.set(clipName, edited);
-          else unsaved.delete(clipName);
+          if (Boolean(edited) !== unsaved.has(item.id)) setTimeout(rebuildAnimationEntries);
+          if (edited) unsaved.set(item.id, edited);
+          else unsaved.delete(item.id);
         },
       };
       editorHandle.openClipSpec(clipName, source);

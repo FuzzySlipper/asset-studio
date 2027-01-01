@@ -220,6 +220,10 @@ export interface WeaponRigSpec {
   weapon?: string;
   recipe: GripRecipeId;
   side: Side;
+  /**
+   * The joint `socket` is in. Besides the hand, it may be the arms' own weapon joint (`weapon_r`, `weapon_l`), for clips
+   * in which the hand that leads moves on the weapon. `ArmsClip` then takes the weapon from there.
+   */
   handBone: string;
   /** Which joint axes `socket` and `fingerQuaternions` are in; see `GripSocketExport.handAxes`. */
   handAxes?: 'ue5';
