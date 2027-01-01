@@ -48,6 +48,11 @@ export interface ArmsClipOptions {
   rig: SpecRig;
   /** The weapon the clip was made with, and how the hand holds it. */
   weaponRig: WeaponRigSpec;
+  /**
+   * Another weapon to hold instead. It points where the first one did, a gun by its sights, with its grip (a gun's rear
+   * sight) in the same place, and the fingers that hold it take its own solve and keep what the clip does with them.
+   */
+  refit?: WeaponRigSpec;
   camera?: Partial<FpsCameraConfig>;
   wrist?: Partial<WristRange>;
 }
@@ -87,6 +92,17 @@ const between = (a: Rigid, b: Rigid, u: number): Rigid => ({ p: a.p.clone().lerp
 const direction = (from: Vector3, to: Vector3) => to.clone().sub(from).normalize();
 const swing = (from: Vector3, to: Vector3) => new Quaternion().setFromUnitVectors(from, to);
 
+const seat = ({ socket }: WeaponRigSpec): Rigid => ({ p: new Vector3(...socket.position), q: new Quaternion(...socket.quaternion).normalize() });
+
+/** Where `other` is, seen from the weapon it stands in for: sights on sights between guns, else grip on grip. */
+function standIn(weapon: WeaponRigSpec, other: WeaponRigSpec): Rigid {
+  const [was, now] = [weapon.parts?.sights, other.parts?.sights];
+  const line = (s: { rear: number[]; front: number[] }) => direction(new Vector3(...(s.rear as [number, number, number])), new Vector3(...(s.front as [number, number, number])));
+  const q = was && now ? swing(line(now), line(was)) : new Quaternion();
+  const at = (rig: WeaponRigSpec) => new Vector3(...((was && now ? rig.parts?.sights?.rear : rig.parts?.primaryGrip?.point) ?? [0, 0, 0]));
+  return { p: at(weapon).sub(at(other).applyQuaternion(q)), q };
+}
+
 /** The layer that places the weapon: the last unmuted absolute one. */
 function placingLayer(spec: MotionSpec): WeaponIkLayer | null {
   return spec.layers.filter(isWeaponIkLayer).filter((l) => !l.mute && l.mode !== 'add').pop() ?? null;
@@ -124,6 +140,7 @@ export class ArmsClip {
   private readonly rig: SpecRig;
   private readonly weaponRig: WeaponRigSpec;
   private readonly socket: Rigid;
+  private readonly refit: { socket: Rigid; from: Rigid; fingers: Array<[Bone, Quaternion]> } | null;
   private readonly wrist: WristRange;
   private camera: FpsCameraConfig;
   private tracks: Array<{ target: Vector3 | Quaternion; interpolant: Interpolant }> = [];
@@ -149,7 +166,17 @@ export class ArmsClip {
     this.wrist = { ...DEFAULT_WRIST_RANGE, ...options.wrist };
     const held = gripForHandAxes(options.weaponRig, options.skeleton);
     this.weaponRig = scaleWeaponGeometry(held, socketScale(held.socket));
-    this.socket = { p: new Vector3(...held.socket.position), q: new Quaternion(...held.socket.quaternion).normalize() };
+    this.socket = seat(held);
+    this.refit = null;
+    if (options.refit) {
+      const other = gripForHandAxes(options.refit, options.skeleton);
+      const fingers = Object.entries(other.fingerQuaternions ?? {}).flatMap(([name, q]): Array<[Bone, Quaternion]> => {
+        const bone = this.bones.get(name);
+        const was = held.fingerQuaternions?.[name];
+        return bone && was ? [[bone, new Quaternion(...q).multiply(new Quaternion(...was).invert()).normalize()]] : [];
+      });
+      this.refit = { socket: seat(other), from: standIn(this.weaponRig, scaleWeaponGeometry(other, socketScale(other.socket))), fingers };
+    }
     this.setBaked(options.clip, options.spec);
   }
 
@@ -208,12 +235,14 @@ export class ArmsClip {
       p: target.p.clone().add(stray.p).sub(made.p),
     };
     const moved = times(now, inverse(was));
-    if (moved.p.length() < 1e-7 && moved.q.angleTo(new Quaternion()) < 1e-6 && Math.abs(when - t) < 1e-7 && spec === this.baked.compiled.spec) return still;
+    if (moved.p.length() < 1e-7 && moved.q.angleTo(new Quaternion()) < 1e-6 && Math.abs(when - t) < 1e-7 && spec === this.baked.compiled.spec && !this.refit) return still;
 
     const ask = (side: 'l' | 'r', plan: Plan, time: number) => this.forearmAsked(plan.layer!, side === main ? 'forearm' : 'offForearm', time);
-    const hand = times(now, inverse(this.socket));
+    const hand = times(this.refit ? times(now, this.refit.from) : now, inverse(this.refit?.socket ?? this.socket));
     const gave = this.place(main, states[main], hand, moved, ask(main, this.baked, when), ask(main, edit.plan, t));
     if (joint?.parent && jointWas) this.setWorld(joint, times(moved, jointWas));
+
+    for (const [bone, more] of this.refit?.fingers ?? []) bone.quaternion.premultiply(more);
 
     const holding = this.holding(edit.plan, t, was, states[off].hand);
     if (holding > 0) {

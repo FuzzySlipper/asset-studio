@@ -589,6 +589,20 @@ animations: {
 
 A layer's `posAt` names the part of the weapon rig that its keys' `pos` places, in place of `aim.origin`. Give a weapon `autoGrip: false` when its rig already holds the game's own hold. Without it, a rig with a primary grip is fitted to the hand again, and the weapon no longer sits where the keys say.
 
+#### Baking the edits without the project's old pipeline (`studio motion rekey`)
+
+A project can keep its shipped clips as sources and bake only what changed, with nothing solved on a body:
+
+```bash
+studio motion rekey --clips-glb source.clips.glb --jobs jobs.json --out clips.glb
+```
+
+Each job is `{clip, sourceSpec, spec, weaponRig, refit?, as?, camera?, wrist?}`. `sourceSpec` says what the source clip does and `spec` what it should do now; the result is what the FPS Lab shows for that edit. A job that asks for nothing new gives the source back unchanged, so fingers, reloads and free hands survive. Give `sourceSpec` keys that lie on the clip's real path: a key's distance from it is kept as the clip's own stray.
+
+With `refit`, the clip is held by another weapon instead: grip on grip, or sights on sights between two guns, with that weapon's fingers. `as` names the new clip. Check an aimed gun afterwards: one whose sights sit far closer together than the first one's can end up half a degree off.
+
+Rusty Wandering's `authoring/tools/held/fps_clips.py` is a complete example: source clips, one spec per family, a copy per weapon, and holds that take their shots and reloads along.
+
 ### Creating a Project-Specific FPS Studio Tab (`ctx.mountMotionWorkspace`)
 Any game repo can add a preconfigured sidebar tab to Asset Studio Hub (already loaded with its character, weapon dropdown + `weapon-rig/1` sidecars, animation clip list, `+ Template…` Jam Bar, and FPS Lab) in ~25 lines using a Studio plugin (`studio-plugins/fps-anim.mjs` registered in `asset-studio.json`):
 

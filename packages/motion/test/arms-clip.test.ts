@@ -9,6 +9,7 @@ import {
   matchWeaponKeys,
   offsetWeaponKeys,
   putWeaponKey,
+  rekeyArmsClip,
   retimeWeaponKey,
   sampleWeaponLayer,
   type MotionSpec,
@@ -171,5 +172,48 @@ describe('matchWeaponKeys', () => {
     expect(matchWeaponKeys([keys[0], key(0.4, 30, 0), keys[2]], keys)).toEqual([0, 1, 2]);
     expect(matchWeaponKeys([keys[0], key(0.2, 12, 35), keys[1], keys[2]], keys)).toEqual([0, -1, 1, 2]);
     expect(matchWeaponKeys([keys[0], keys[2]], keys)).toEqual([0, 2]);
+  });
+});
+
+describe('baking edited weapon keys', () => {
+  const lookAt = (view: ArmsClip, s: MotionSpec, t: number) => (view.pose(s, t), view.weaponNow());
+
+  it('gives the source clip back while the spec asks for nothing new', () => {
+    const spec = specOf({});
+    const { root, skeleton, clip } = arms(spec);
+    const { clip: baked, report } = rekeyArmsClip({ root, skeleton, clip, spec, rig, weaponRig: WEAPON }, { ...structuredClone(spec), description: 'Other words' });
+    expect(report.changed).toBe(false);
+    expect(baked.tracks.map((t) => [t.name, [...t.times], [...t.values]])).toEqual(clip.tracks.map((t) => [t.name, [...t.times], [...t.values]]));
+  });
+
+  it('bakes what the edited view shows, retimed and moved', () => {
+    const spec = specOf({});
+    const { root, skeleton, clip, view } = arms(spec);
+    const edited = { ...withLayer(spec, retimeWeaponKey(offsetWeaponKeys(layerOf(spec), [1], { pos: [6, 5, 0.02], aim: [4, -8] }), 1, 0.55, 1.2)), duration: 1.2 };
+    const { clip: baked, report } = rekeyArmsClip({ root, skeleton, clip, spec, rig, weaponRig: WEAPON }, edited);
+    expect(baked.duration).toBe(1.2);
+    expect(report.weaponMovedMm).toBeGreaterThan(30);
+    const after = new ArmsClip({ root, skeleton, clip: baked, spec: edited, rig, weaponRig: WEAPON });
+    for (const t of [0, 0.123, 0.4, 0.55, 0.9, 1.2]) {
+      const [shown, got] = [lookAt(view, edited, t), lookAt(after, edited, t)];
+      expect(mm(shown.position, got.position)).toBeLessThan(0.5);
+      expect(shown.quaternion.angleTo(got.quaternion)).toBeLessThan(0.005);
+    }
+  });
+
+  it('puts another weapon in the hand, pointing where the first did with its grip in the same place', () => {
+    const spec = specOf({});
+    const { root, skeleton, clip, view } = arms(spec);
+    const turned = new Quaternion(...WEAPON.socket.quaternion).multiply(new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 0.2));
+    const other = { ...WEAPON, socket: { ...WEAPON.socket, quaternion: turned.toArray() as [number, number, number, number] } };
+    const { clip: baked, report } = rekeyArmsClip({ root, skeleton, clip, spec, rig, weaponRig: WEAPON, refit: other }, spec);
+    expect(report.changed).toBe(true);
+    const after = new ArmsClip({ root, skeleton, clip: baked, spec, rig, weaponRig: other });
+    for (const t of [0, 0.3, 1]) {
+      const [shown, got] = [lookAt(view, spec, t), lookAt(after, spec, t)];
+      expect(shown.quaternion.angleTo(got.quaternion)).toBeLessThan(0.005);
+      const grip = (w: typeof shown, r: WeaponRigSpec) => new Vector3(...(r.parts?.primaryGrip?.point ?? [0, 0, 0])).applyQuaternion(w.quaternion).add(w.position);
+      expect(mm(grip(shown, WEAPON), grip(got, other))).toBeLessThan(0.5);
+    }
   });
 });

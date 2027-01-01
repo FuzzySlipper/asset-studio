@@ -17,6 +17,7 @@ export * from './collision.js';
 export * from './run.js';
 export * from './weapon-track.js';
 export * from './weapon-keys.js';
+export * from './arms-bake.js';
 export * from './arms-clip.js';
 export * from './preview.js';
 export * from './extract.js';

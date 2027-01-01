@@ -10,6 +10,8 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+// A plain clone() leaves a gun with moving parts drawn by the joints of the original, which stands on the floor.
+import { clone as cloneModel } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { HumanModel } from '@asset-studio/parahuman';
 import {
   aimFrameFromHandle,
@@ -329,7 +331,7 @@ export class MotionFpsLab {
 
     // Direct hand-bone socket path (works identically on Parahuman AND external mixamo-22 / custom GLBs!)
     if (this.explicitSocket && this.customPropScene) {
-      const cloned = this.customPropScene.clone(true);
+      const cloned = cloneModel(this.customPropScene);
       const mounted = mountPropWithGrip(handBone, cloned, this.explicitSocket);
       this.propAnchor = mounted as THREE.Group;
       this.propInner = cloned as THREE.Group;
@@ -344,7 +346,7 @@ export class MotionFpsLab {
     if (!human) {
       // Fallback socket on external GLB when no explicit socket was provided
       const propObj = this.customPropScene
-        ? this.customPropScene.clone(true)
+        ? cloneModel(this.customPropScene)
         : buildFpsWeaponProxy(this.propConfig);
       const mounted = mountPropWithGrip(handBone, propObj, {
         position: [0, 0.06, 0.02],
@@ -377,7 +379,7 @@ export class MotionFpsLab {
       'XYZ',
     );
     if (this.customPropScene) {
-      inner.add(this.customPropScene.clone(true));
+      inner.add(cloneModel(this.customPropScene));
     } else if (this.propConfig.preset !== 'none') {
       inner.add(buildFpsWeaponProxy(this.propConfig));
     }
@@ -525,6 +527,7 @@ export class MotionFpsLab {
     if (!url) {
       this.explicitSocket = null;
       this.explicitAimFrame = null;
+      this.propConfig = { ...this.propConfig, preset: 'none' };
       this.clearCustomProp();
       return;
     }

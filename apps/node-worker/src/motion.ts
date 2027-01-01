@@ -62,6 +62,8 @@ import {
   FIRST_PERSON_RIG_CONTRACT,
   resolveFpsEyePositionFromBase,
   weaponMountTransform,
+  createSpecRig,
+  loadControlProfile,
   loadGlbAsset,
   maskClipToUpperBody,
   MOTION_SPEC_SCHEMA,
@@ -75,6 +77,7 @@ import {
   patchGlbExtras,
   offHandLockWarnings,
   postSolveTargetGlbOffHandLock,
+  rekeyArmsClip,
   resolveGripRecipeId,
   retargetCanonicalHumanoid,
   retargetClipBetweenSkeletons,
@@ -123,6 +126,8 @@ import {
   type WeaponAimFrame,
   type WeaponIkRigBridge,
   type WeaponMetadataSpec,
+  type SpecRig,
+  type WristRange,
 } from '@asset-studio/motion';
 import { AnimationClip, AnimationMixer, Matrix4, type Object3D, Quaternion, type Skeleton, type Interpolant, Vector3 } from 'three';
 
@@ -301,6 +306,65 @@ async function checkGrip(params: Record<string, unknown>): Promise<unknown> {
   return { ok: clips.every((c) => c.ok), weaponOn: parent.name, limitMm, clips };
 }
 
+/**
+ * Bakes edited weapon keys for a project's own arms: each job takes one source clip, the spec it was made with, the spec
+ * to bake now and the weapon that clip holds.
+ */
+async function rekeyClips(params: Record<string, unknown>): Promise<unknown> {
+  interface Job {
+    clip: string;
+    sourceSpec: string | MotionSpec;
+    spec: string | MotionSpec;
+    weaponRig: string | WeaponRigSpec;
+    /** Another weapon to hold in the clip, and what to call the clip then. */
+    refit?: string | WeaponRigSpec;
+    as?: string;
+    camera?: Partial<FpsCameraConfig>;
+    wrist?: Partial<WristRange>;
+  }
+  const jobs = params.jobs as Job[] | undefined;
+  if (typeof params.clipsGlb !== 'string' || typeof params.out !== 'string' || !Array.isArray(jobs) || !jobs.length) {
+    throw new Error('motion.rekey needs the source clips, an output path and at least one job');
+  }
+  const { abs, buffer } = readFileArrayBuffer(params.clipsGlb);
+  const pack = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
+  const ext = extractSkeletonFromGlbScene(pack.scene, pack.skeletons, pack.animations);
+  if (!ext) throw new Error(`motion.rekey: ${abs} has no skeleton`);
+  const files = new Map<string, unknown>();
+  const read = <T,>(from: string | T): T => {
+    if (typeof from !== 'string') return from;
+    if (!files.has(from)) files.set(from, JSON.parse(fs.readFileSync(from, 'utf8')));
+    return files.get(from) as T;
+  };
+  const rigs = new Map<string, SpecRig>();
+  const done = jobs.map((job) => {
+    const clip = pack.animations.find((c) => c.name === job.clip);
+    if (!clip) throw new Error(`motion.rekey: ${path.basename(abs)} has no clip named ${job.clip}`);
+    try {
+      const sourceSpec = read<MotionSpec>(job.sourceSpec);
+      const profile = sourceSpec.rig ?? 'parahuman-mpfb-123-v1';
+      if (!rigs.has(profile)) rigs.set(profile, createSpecRig(loadControlProfile(profile)));
+      const made = rekeyArmsClip(
+        { root: pack.scene, skeleton: ext.skeleton, clip, spec: sourceSpec, rig: rigs.get(profile)!, weaponRig: read<WeaponRigSpec>(job.weaponRig), refit: job.refit ? read<WeaponRigSpec>(job.refit) : undefined, camera: job.camera, wrist: job.wrist },
+        read<MotionSpec>(job.spec),
+      );
+      made.clip.name = made.report.clip = job.as ?? job.clip;
+      return made;
+    } catch (err) {
+      throw new Error(`motion.rekey: ${job.clip}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+  const out = path.resolve(params.out);
+  const glb = await withSilentStdout(() => exportSkeletonOnlyClipsGlb(ext.skeleton, done.map(({ clip }) => ({ clip })), {
+    rig: 'fp-view-68',
+    referenceSkeleton: ext.skeleton,
+    assetExtras: { ...(pack.asset?.extras as Record<string, unknown> | undefined) },
+  }));
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, Buffer.from(glb));
+  return { ok: true, out, bytes: glb.byteLength, clips: done.map(({ report }) => report) };
+}
+
 export const MOTION_METHODS = new Set([
   'motion.describe',
   'motion.initFps',
@@ -312,6 +376,7 @@ export const MOTION_METHODS = new Set([
   'motion.compare',
   'motion.grip',
   'motion.gripCheck',
+  'motion.rekey',
   'motion.hands',
   'motion.sequence',
   'motion.finish',
@@ -1071,6 +1136,7 @@ export async function handleMotion(
   }
 
   if (method === 'motion.gripCheck') return checkGrip(params);
+  if (method === 'motion.rekey') return rekeyClips(params);
 
   if (method === 'motion.auditGlb') {
     const glbPath = typeof params.glbPath === 'string' ? params.glbPath.trim() : '';

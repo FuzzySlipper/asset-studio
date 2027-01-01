@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|convert-rig|library|build-pack|build-bank|extract|compare|grip|grip-check|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|convert-rig|library|build-pack|build-bank|extract|compare|grip|grip-check|rekey|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -82,6 +82,7 @@ func runMotion(args []string) error {
        [--rig ue5-core-82|fp-view-68|mpfb-57-fps|mpfb-123] [--preset P] [--surface styled|blockout|mannequin] [--json]
       Auto-detect weapon handle (or honor authored --weapon-rig parts), seat flush into palm, solve contact-driven finger grip, emit weapon-rig/1 sidecar, and optionally render a 4-angle proof sheet.
   grip-check --rig-glb arms.glb --weapon-glb weapon.glb --weapon-rig weapon-rig.json [--clips-glb clips.glb [--clips A,B]] [--locked-grip] [--fps 10] [--limit-mm 3] [--sheet worst.png] [--json]
+  rekey --clips-glb source.glb --jobs jobs.json --out clips.glb [--json]
       Measure a saved grip, or every frame of finished clips, against the drawn skin and the weapon's real surface: depth inside the weapon, fingertips on it, and when each is worst. Exits 1 when a hold fails.
   weapon-init <weapon.glb> [--out weapon-rig.json] [--recipe axe|sword|rifle|longarm|pistol|...] [--hand R|L] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--flip-edge] [--json]
       Scan a weapon GLB and emit an editable weapon-rig/1 metadata sidecar with auto-detected parts (primaryGrip, cuttingEdge/muzzle, offHand) and candidate movingParts (pump, bolt, mag, trigger, bowstring, limbs).
@@ -1177,6 +1178,8 @@ func runMotion(args []string) error {
 		}
 		return nil
 
+	case "rekey":
+		return runMotionRekey(subArgs, worker)
 	case "grip-check":
 		return runMotionGripCheck(subArgs, worker)
 	case "audit-glb":
