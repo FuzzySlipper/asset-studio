@@ -42,7 +42,13 @@ export type FpsStarterTemplateId =
   | 'fps_pistol_idle'
   | 'fps_pistol_fire'
   | 'fps_pistol_reload'
+  | 'fps_melee_idle'
   | 'fps_melee_slash'
+  | 'fps_melee_slash_lr'
+  | 'fps_melee_overhead'
+  | 'fps_melee_guard'
+  | 'fps_melee_guard_jolt'
+  | 'fps_melee_open'
   | 'fps_throw';
 
 export interface FpsStarterTemplateMeta {
@@ -385,13 +391,67 @@ export const FPS_STARTER_TEMPLATES: readonly FpsStarterTemplateMeta[] = [
     description: 'Side-cant pistol reload with mag eject, insert, slide rack, and snappy return to aim.',
   },
   {
+    id: 'fps_melee_idle',
+    name: 'FPS_Melee_Idle',
+    archetype: 'melee',
+    anchorId: 'fps_melee_ready',
+    duration: 2.2,
+    loop: true,
+    description: 'Melee ready idle with calm loop-exact figure-8 breathing sway.',
+  },
+  {
     id: 'fps_melee_slash',
     name: 'FPS_Melee_Slash',
     archetype: 'melee',
     anchorId: 'fps_melee_ready',
     duration: 0.65,
     loop: false,
-    description: 'Clear wind-up -> diagonal cut that snaps across in two frames -> finish held big in view -> return.',
+    description: 'Clear wind-up -> diagonal right-to-left cut that snaps across in two frames -> finish held big in view -> return.',
+  },
+  {
+    id: 'fps_melee_slash_lr',
+    name: 'FPS_Melee_Slash_LR',
+    archetype: 'melee',
+    anchorId: 'fps_melee_ready',
+    duration: 0.65,
+    loop: false,
+    description: 'Backhand left-to-right upward-diagonal cut with edge-leading follow-through and clean return.',
+  },
+  {
+    id: 'fps_melee_overhead',
+    name: 'FPS_Melee_Overhead',
+    archetype: 'melee',
+    anchorId: 'fps_melee_ready',
+    duration: 0.72,
+    loop: false,
+    description: 'High overhead cleave -> heavy downward chop -> held low finish -> steady return to ready.',
+  },
+  {
+    id: 'fps_melee_guard',
+    name: 'FPS_Melee_Guard',
+    archetype: 'melee',
+    anchorId: 'fps_melee_ready',
+    duration: 2.0,
+    loop: true,
+    description: 'Raised cross-view defensive melee guard loop with subtle breathing poise.',
+  },
+  {
+    id: 'fps_melee_guard_jolt',
+    name: 'FPS_Melee_Guard_Jolt',
+    archetype: 'melee',
+    anchorId: 'fps_melee_ready',
+    duration: 0.45,
+    loop: false,
+    description: 'Blocked hit impact jolt from melee guard: snappy inward recoil, camera kick, and spring settle back to guard.',
+  },
+  {
+    id: 'fps_melee_open',
+    name: 'FPS_Melee_Open',
+    archetype: 'melee',
+    anchorId: 'fps_melee_ready',
+    duration: 0.58,
+    loop: false,
+    description: 'Brisk forward interact / door-open / shove reach with open-hand release and return to melee ready.',
   },
   {
     id: 'fps_throw',
@@ -936,6 +996,40 @@ export function buildFpsStarterTemplate(
         ],
       };
 
+    case 'fps_melee_idle':
+      return {
+        schema: MOTION_SPEC_SCHEMA,
+        rig: 'parahuman-mpfb-123-v1',
+        id: meta.id,
+        name: meta.name,
+        description: meta.description,
+        fps,
+        duration: meta.duration,
+        loop: true,
+        stance: 'relaxed',
+        anchor,
+        marks: { start: 0, end: meta.duration },
+        layers: [
+          {
+            weaponIk: side,
+            mode: 'add',
+            label: 'Melee Ready Breathing Sway',
+            keys: mirrorKeysForSide(
+              buildFigure8WeaponSwayKeys({
+                duration: meta.duration,
+                cycles: 1,
+                ampRightDeg: 0.55,
+                ampUpDeg: 0.5,
+                ampReachM: 0.004,
+                ampRollDeg: 0.65,
+                ampAimDeg: [0.3, 0.25],
+              }),
+              side,
+            ),
+          },
+        ],
+      };
+
     case 'fps_melee_slash': {
       const strike = swingStrikeTime(meta.duration);
       return {
@@ -970,6 +1064,207 @@ export function buildFpsStarterTemplate(
               }),
               side,
             ),
+          },
+        ],
+      };
+    }
+
+    case 'fps_melee_slash_lr': {
+      const strike = swingStrikeTime(meta.duration);
+      return {
+        schema: MOTION_SPEC_SCHEMA,
+        rig: 'parahuman-mpfb-123-v1',
+        id: meta.id,
+        name: meta.name,
+        description: meta.description,
+        fps: Math.max(60, fps),
+        duration: meta.duration,
+        loop: false,
+        stance: 'relaxed',
+        anchor,
+        marks: { start: 0, strike, recover: meta.duration * 0.64, end: meta.duration },
+        events: [
+          { time: strike / 2, name: 'SwingStart' },
+          { time: strike, name: 'Hit' },
+          { time: meta.duration * 0.64, name: 'Recover' },
+        ],
+        cameraImpulses: [{ time: strike, pitchDeg: -1.1, yawDeg: 2.2, rollDeg: -2.4, fovKickDeg: 1.4, decaySec: 0.18 }],
+        layers: [
+          {
+            weaponIk: side,
+            curve: 'eased',
+            label: 'Backhand Cut LR',
+            keys: mirrorKeysForSide(
+              buildEdgeLeadingSwingKeys({
+                pattern: 'slash-lr',
+                duration: meta.duration,
+                readyPos: meleeReady.pos,
+                readyAim: meleeReady.aim,
+              }),
+              side,
+            ),
+          },
+        ],
+      };
+    }
+
+    case 'fps_melee_overhead': {
+      const strike = swingStrikeTime(meta.duration);
+      return {
+        schema: MOTION_SPEC_SCHEMA,
+        rig: 'parahuman-mpfb-123-v1',
+        id: meta.id,
+        name: meta.name,
+        description: meta.description,
+        fps: Math.max(60, fps),
+        duration: meta.duration,
+        loop: false,
+        stance: 'relaxed',
+        anchor,
+        marks: { start: 0, strike, recover: meta.duration * 0.64, end: meta.duration },
+        events: [
+          { time: strike / 2, name: 'SwingStart' },
+          { time: strike, name: 'Hit' },
+          { time: meta.duration * 0.64, name: 'Recover' },
+        ],
+        cameraImpulses: [{ time: strike, pitchDeg: -2.2, yawDeg: -0.4, rollDeg: 1.2, fovKickDeg: 1.8, decaySec: 0.2 }],
+        layers: [
+          {
+            weaponIk: side,
+            curve: 'eased',
+            label: 'Overhead Cleave',
+            keys: mirrorKeysForSide(
+              buildEdgeLeadingSwingKeys({
+                pattern: 'overhead',
+                duration: meta.duration,
+                readyPos: meleeReady.pos,
+                readyAim: meleeReady.aim,
+              }),
+              side,
+            ),
+          },
+        ],
+      };
+    }
+
+    case 'fps_melee_guard': {
+      const guardEdge: [number, number, number] = [-0.25, 0.4, 0.88];
+      return {
+        schema: MOTION_SPEC_SCHEMA,
+        rig: 'parahuman-mpfb-123-v1',
+        id: meta.id,
+        name: meta.name,
+        description: meta.description,
+        fps,
+        duration: meta.duration,
+        loop: true,
+        stance: 'relaxed',
+        anchor,
+        marks: { start: 0, end: meta.duration },
+        layers: [
+          {
+            weaponIk: side,
+            curve: 'eased',
+            label: 'Melee Defensive Guard Loop',
+            keys: mirrorKeysForSide(
+              [
+                { t: 0.0, pos: [14, -18, 0.35], aim: [-44, 34], leadWith: 'cuttingEdge', edgeDir: guardEdge, elbowDrop: 0.75, ease: 'inOut' },
+                { t: 0.5, pos: [14.5, -17.3, 0.354], aim: [-43.5, 34.5], leadWith: 'cuttingEdge', edgeDir: guardEdge, elbowDrop: 0.75, ease: 'inOut' },
+                { t: 1.0, pos: [14, -18, 0.35], aim: [-44, 34], leadWith: 'cuttingEdge', edgeDir: guardEdge, elbowDrop: 0.75, ease: 'inOut' },
+                { t: 1.5, pos: [13.5, -18.6, 0.347], aim: [-44.5, 33.5], leadWith: 'cuttingEdge', edgeDir: guardEdge, elbowDrop: 0.75, ease: 'inOut' },
+                { t: meta.duration, pos: [14, -18, 0.35], aim: [-44, 34], leadWith: 'cuttingEdge', edgeDir: guardEdge, elbowDrop: 0.75 },
+              ],
+              side,
+            ),
+          },
+        ],
+      };
+    }
+
+    case 'fps_melee_guard_jolt': {
+      const guardEdge: [number, number, number] = [-0.25, 0.4, 0.88];
+      return {
+        schema: MOTION_SPEC_SCHEMA,
+        rig: 'parahuman-mpfb-123-v1',
+        id: meta.id,
+        name: meta.name,
+        description: meta.description,
+        fps: Math.max(60, fps),
+        duration: meta.duration,
+        loop: false,
+        stance: 'relaxed',
+        anchor,
+        marks: { start: 0, strike: 0.06, recover: 0.24, end: meta.duration },
+        events: [
+          { time: 0.04, name: 'GuardImpact' },
+          { time: 0.24, name: 'Recover' },
+        ],
+        cameraImpulses: [{ time: 0.04, pitchDeg: 1.6, yawDeg: -1.1, rollDeg: -2.2, fovKickDeg: -1.2, decaySec: 0.14 }],
+        layers: [
+          {
+            weaponIk: side,
+            curve: 'eased',
+            label: 'Guard Block Impact Jolt',
+            keys: mirrorKeysForSide(
+              [
+                { t: 0.0, pos: [14, -18, 0.35], aim: [-44, 34], leadWith: 'cuttingEdge', edgeDir: guardEdge, elbowDrop: 0.75, ease: 'snapOut' },
+                { t: 0.06, pos: [18, -21, 0.29], aim: [-54, 42], rollDeg: -10, leadWith: 'cuttingEdge', edgeDir: guardEdge, elbowDrop: 0.75, ease: 'backOut' },
+                { t: 0.22, pos: [13.2, -17.4, 0.36], aim: [-42, 32], rollDeg: 2, leadWith: 'cuttingEdge', edgeDir: guardEdge, elbowDrop: 0.75, ease: 'out' },
+                { t: meta.duration, pos: [14, -18, 0.35], aim: [-44, 34], rollDeg: 0, leadWith: 'cuttingEdge', edgeDir: guardEdge, elbowDrop: 0.75 },
+              ],
+              side,
+            ),
+          },
+        ],
+      };
+    }
+
+    case 'fps_melee_open': {
+      return {
+        schema: MOTION_SPEC_SCHEMA,
+        rig: 'parahuman-mpfb-123-v1',
+        id: meta.id,
+        name: meta.name,
+        description: meta.description,
+        fps: Math.max(60, fps),
+        duration: meta.duration,
+        loop: false,
+        stance: 'relaxed',
+        anchor,
+        marks: { start: 0, strike: 0.24, recover: 0.42, end: meta.duration },
+        events: [
+          { time: 0.24, name: 'Interact' },
+          { time: 0.42, name: 'Recover' },
+        ],
+        cameraImpulses: [{ time: 0.24, pitchDeg: -0.6, yawDeg: -0.4, decaySec: 0.12 }],
+        layers: [
+          {
+            weaponIk: side,
+            curve: 'flow',
+            label: 'Forward Open / Interact Reach',
+            keys: mirrorKeysForSide(
+              [
+                { t: 0.0, ...meleeReady, rollDeg: 0 },
+                { t: 0.14, pos: [28, -22, 0.38], aim: [-6, 40], rollDeg: -6 },
+                { t: 0.24, pos: [18, -18, 0.5], aim: [-4, 24], rollDeg: -12, speed: 1.3 },
+                { t: 0.36, pos: [22, -22, 0.46], aim: [-5, 34], rollDeg: -8 },
+                { t: meta.duration, ...meleeReady, rollDeg: 0 },
+              ],
+              side,
+            ),
+          },
+          {
+            track: `${side}.hand.curl`,
+            mode: 'set',
+            ease: 'inOut',
+            label: 'Open Hand Reach',
+            keys: [
+              [0.0, 0.96],
+              [0.14, 0.45],
+              [0.24, 0.14],
+              [0.4, 0.55],
+              [meta.duration, 0.96],
+            ],
           },
         ],
       };

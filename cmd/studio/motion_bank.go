@@ -11,8 +11,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
@@ -677,6 +679,7 @@ func runMotionBuildBank(args []string) error {
     --report-path FILE           Optional build report JSON path (default: <out-dir>/bank-report.json; pass "none" to omit)
     --reference-rig char.glb     Fallback fitted character GLB for frames without an explicit referenceGlb/recipe
     --motions-only               Skip body GLB export/LOD stages (build clip packs & runtime manifest only)
+    --jobs N                     Max parallel body exports (default: auto min(4, bodies, CPUs); 1 = sequential)
     --only pack[,frame:pack]     Build only selected packs (comma-separated packId or frameId:packId)
     --force                      Bypass incremental SHA-256 caches
     --dry-run                    Validate bank and print build plan without executing
@@ -695,7 +698,7 @@ func runMotionBuildBank(args []string) error {
 
 	takes := map[string]bool{}
 	for _, k := range []string{
-		"out-dir", "cache-dir", "report-path", "reference-rig", "only", "host", "colab-host", "colab-session", "library",
+		"out-dir", "cache-dir", "report-path", "reference-rig", "jobs", "only", "host", "colab-host", "colab-session", "library",
 	} {
 		takes["--"+k], takes["-"+k] = true, true
 	}
@@ -708,6 +711,7 @@ func runMotionBuildBank(args []string) error {
 	reportPathFlag := fs.String("report-path", "", "Optional bank-report.json output path (default: <out-dir>/bank-report.json; pass \"none\" to omit)")
 	refRigFlag := fs.String("reference-rig", "", "Fallback fitted character GLB")
 	motionsOnly := fs.Bool("motions-only", false, "Skip body GLB export/LOD stages")
+	jobsFlag := fs.Int("jobs", 0, "Max parallel body exports (0 = auto min(4, bodies, CPUs); 1 = sequential)")
 	onlyFlag := fs.String("only", "", "Comma-separated packId or frameId:packId filters")
 	force := fs.Bool("force", false, "Bypass incremental SHA-256 caches")
 	dryRun := fs.Bool("dry-run", false, "Validate & plan without executing")
@@ -729,6 +733,7 @@ func runMotionBuildBank(args []string) error {
 		ReportPath:   *reportPathFlag,
 		ReferenceRig: *refRigFlag,
 		MotionsOnly:  *motionsOnly,
+		Jobs:         *jobsFlag,
 		Only:         *onlyFlag,
 		Force:        *force,
 		DryRun:       *dryRun,
@@ -762,6 +767,7 @@ type motionBuildBankOpts struct {
 	ReportPath   string
 	ReferenceRig string
 	MotionsOnly  bool
+	Jobs         int
 	Only         string
 	Force        bool
 	DryRun       bool
@@ -1045,8 +1051,24 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 	frameRigSig := map[string]string{}
 	frameRefBodyName := map[string]string{}
 
-	for _, bid := range bodyIDs {
-		bodyStart := time.Now()
+	type bankBodyPlan struct {
+		bodyID     string
+		spec       motionBankBodySpec
+		nearRel    string
+		farRel     string
+		nearAbs    string
+		farAbs     string
+		lic        string
+		recipeAbs  string
+		status     string
+		needsBuild bool
+		elapsedSec float64
+		err        error
+	}
+
+	plans := make([]bankBodyPlan, len(bodyIDs))
+	var uncachedIndices []int
+	for i, bid := range bodyIDs {
 		b := bank.Bodies[bid]
 		nearRel := b.Model
 		if nearRel == "" {
@@ -1060,23 +1082,32 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 		if lic == "" && b.Recipe != "" {
 			lic = "Apache-2.0"
 		}
-		status := "EXTERNAL"
 		nearAbs := filepath.Join(outAbs, filepath.FromSlash(nearRel))
 		farAbs := ""
 		if farRel != "" {
 			farAbs = filepath.Join(outAbs, filepath.FromSlash(farRel))
 		}
-
+		plan := bankBodyPlan{
+			bodyID:  bid,
+			spec:    b,
+			nearRel: nearRel,
+			farRel:  farRel,
+			nearAbs: nearAbs,
+			farAbs:  farAbs,
+			lic:     lic,
+			status:  "EXTERNAL",
+		}
 		if !opts.MotionsOnly && strings.TrimSpace(b.Recipe) != "" {
-			recipeAbs := resolvePathRelOrRepo(b.Recipe, bankDir, repoRoot)
-			cached, err := exportBankBodyLod(worker, bid, recipeAbs, nearAbs, farAbs, cacheRoot, rigProfile, bank.LOD, opts.Force)
-			if err != nil {
-				return nil, fmt.Errorf("motion build-bank: export body %q: %w", bid, err)
+			plan.recipeAbs = resolvePathRelOrRepo(b.Recipe, bankDir, repoRoot)
+			cached, cerr := isBankBodyLodCached(bid, plan.recipeAbs, nearAbs, farAbs, cacheRoot, rigProfile, bank.LOD, opts.Force)
+			if cerr != nil {
+				return nil, fmt.Errorf("motion build-bank: export body %q: %w", bid, cerr)
 			}
 			if cached {
-				status = "CACHED"
+				plan.status = "CACHED"
 			} else {
-				status = "BUILT"
+				plan.needsBuild = true
+				uncachedIndices = append(uncachedIndices, i)
 			}
 			bodyNearAbs[bid] = nearAbs
 		} else if strings.TrimSpace(b.Model) != "" {
@@ -1088,12 +1119,76 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 				bodyNearAbs[bid] = candRel
 			}
 		}
+		plans[i] = plan
+	}
 
+	if len(uncachedIndices) > 0 {
+		numWorkers := resolveBankBodyJobs(opts.Jobs, len(uncachedIndices), runtime.NumCPU())
+		if numWorkers <= 1 {
+			for _, idx := range uncachedIndices {
+				p := &plans[idx]
+				t0 := time.Now()
+				cached, err := exportBankBodyLod(worker, p.bodyID, p.recipeAbs, p.nearAbs, p.farAbs, cacheRoot, rigProfile, bank.LOD, opts.Force)
+				p.elapsedSec = round2(time.Since(t0).Seconds())
+				if err != nil {
+					p.err = err
+					break
+				}
+				if cached {
+					p.status = "CACHED"
+				} else {
+					p.status = "BUILT"
+				}
+			}
+		} else {
+			jobCh := make(chan int, len(uncachedIndices))
+			for _, idx := range uncachedIndices {
+				jobCh <- idx
+			}
+			close(jobCh)
+			var wg sync.WaitGroup
+			for wIdx := 0; wIdx < numWorkers; wIdx++ {
+				wg.Add(1)
+				go func(slot int) {
+					defer wg.Done()
+					w := worker
+					if slot > 0 {
+						w = nodeworker.New(repoRoot)
+						defer func() { _ = w.Close() }()
+					}
+					for idx := range jobCh {
+						p := &plans[idx]
+						t0 := time.Now()
+						cached, err := exportBankBodyLod(w, p.bodyID, p.recipeAbs, p.nearAbs, p.farAbs, cacheRoot, rigProfile, bank.LOD, opts.Force)
+						p.elapsedSec = round2(time.Since(t0).Seconds())
+						if err != nil {
+							p.err = err
+							continue
+						}
+						if cached {
+							p.status = "CACHED"
+						} else {
+							p.status = "BUILT"
+						}
+					}
+				}(wIdx)
+			}
+			wg.Wait()
+		}
+	}
+
+	for i := range plans {
+		p := &plans[i]
+		if p.err != nil {
+			return nil, fmt.Errorf("motion build-bank: export body %q: %w", p.bodyID, p.err)
+		}
+		bid := p.bodyID
+		b := p.spec
 		var sig string
-		if p := bodyNearAbs[bid]; p != "" {
-			meta, err := inspectGlbMetadata(p)
+		if nearPath := bodyNearAbs[bid]; nearPath != "" {
+			meta, err := inspectGlbMetadata(nearPath)
 			if err != nil {
-				return nil, fmt.Errorf("motion build-bank: inspect body %q (%s): %w", bid, p, err)
+				return nil, fmt.Errorf("motion build-bank: inspect body %q (%s): %w", bid, nearPath, err)
 			}
 			sig = meta.RigSignature
 			if prev, exists := frameRigSig[b.Frame]; exists && prev != "" && sig != "" && prev != sig {
@@ -1106,11 +1201,11 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 				frameRigSig[b.Frame] = sig
 				frameRefBodyName[b.Frame] = bid
 			}
-			if farAbs != "" {
-				if _, err := os.Stat(farAbs); err == nil {
-					farMeta, ferr := inspectGlbMetadata(farAbs)
+			if p.farAbs != "" {
+				if _, err := os.Stat(p.farAbs); err == nil {
+					farMeta, ferr := inspectGlbMetadata(p.farAbs)
 					if ferr != nil {
-						return nil, fmt.Errorf("motion build-bank: inspect far body %q (%s): %w", bid, farAbs, ferr)
+						return nil, fmt.Errorf("motion build-bank: inspect far body %q (%s): %w", bid, p.farAbs, ferr)
 					}
 					if sig != "" && farMeta.RigSignature != "" && farMeta.RigSignature != sig {
 						return nil, fmt.Errorf(
@@ -1124,19 +1219,19 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 
 		runtimeBodies[bid] = runtimeBodyEntry{
 			Frame:       b.Frame,
-			NearGlb:     filepath.ToSlash(nearRel),
-			FarGlb:      filepath.ToSlash(farRel),
-			License:     nonEmptyOrDash(lic),
+			NearGlb:     filepath.ToSlash(p.nearRel),
+			FarGlb:      filepath.ToSlash(p.farRel),
+			License:     nonEmptyOrDash(p.lic),
 			Attribution: b.Attribution,
 		}
 		report.Bodies = append(report.Bodies, bankBodyBuildSummary{
 			BodyID:       bid,
 			FrameID:      b.Frame,
-			NearGlb:      filepath.ToSlash(nearRel),
-			FarGlb:       filepath.ToSlash(farRel),
+			NearGlb:      filepath.ToSlash(p.nearRel),
+			FarGlb:       filepath.ToSlash(p.farRel),
 			RigSignature: sig,
-			Status:       status,
-			ElapsedSec:   round2(time.Since(bodyStart).Seconds()),
+			Status:       p.status,
+			ElapsedSec:   p.elapsedSec,
 		})
 	}
 
@@ -1654,6 +1749,57 @@ func resolveClipLicense(c motionPackClipSpec, seedByID map[string]motionSeedEntr
 	}
 }
 
+func resolveBankBodyJobs(requestedJobs, bodyCount, numCPU int) int {
+	if bodyCount <= 1 {
+		return 1
+	}
+	if numCPU < 1 {
+		numCPU = 1
+	}
+	n := requestedJobs
+	if n <= 0 {
+		n = 4
+		if numCPU < n {
+			n = numCPU
+		}
+	}
+	if n > bodyCount {
+		n = bodyCount
+	}
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func computeBankBodyCacheKey(bodyID, rigProfile string, rawRecipe []byte, lod *motionBankLodConfig) string {
+	h := sha256.New()
+	h.Write([]byte("bank-body/1:" + bodyID + ":" + rigProfile + ":"))
+	h.Write(rawRecipe)
+	lodBytes, _ := json.Marshal(lod)
+	h.Write(lodBytes)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func isBankBodyLodCached(
+	bodyID, recipeAbs, nearAbs, farAbs, cacheRoot, rigProfile string,
+	lod *motionBankLodConfig,
+	force bool,
+) (bool, error) {
+	if force {
+		return false, nil
+	}
+	rawRecipe, err := os.ReadFile(recipeAbs)
+	if err != nil {
+		return false, fmt.Errorf("read recipe %s: %w", recipeAbs, err)
+	}
+	cacheKey := computeBankBodyCacheKey(bodyID, rigProfile, rawRecipe, lod)
+	shaPath := filepath.Join(cacheRoot, "bodies", bodyID+".sha256")
+	nearReady := checkCacheFile(nearAbs, shaPath, cacheKey)
+	farReady := farAbs == "" || checkCacheFile(farAbs, shaPath, cacheKey)
+	return nearReady && farReady, nil
+}
+
 func exportBankBodyLod(
 	worker *nodeworker.Client,
 	bodyID, recipeAbs, nearAbs, farAbs, cacheRoot, rigProfile string,
@@ -1669,12 +1815,7 @@ func exportBankBodyLod(
 		return false, fmt.Errorf("parse recipe %s: %w", recipeAbs, err)
 	}
 
-	h := sha256.New()
-	h.Write([]byte("bank-body/1:" + bodyID + ":" + rigProfile + ":"))
-	h.Write(rawRecipe)
-	lodBytes, _ := json.Marshal(lod)
-	h.Write(lodBytes)
-	cacheKey := hex.EncodeToString(h.Sum(nil))
+	cacheKey := computeBankBodyCacheKey(bodyID, rigProfile, rawRecipe, lod)
 
 	bodyCacheDir := filepath.Join(cacheRoot, "bodies")
 	_ = os.MkdirAll(bodyCacheDir, 0o755)
@@ -1741,6 +1882,7 @@ func exportBankBodyLod(
 			}
 		}
 	}
+	_ = os.MkdirAll(filepath.Dir(nearAbs), 0o755)
 	nearParams := map[string]any{
 		"in":        fullAbs,
 		"out":       nearAbs,

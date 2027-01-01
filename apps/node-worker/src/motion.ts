@@ -11,6 +11,7 @@ import { createParahumanControlRig, fitParahumanRestToSkeleton, loadClipForParah
 import {
   aimFrameFromHandle,
   applyAdditiveMotionSpec,
+  applySeatHeightFit,
   applyWeaponRigFingerGrip,
   auditGlbAnimation,
   bakeFirstPersonClip,
@@ -95,6 +96,7 @@ import {
   socketScale,
   validateGlbFpsMotion,
   WEAPON_RIG_SCHEMA,
+  type AuditPoseKind,
   type CanonicalUe5Profile,
   type FirstPersonClipOptions,
   type ControlRig,
@@ -129,7 +131,7 @@ import {
   type SpecRig,
   type WristRange,
 } from '@asset-studio/motion';
-import { AnimationClip, AnimationMixer, Matrix4, type Object3D, Quaternion, type Skeleton, type Interpolant, Vector3 } from 'three';
+import { AnimationClip, AnimationMixer, Box3, Matrix4, type Object3D, Quaternion, type Skeleton, type Interpolant, Vector3 } from 'three';
 
 async function withSilentStdout<T>(fn: () => Promise<T>): Promise<T> {
   const origLog = console.log;
@@ -369,6 +371,7 @@ export const MOTION_METHODS = new Set([
   'motion.describe',
   'motion.initFps',
   'motion.weaponInit',
+  'motion.exportProp',
   'motion.convertRig',
   'motion.validate',
   'motion.bake',
@@ -395,6 +398,41 @@ export async function handleMotion(
 ): Promise<unknown> {
   // Motion work defaults to a light stick figure unless a surface is asked for.
   const humanReq = { ...params, surface: params.surface ?? 'stick', quality: params.quality ?? 'low' };
+
+  if (method === 'motion.exportProp') {
+    const VALID_PRESETS = ['sword', 'pistol', 'rifle', 'axe', 'dagger', 'hammer', 'tongs'] as const;
+    const rawPreset = typeof params.preset === 'string' ? params.preset.trim().toLowerCase() : '';
+    const outPath = typeof params.out === 'string' ? params.out.trim() : '';
+    if (!rawPreset || !(VALID_PRESETS as readonly string[]).includes(rawPreset)) {
+      throw new Error(
+        `motion.exportProp: preset must be one of ${VALID_PRESETS.join(', ')} (got ${JSON.stringify(rawPreset)})`,
+      );
+    }
+    if (!outPath) throw new Error('motion.exportProp requires params.out (.glb path)');
+    const cfg = defaultFpsPropConfig(rawPreset as FpsPropPresetId);
+    if (typeof params.lengthM === 'number' && Number.isFinite(params.lengthM) && params.lengthM > 0) {
+      cfg.lengthM = params.lengthM;
+    }
+    const proxy = buildFpsWeaponProxy(cfg);
+    proxy.updateMatrixWorld(true);
+    const box = new Box3().setFromObject(proxy);
+    const size = box.getSize(new Vector3());
+    const r4 = (n: number) => Math.round(n * 10000) / 10000;
+    const glb = await withSilentStdout(() => exportGLB(proxy));
+    const outAbs = path.resolve(outPath);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    fs.writeFileSync(outAbs, Buffer.from(glb));
+    return {
+      ok: true,
+      preset: rawPreset,
+      out: outAbs,
+      bytes: glb.byteLength,
+      lengthM: cfg.lengthM,
+      sizeM: [r4(size.x), r4(size.y), r4(size.z)],
+      minM: [r4(box.min.x), r4(box.min.y), r4(box.min.z)],
+      maxM: [r4(box.max.x), r4(box.max.y), r4(box.max.z)],
+    };
+  }
 
   if (method === 'motion.convertRig') {
     const inGlb = typeof params.inGlb === 'string' ? params.inGlb.trim() : '';
@@ -1166,6 +1204,12 @@ export async function handleMotion(
       ? params.impactTimesSec.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
       : undefined;
     const strictHumanoid = params.strictHumanoid === true;
+    const poseKindRaw = typeof params.poseKind === 'string' ? params.poseKind.trim().toLowerCase() : '';
+    const poseKind: AuditPoseKind | undefined =
+      poseKindRaw === 'standing' || poseKindRaw === 'kneel' || poseKindRaw === 'prone'
+        ? poseKindRaw
+        : undefined;
+    const floorClipExempt = params.floorClipExempt === true;
     let stationSpec: StationSpec | null = null;
     if (typeof params.stationPath === 'string' && params.stationPath.trim()) {
       const stRaw = params.stationPath.trim();
@@ -1210,6 +1254,8 @@ export async function handleMotion(
         clipSpeedMps,
         impactTimesSec,
         strictHumanoid,
+        poseKind,
+        floorClipExempt,
         ...(mountedProps.length > 0 ? { props: mountedProps } : {}),
         ...(stationSpec ? { station: stationSpec } : {}),
       }),
@@ -2475,10 +2521,21 @@ export async function handleMotion(
     extras?: Record<string, unknown>;
   }> = [];
 
+  const seatHeightM =
+    typeof params.seatHeightM === 'number' && Number.isFinite(params.seatHeightM) && params.seatHeightM > 0
+      ? params.seatHeightM
+      : undefined;
+  if (seatHeightM !== undefined) {
+    rig.reset();
+    human.root.updateMatrixWorld(true);
+  }
+
   for (const entry of clipSpecs) {
     const resolvedAnchor = resolveSpecAnchorFromDisk(entry.spec, entry.specPath, rig);
+    const seatFittedSpec =
+      seatHeightM !== undefined ? applySeatHeightFit(resolvedAnchor, human.skeleton.skeleton, seatHeightM).spec : resolvedAnchor;
     const resolvedSpec = applyWeaponRigFingerGrip(
-      resolvedAnchor,
+      seatFittedSpec,
       bakeParsedWR ?? bakeParsedGrip,
       keepDigitsNeutral,
     );

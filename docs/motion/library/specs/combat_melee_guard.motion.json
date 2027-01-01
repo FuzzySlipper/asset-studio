@@ -1,0 +1,90 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "combat_melee_guard",
+  "name": "Combat_Melee_Guard",
+  "description": "Defensive melee block/parry guard loop: low braced stance with right weapon arm raised diagonally across the upper torso and left forearm shielding high.",
+  "fps": 30,
+  "duration": 2.0,
+  "loop": true,
+  "marks": {
+    "start": 0.0,
+    "end": 2.0
+  },
+  "stance": {
+    "from": "relaxed",
+    "values": {
+      "pelvis.height": -0.035,
+      "pelvis.tilt": 6,
+      "L.leg.raise": 12,
+      "L.leg.out": 9,
+      "L.leg.twist": 6,
+      "L.knee.bend": 18,
+      "L.ankle.bend": -4,
+      "R.leg.raise": -8,
+      "R.leg.out": 10,
+      "R.leg.twist": 16,
+      "R.knee.bend": 18,
+      "R.ankle.bend": 6,
+      "spine.bend": 12,
+      "spine.lean": -3,
+      "spine.twist": -12,
+      "head.nod": 6,
+      "head.turn": 12,
+      "L.shrug": 8,
+      "L.shoulder.reach": 12,
+      "L.arm.raise": 62,
+      "L.arm.direction": 96,
+      "L.arm.twist": -14,
+      "L.elbow.bend": 98,
+      "L.forearm.turn": -20,
+      "L.hand.curl": 0.8,
+      "L.hand.spread": -0.05,
+      "L.hand.thumb": 0.7,
+      "R.shrug": 8,
+      "R.shoulder.reach": 12,
+      "R.arm.raise": 74,
+      "R.arm.direction": 106,
+      "R.arm.twist": 24,
+      "R.elbow.bend": 92,
+      "R.forearm.turn": 14,
+      "R.wrist.bend": -10,
+      "R.wrist.tilt": -12,
+      "R.hand.curl": 0.94,
+      "R.hand.spread": 0.0,
+      "R.hand.thumb": 0.82
+    }
+  },
+  "layers": [
+    {
+      "track": "spine.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 12], [1.0, 15], [2.0, 12]]
+    },
+    {
+      "track": "R.arm.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 74], [1.0, 78], [2.0, 74]]
+    },
+    {
+      "track": "L.arm.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 62], [1.0, 66], [2.0, 62]]
+    },
+    {
+      "track": "R.elbow.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 92], [1.0, 95], [2.0, 92]]
+    },
+    {
+      "track": "L.elbow.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 98], [1.0, 101], [2.0, 98]]
+    }
+  ]
+}

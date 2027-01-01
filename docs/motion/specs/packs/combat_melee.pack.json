@@ -1,0 +1,71 @@
+{
+  "schema": "motion-pack/1",
+  "id": "combat_melee",
+  "version": "1.0.0",
+  "description": "Offline-ready third-person melee combat pack (MIT procedural Golden Seeds): combat ready idle, defensive guard, forehand slash, overhead cleave, forward thrust, hit flinch, and one-knee kneel targeting ue5-core-82.",
+  "rig": "ue5-core-82",
+  "fps": 30,
+  "clips": [
+    {
+      "id": "ready_idle",
+      "name": "Combat_Melee_Ready_Idle",
+      "source": { "kind": "seed", "seedId": "combat.melee_ready_idle" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "guard",
+      "name": "Combat_Melee_Guard",
+      "source": { "kind": "seed", "seedId": "combat.melee_guard" },
+      "finish": { "loop": true, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": true }
+    },
+    {
+      "id": "slash_right",
+      "name": "Combat_Melee_Slash_Right",
+      "source": { "kind": "seed", "seedId": "combat.melee_slash_right" },
+      "finish": { "loop": false, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": false, "impactTimesSec": [0.56] }
+    },
+    {
+      "id": "slash_overhead",
+      "name": "Combat_Melee_Slash_Overhead",
+      "source": { "kind": "seed", "seedId": "combat.melee_slash_overhead" },
+      "finish": { "loop": false, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": false, "impactTimesSec": [0.64] }
+    },
+    {
+      "id": "thrust",
+      "name": "Combat_Melee_Thrust",
+      "source": { "kind": "seed", "seedId": "combat.melee_thrust" },
+      "finish": { "loop": false, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": false, "impactTimesSec": [0.54] }
+    },
+    {
+      "id": "hit_flinch",
+      "name": "Combat_Hit_Flinch",
+      "source": { "kind": "seed", "seedId": "combat.hit_flinch" },
+      "finish": { "loop": false, "pinFeet": true },
+      "audit": { "strictHumanoid": true, "loop": false, "impactTimesSec": [0.26] }
+    },
+    {
+      "id": "kneel",
+      "name": "Combat_Kneel",
+      "source": { "kind": "seed", "seedId": "combat.kneel" },
+      "finish": { "loop": false, "pinFeet": false },
+      "audit": { "strictHumanoid": true, "loop": false, "poseKind": "kneel", "floorClipExempt": true }
+    }
+  ],
+  "sequences": [
+    {
+      "id": "melee_combo",
+      "name": "Combat_Melee_Combo",
+      "segments": [
+        { "clip": "Combat_Melee_Ready_Idle", "loops": 1, "blendSec": 0.0, "rootAlign": "in_place" },
+        { "clip": "Combat_Melee_Slash_Right", "loops": 1, "blendSec": 0.14, "rootAlign": "in_place" },
+        { "clip": "Combat_Melee_Guard", "loops": 1, "blendSec": 0.16, "rootAlign": "in_place" },
+        { "clip": "Combat_Melee_Thrust", "loops": 1, "blendSec": 0.14, "rootAlign": "in_place" }
+      ]
+    }
+  ]
+}

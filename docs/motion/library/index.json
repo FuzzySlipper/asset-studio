@@ -1,7 +1,7 @@
 {
   "schema": "motion-seed-library/1",
-  "version": "1.10.0",
-  "updatedAt": "2026-12-31",
+  "version": "1.11.0",
+  "updatedAt": "2027-01-01",
   "description": "Curated Golden Motion Seed Library for village-life NPCs across projects. Every golden full-body seed comes from GPU Kimodo SOMA-77, or verified video/station authoring (zero wonky hand-keyed body gestures, zero hardcoded sibling paths, zero large binaries) and is validated by `studio motion library verify`. See docs/motion/AGENT_HAPPY_PATH.md.",
   "captureGuidePath": "docs/motion/library/CAPTURE_GUIDE.md",
   "stations": [
@@ -179,6 +179,21 @@
         "kimodo",
         "capture",
         "hybrid"
+      ]
+    },
+    {
+      "id": "combat_melee",
+      "label": "Third-Person Melee Combat Pack (Offline-Ready)",
+      "path": "docs/motion/specs/packs/combat_melee.pack.json",
+      "offlineReady": true,
+      "clipCount": 7,
+      "description": "Offline-ready MIT-licensed third-person melee combat pack (ready idle, defensive guard, forehand slash, overhead cleave, forward thrust, hit flinch, and one-knee kneel) targeting ue5-core-82.",
+      "tags": [
+        "combat",
+        "melee",
+        "sword",
+        "guard",
+        "offline-ready"
       ]
     }
   ],
@@ -1836,6 +1851,249 @@
         "bucket",
         "throw",
         "kimodo"
+      ]
+    },
+    {
+      "id": "combat.melee_ready_idle",
+      "label": "Combat Melee Ready Idle Loop",
+      "category": "combat",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2.4,
+      "loop": true,
+      "hubIn": "combat_guard",
+      "hubOut": "combat_guard",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/combat_melee_ready_idle.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "tags": [
+        "combat",
+        "melee",
+        "idle",
+        "loop",
+        "combat_guard"
+      ]
+    },
+    {
+      "id": "combat.melee_guard",
+      "label": "Combat Melee Defensive Guard Loop",
+      "category": "combat",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 2,
+      "loop": true,
+      "hubIn": "combat_guard",
+      "hubOut": "combat_guard",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/combat_melee_guard.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
+      },
+      "recommendedFinish": {
+        "loop": true,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": true
+      },
+      "tags": [
+        "combat",
+        "melee",
+        "guard",
+        "block",
+        "loop"
+      ]
+    },
+    {
+      "id": "combat.melee_slash_right",
+      "label": "Combat Melee Forehand Slash (Right-to-Left)",
+      "category": "combat",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.15,
+      "loop": false,
+      "hubIn": "combat_guard",
+      "hubOut": "combat_guard",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/combat_melee_slash_right.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false,
+        "impactTimesSec": [
+          0.56
+        ]
+      },
+      "tags": [
+        "combat",
+        "melee",
+        "slash",
+        "attack"
+      ]
+    },
+    {
+      "id": "combat.melee_slash_overhead",
+      "label": "Combat Melee Overhead Cleave",
+      "category": "combat",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.25,
+      "loop": false,
+      "hubIn": "combat_guard",
+      "hubOut": "combat_guard",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/combat_melee_slash_overhead.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false,
+        "impactTimesSec": [
+          0.64
+        ]
+      },
+      "tags": [
+        "combat",
+        "melee",
+        "overhead",
+        "cleave",
+        "attack"
+      ]
+    },
+    {
+      "id": "combat.melee_thrust",
+      "label": "Combat Melee Forward Thrust",
+      "category": "combat",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 1.1,
+      "loop": false,
+      "hubIn": "combat_guard",
+      "hubOut": "combat_guard",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/combat_melee_thrust.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false,
+        "impactTimesSec": [
+          0.54
+        ]
+      },
+      "tags": [
+        "combat",
+        "melee",
+        "thrust",
+        "stab",
+        "attack"
+      ]
+    },
+    {
+      "id": "combat.hit_flinch",
+      "label": "Combat Hit Flinch Recoil",
+      "category": "combat",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "upright",
+      "durationSec": 0.95,
+      "loop": false,
+      "hubIn": "combat_guard",
+      "hubOut": "combat_guard",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/combat_hit_flinch.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": true
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false,
+        "impactTimesSec": [
+          0.26
+        ]
+      },
+      "tags": [
+        "combat",
+        "melee",
+        "flinch",
+        "hit",
+        "reaction"
+      ]
+    },
+    {
+      "id": "combat.kneel",
+      "label": "Combat / Action One-Knee Kneel",
+      "category": "combat",
+      "quality": "golden",
+      "offlineReady": true,
+      "posture": "kneeling",
+      "durationSec": 2.4,
+      "loop": false,
+      "hubIn": "stand_neutral",
+      "hubOut": "stand_neutral",
+      "source": {
+        "kind": "spec",
+        "path": "docs/motion/library/specs/combat_kneel.motion.json",
+        "license": "MIT",
+        "attribution": "Asset Studio Motion Foundry (authored procedural spec)"
+      },
+      "recommendedFinish": {
+        "loop": false,
+        "pinFeet": false
+      },
+      "recommendedAudit": {
+        "strictHumanoid": true,
+        "loop": false,
+        "poseKind": "kneel",
+        "floorClipExempt": true
+      },
+      "tags": [
+        "combat",
+        "kneel",
+        "yield",
+        "crouch"
       ]
     }
   ]

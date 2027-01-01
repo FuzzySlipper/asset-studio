@@ -199,6 +199,10 @@ export interface HumanoidAuditClipInput {
   thresholds?: Partial<HumanoidAuditThresholds>;
   /** Promote calibrated smoothness/HF warnings to errors when explicitly requested. */
   strictHumanoid?: boolean;
+  /** Expected posture regime (`'standing'` default, `'kneel'`, or `'prone'`). */
+  poseKind?: 'standing' | 'kneel' | 'prone';
+  /** Downgrade skinned-foot-penetration violations to `info`. */
+  floorClipExempt?: boolean;
 }
 
 interface SkinnedFootVertexSample {
@@ -1183,22 +1187,24 @@ export function auditHumanoidClip(
   // compatibility for existing legacy tests & clips); `strictHumanoid: true` promotes violations
   // above fail thresholds into hard errors.
   const failSev: 'error' | 'warn' = input.strictHumanoid ? 'error' : 'warn';
+  const poseKind = input.poseKind ?? 'standing';
+  const exemptFloor = input.floorClipExempt === true || poseKind === 'prone';
   const effectiveMinFootYMm = Number.isFinite(worstPenMm) ? r1(worstPenMm) : 0;
   if (measurementSource === 'skinned' && effectiveMinFootYMm < -thresh.skinnedPenFailMm) {
     issues.push({
-      severity: failSev,
+      severity: exemptFloor ? 'info' : failSev,
       code: 'skinned-foot-penetration',
       clip: clip.name,
       joint: `${worstPenSide ?? ''}.${worstPenZone ?? 'foot'}`,
-      message: `Skinned foot surface (${worstPenMesh ?? 'mesh'} v${worstPenVert ?? '?'}, ${worstPenSide}.${worstPenZone}) plunges ${r1(-effectiveMinFootYMm)} mm below floor at t=${r3(worstPenTime)}s (threshold ${thresh.skinnedPenFailMm} mm)`,
+      message: `Skinned foot surface (${worstPenMesh ?? 'mesh'} v${worstPenVert ?? '?'}, ${worstPenSide}.${worstPenZone}) plunges ${r1(-effectiveMinFootYMm)} mm below floor at t=${r3(worstPenTime)}s (threshold ${thresh.skinnedPenFailMm} mm)${exemptFloor ? ' (exempt)' : ''}`,
     });
   } else if (measurementSource === 'skinned' && effectiveMinFootYMm < -thresh.skinnedPenWarnMm) {
     issues.push({
-      severity: 'warn',
+      severity: exemptFloor ? 'info' : 'warn',
       code: 'skinned-foot-penetration',
       clip: clip.name,
       joint: `${worstPenSide ?? ''}.${worstPenZone ?? 'foot'}`,
-      message: `Skinned foot surface (${worstPenMesh ?? 'mesh'} v${worstPenVert ?? '?'}, ${worstPenSide}.${worstPenZone}) dips ${r1(-effectiveMinFootYMm)} mm below floor at t=${r3(worstPenTime)}s`,
+      message: `Skinned foot surface (${worstPenMesh ?? 'mesh'} v${worstPenVert ?? '?'}, ${worstPenSide}.${worstPenZone}) dips ${r1(-effectiveMinFootYMm)} mm below floor at t=${r3(worstPenTime)}s${exemptFloor ? ' (exempt)' : ''}`,
     });
   }
 
@@ -1222,21 +1228,22 @@ export function auditHumanoidClip(
       evidence = `. No vertex stayed within ${heightMm} mm of the floor across both samples`;
     }
   }
+  const nonStandingFoot = poseKind === 'kneel' || poseKind === 'prone';
   if (maxSlideMmPerSec > thresh.slideFailMmPerSec) {
     issues.push({
-      severity: failSev,
+      severity: nonStandingFoot ? 'info' : failSev,
       code: 'humanoid-foot-slide',
       clip: clip.name,
       joint: `${worstSlideSide ?? ''}.${worstSlideZone ?? 'foot'}`,
-      message: `Inferred support zone moves ${r1(maxSlideMmPerSec)} mm/s (p95 ${r1(percentile(slipSamplesMmPerSec, 95))} mm/s, max stance drift ${r1(maxStanceDriftMm)} mm) on ${worstSlideSide}.${worstSlideZone} at t=${worstSlideTimeSec}s${evidence}`,
+      message: `Inferred support zone moves ${r1(maxSlideMmPerSec)} mm/s (p95 ${r1(percentile(slipSamplesMmPerSec, 95))} mm/s, max stance drift ${r1(maxStanceDriftMm)} mm) on ${worstSlideSide}.${worstSlideZone} at t=${worstSlideTimeSec}s${evidence}${nonStandingFoot ? ` (${poseKind})` : ''}`,
     });
   } else if (maxSlideMmPerSec > thresh.slideWarnMmPerSec) {
     issues.push({
-      severity: 'warn',
+      severity: nonStandingFoot ? 'info' : 'warn',
       code: 'humanoid-foot-slide',
       clip: clip.name,
       joint: `${worstSlideSide ?? ''}.${worstSlideZone ?? 'foot'}`,
-      message: `Inferred support zone moves ${r1(maxSlideMmPerSec)} mm/s on ${worstSlideSide}.${worstSlideZone} at t=${worstSlideTimeSec}s${evidence}`,
+      message: `Inferred support zone moves ${r1(maxSlideMmPerSec)} mm/s on ${worstSlideSide}.${worstSlideZone} at t=${worstSlideTimeSec}s${evidence}${nonStandingFoot ? ` (${poseKind})` : ''}`,
     });
   }
 

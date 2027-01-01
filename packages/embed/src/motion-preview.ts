@@ -207,6 +207,28 @@ function extractFirstPersonStandingEye(assetExtras: unknown): [number, number, n
   return [ref[0], ref[1], ref[2]];
 }
 
+function convertGripExportForSkeleton(
+  grip: GripSocketExport | undefined,
+  skeleton: import('three').Skeleton,
+): GripSocketExport | undefined {
+  if (!grip?.handLocal) return grip;
+  const converted = gripForHandAxes(
+    {
+      side: grip.side,
+      handAxes: grip.handAxes,
+      socket: grip.handLocal,
+      fingerQuaternions: grip.fingerQuaternions,
+    },
+    skeleton,
+  );
+  return {
+    ...grip,
+    handAxes: converted.handAxes,
+    handLocal: converted.socket,
+    fingerQuaternions: converted.fingerQuaternions ?? grip.fingerQuaternions,
+  };
+}
+
 function convertJobWeaponRigForSkeleton(
   job: MotionPreviewJob,
   skeleton?: import('three').Skeleton,
@@ -217,14 +239,14 @@ function convertJobWeaponRigForSkeleton(
   if (savedRig?.socket) {
     next = { ...next, weaponRig: gripForHandAxes(savedRig, skeleton) };
   }
-  if (job.grip?.socket) {
-    next = { ...next, grip: gripForHandAxes(job.grip, skeleton) };
+  if (job.grip?.handLocal) {
+    next = { ...next, grip: convertGripExportForSkeleton(job.grip, skeleton) };
   }
   if (job.secondaryProp) {
     let sec = job.secondaryProp;
     const secRig = sec.weaponRig as WeaponRigSpec | undefined;
     if (secRig?.socket) sec = { ...sec, weaponRig: gripForHandAxes(secRig, skeleton) };
-    if (sec.grip?.socket) sec = { ...sec, grip: gripForHandAxes(sec.grip, skeleton) };
+    if (sec.grip?.handLocal) sec = { ...sec, grip: convertGripExportForSkeleton(sec.grip, skeleton) };
     if (sec !== job.secondaryProp) next = { ...next, secondaryProp: sec };
   }
   return next;

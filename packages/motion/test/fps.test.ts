@@ -500,10 +500,10 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       }
     }, 20_000);
 
-    it('compiles all 12 FPS starter templates cleanly and solves rifle/shotgun/pistol templates', () => {
+    it('compiles all 18 FPS starter templates cleanly and solves rifle/shotgun/pistol templates', () => {
       const pack = buildFpsStarterPack('all', { inlineAnchor: true });
       expect(pack.anchors.length).toBe(4);
-      expect(pack.specs.length).toBe(12);
+      expect(pack.specs.length).toBe(18);
       for (const entry of pack.specs) {
         const compiled = compileMotion(entry.spec, rig);
         expect(compiled.errors, `template ${entry.id}`).toEqual([]);
@@ -720,7 +720,7 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       expect(kick[kick.length - 1].pos).toEqual([0, 0, 0]);
 
       expect(Object.keys(FPS_STARTER_ANCHORS)).toEqual(['rifle', 'shotgun', 'pistol', 'melee']);
-      expect(FPS_STARTER_TEMPLATES.length).toBe(12);
+      expect(FPS_STARTER_TEMPLATES.length).toBe(18);
       const fireSpec = buildFpsStarterTemplate('fps_rifle_fire');
       expect(fireSpec.anchor).toBe('./fps_rifle_ready.pose.json');
       expect(fireSpec.cameraImpulses?.length).toBeGreaterThan(0);

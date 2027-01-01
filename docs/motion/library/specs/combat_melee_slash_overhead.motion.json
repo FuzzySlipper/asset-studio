@@ -1,0 +1,135 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "combat_melee_slash_overhead",
+  "name": "Combat_Melee_Slash_Overhead",
+  "description": "Third-person heavy overhead melee cleave: high vertical windup, driving downward strike with torso compression, follow-through, and recovery to combat_guard.",
+  "fps": 30,
+  "duration": 1.25,
+  "loop": false,
+  "marks": {
+    "start": 0.0,
+    "strike": 0.64,
+    "recover": 0.92,
+    "end": 1.25
+  },
+  "events": [
+    { "time": 0.38, "name": "SwingStart" },
+    { "time": 0.64, "name": "Hit" },
+    { "time": 0.92, "name": "Recover" }
+  ],
+  "stance": {
+    "from": "relaxed",
+    "values": {
+      "pelvis.height": -0.025,
+      "pelvis.tilt": 4,
+      "L.leg.raise": 10,
+      "L.leg.out": 8,
+      "L.leg.twist": 6,
+      "L.knee.bend": 14,
+      "L.ankle.bend": -4,
+      "R.leg.raise": -8,
+      "R.leg.out": 10,
+      "R.leg.twist": 16,
+      "R.knee.bend": 14,
+      "R.ankle.bend": 6,
+      "spine.bend": 8,
+      "spine.twist": -16,
+      "head.nod": 2,
+      "head.turn": 16,
+      "L.shoulder.reach": 8,
+      "L.arm.raise": 44,
+      "L.arm.direction": 84,
+      "L.arm.twist": -12,
+      "L.elbow.bend": 88,
+      "L.forearm.turn": -18,
+      "L.hand.curl": 0.65,
+      "L.hand.spread": -0.1,
+      "L.hand.thumb": 0.6,
+      "R.shoulder.reach": 4,
+      "R.arm.raise": 46,
+      "R.arm.direction": 66,
+      "R.arm.twist": 14,
+      "R.elbow.bend": 74,
+      "R.forearm.turn": -10,
+      "R.wrist.tilt": -10,
+      "R.hand.curl": 0.92,
+      "R.hand.spread": 0.0,
+      "R.hand.thumb": 0.8
+    }
+  },
+  "layers": [
+    {
+      "track": "spine.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 8], [0.38, -6], [0.64, 24], [0.84, 22], [1.25, 8]]
+    },
+    {
+      "track": "spine.twist",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, -16], [0.38, -20], [0.64, 10], [0.84, 14], [1.25, -16]]
+    },
+    {
+      "track": "head.nod",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 2], [0.38, -10], [0.64, 12], [1.25, 2]]
+    },
+    {
+      "track": "head.turn",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 16], [0.38, 18], [0.64, -8], [1.25, 16]]
+    },
+    {
+      "track": "R.shrug",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0], [0.38, 18], [0.64, 4], [1.25, 0]]
+    },
+    {
+      "track": "R.arm.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 46], [0.38, 150], [0.64, 62], [0.84, 38], [1.25, 46]]
+    },
+    {
+      "track": "R.arm.direction",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 66], [0.38, 68], [0.64, 92], [0.84, 100], [1.25, 66]]
+    },
+    {
+      "track": "R.arm.twist",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 14], [0.38, 20], [0.64, 0], [1.25, 14]]
+    },
+    {
+      "track": "R.elbow.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 74], [0.38, 78], [0.64, 24], [0.84, 36], [1.25, 74]]
+    },
+    {
+      "track": "R.wrist.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0], [0.38, -28], [0.64, 20], [1.25, 0]]
+    },
+    {
+      "track": "L.arm.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 44], [0.38, 54], [0.64, 28], [1.25, 44]]
+    },
+    {
+      "track": "L.arm.direction",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 84], [0.38, 92], [0.64, 44], [1.25, 84]]
+    }
+  ]
+}

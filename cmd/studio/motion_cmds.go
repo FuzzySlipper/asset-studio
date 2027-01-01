@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|convert-rig|library|build-pack|build-bank|extract|compare|grip|grip-check|rekey|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|convert-rig|library|build-pack|build-bank|extract|compare|grip|grip-check|rekey|weapon-init|export-prop|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -43,7 +43,7 @@ func runMotion(args []string) error {
       Compile and run the spec (or validate a baked GLB directly); report errors, clamps, body overlaps, and FPS clearance/barrel-aim/occlusion checks.
   bake [<spec.motion.json>] (--out FILE.glb | --project DIR) [--clips a.motion.json,b.motion.json]
        [--skeleton-only] [--rig ue5-core-82|fp-view-68|ue5-fps-72|mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig ref.glb] [--keep-digits-neutral]
-       [--fps-context ctx.json] [--character-glb char.glb] [--prop preset|weapon.glb] [--weapon-rig rig.json] [--socket-json sock.json]
+       [--seat-height M] [--fps-context ctx.json] [--character-glb char.glb] [--prop preset|weapon.glb] [--weapon-rig rig.json] [--socket-json sock.json]
        [--fps-fov 75] [--eye-height M] [--fps-offset r,u,f] [--muzzle-axis +Z] [--preset P] [--surface S] [--strict] [--json]
       Validate and bake one or more specs to a GLB clip/pack (solves weaponIk layers & anchors, preserves exact key/mark/event samples).
   preview (<spec.motion.json> | <clip.glb> | --glb <clip.glb>) --out (sheet.png | clip.mp4 | clip.webm) [--clip NAME] [--at T | --times a,b,c]
@@ -86,9 +86,11 @@ func runMotion(args []string) error {
       Measure a saved grip, or every frame of finished clips, against the drawn skin and the weapon's real surface: depth inside the weapon, fingertips on it, and when each is worst. Exits 1 when a hold fails.
   weapon-init <weapon.glb> [--out weapon-rig.json] [--recipe axe|sword|rifle|longarm|pistol|...] [--hand R|L] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--flip-edge] [--json]
       Scan a weapon GLB and emit an editable weapon-rig/1 metadata sidecar with auto-detected parts (primaryGrip, cuttingEdge/muzzle, offHand) and candidate movingParts (pump, bolt, mag, trigger, bowstring, limbs).
+  export-prop <sword|pistol|rifle|axe|dagger|hammer|tongs> --out <prop.glb> [--length M] [--json]
+      Export a built-in procedural weapon/tool proxy mesh directly to binary GLB for runtime blockouts, weapon-init, or grip fitting.
   audit-glb <clip.glb> [--clip NAME] [--target-rig ue5-core-82|fp-view-68|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1]
             [--reference-rig ref.glb] [--foot-style digitigrade|unguligrade|plantigrade|graviportal]
-            [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
+            [--plants-feet auto|true|false] [--clip-speed MPS] [--pose-kind standing|kneel|prone] [--floor-clip-exempt] [--loop] [--fps 30] [--json]
       Audit any humanoid or creature GLB clip for joint coverage, root scale/pivot traps, rest-pose divergence, scale-normalized foot slide, ground penetration (joints + skinned surface), jitter/pops, stance sweep, IK bend, triangle stretch, and loop seams.
   sequence <sequence.json> [--glb source.glb] --out <out.glb> [--json]
       Bake a motion-sequence/1 action with persistent per-hand intents and report contact errors.
@@ -274,6 +276,7 @@ func runMotion(args []string) error {
 			"--eye-offset": true, "-eye-offset": true,
 			"--fps-offset": true, "-fps-offset": true,
 			"--max-weights": true, "-max-weights": true,
+			"--seat-height": true, "-seat-height": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion "+sub, flag.ExitOnError)
@@ -301,6 +304,7 @@ func runMotion(args []string) error {
 		clipsArg := fs.String("clips", "", "Comma-separated .motion.json paths for multi-clip pack export (bake)")
 		keepDigitsNeutral := fs.Bool("keep-digits-neutral", false, "Omit finger bone tracks so engine-side grip shaping owns digits (bake)")
 		maxWeights := fs.Int("max-weights", 0, "Optional max bone influences per vertex when baking with mesh (e.g. 4)")
+		seatHeight := fs.Float64("seat-height", 0, "Optional seat height in metres to auto-fit seated spec hip drop and knee bend to the target rig proportions (bake)")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		outPath := fs.String("out", "", "Output .glb path (bake)")
 		project := fs.String("project", "", "Project dir: write motions/<id>.glb + <id>.motion.json (bake)")
@@ -553,6 +557,9 @@ func runMotion(args []string) error {
 			}
 			if *maxWeights > 0 {
 				params["maxWeights"] = *maxWeights
+			}
+			if *seatHeight > 0 {
+				params["seatHeightM"] = *seatHeight
 			}
 			switch {
 			case *outPath != "" && *project != "":
@@ -1178,6 +1185,51 @@ func runMotion(args []string) error {
 		}
 		return nil
 
+	case "export-prop":
+		takes := map[string]bool{
+			"--out": true, "-out": true, "-o": true,
+			"--length": true, "-length": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion export-prop", flag.ExitOnError)
+		outPath := fs.String("out", "", "Output binary .glb path (required)")
+		outShort := fs.String("o", "", "Alias for --out")
+		lengthM := fs.Float64("length", 0, "Optional weapon/prop overall length override in metres")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+		if len(pos) != 1 {
+			return fmt.Errorf("motion export-prop: expected one preset name (sword|pistol|rifle|axe|dagger|hammer|tongs)")
+		}
+		effOut := strings.TrimSpace(*outPath)
+		if effOut == "" {
+			effOut = strings.TrimSpace(*outShort)
+		}
+		if effOut == "" {
+			return fmt.Errorf("motion export-prop: --out <prop.glb> is required")
+		}
+		outAbs, err := filepath.Abs(effOut)
+		if err != nil {
+			return err
+		}
+		params := map[string]any{
+			"preset": strings.TrimSpace(pos[0]),
+			"out":    outAbs,
+		}
+		if *lengthM > 0 {
+			params["lengthM"] = *lengthM
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "motion.exportProp", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		fmt.Printf("OK  exported %v proxy -> %v (%v bytes, size=%v m)\n", out["preset"], out["out"], out["bytes"], out["sizeM"])
+		return nil
+
 	case "rekey":
 		return runMotionRekey(subArgs, worker)
 	case "grip-check":
@@ -1196,6 +1248,7 @@ func runMotion(args []string) error {
 			"--weapon-rig-l": true, "-weapon-rig-l": true,
 			"--station": true, "-station": true,
 			"--prop-target": true, "-prop-target": true,
+			"--pose-kind": true, "-pose-kind": true,
 			"--fps": true, "-fps": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
@@ -1213,6 +1266,8 @@ func runMotion(args []string) error {
 		stationArg := fs.String("station", "", "Optional station-spec/1 path or built-in ID (anvil_work|chair_table|crate_2h|workbench_standing) for prop contact checks")
 		propTargetStr := fs.String("prop-target", "", "Optional explicit world target x,y,z (metres) for prop strike/aim checks")
 		strictHumanoid := fs.Bool("strict-humanoid", false, "Escalate calibrated humanoid smoothness/HF warnings to errors")
+		poseKind := fs.String("pose-kind", "", "Expected posture regime (standing|kneel|prone) to relax hips-Y & standing foot assumptions")
+		floorClipExempt := fs.Bool("floor-clip-exempt", false, "Downgrade foot-below-floor and skinned-foot-penetration checks to info while keeping joint/spike/loop checks active")
 		loopCheck := fs.Bool("loop", false, "Force loop seam checks on all audited clips")
 		fps := fs.Float64("fps", 30, "Sampling FPS for FK checks")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -1269,6 +1324,15 @@ func runMotion(args []string) error {
 		}
 		if *strictHumanoid {
 			params["strictHumanoid"] = true
+		}
+		if pk := strings.ToLower(strings.TrimSpace(*poseKind)); pk != "" {
+			if pk != "standing" && pk != "kneel" && pk != "prone" {
+				return fmt.Errorf("motion audit-glb: --pose-kind must be standing|kneel|prone (got %q)", pk)
+			}
+			params["poseKind"] = pk
+		}
+		if *floorClipExempt {
+			params["floorClipExempt"] = true
 		}
 		if strings.TrimSpace(*weaponRigPath) != "" {
 			var resolved []string

@@ -356,3 +356,24 @@ func TestMotionBankMarksPreservesMaxSlideAndPolicy(t *testing.T) {
 		t.Fatalf("expected interruptWindow policies preserved, got %+v", c.InterruptWindows)
 	}
 }
+
+func TestResolveBankBodyJobs(t *testing.T) {
+	if got := resolveBankBodyJobs(0, 1, 16); got != 1 {
+		t.Fatalf("single body should use 1 worker, got %d", got)
+	}
+	if got := resolveBankBodyJobs(0, 8, 16); got != 4 {
+		t.Fatalf("auto default should cap at 4, got %d", got)
+	}
+	if got := resolveBankBodyJobs(0, 8, 2); got != 2 {
+		t.Fatalf("auto default should respect numCPU=2, got %d", got)
+	}
+	if got := resolveBankBodyJobs(1, 8, 16); got != 1 {
+		t.Fatalf("explicit --jobs 1 should stay sequential, got %d", got)
+	}
+	if got := resolveBankBodyJobs(6, 3, 16); got != 3 {
+		t.Fatalf("explicit --jobs 6 with 3 bodies should cap at 3, got %d", got)
+	}
+	if got := resolveBankBodyJobs(6, 8, 16); got != 6 {
+		t.Fatalf("explicit --jobs 6 with 8 bodies should return 6, got %d", got)
+	}
+}

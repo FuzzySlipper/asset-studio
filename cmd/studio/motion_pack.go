@@ -48,10 +48,11 @@ type motionPackClipSource struct {
 	SeedID string `json:"seedId,omitempty"`
 
 	// kind=spec / kind=glb
-	Path              string `json:"path,omitempty"`
-	Strict            bool   `json:"strict,omitempty"`
-	KeepDigitsNeutral bool   `json:"keepDigitsNeutral,omitempty"`
-	Clip              string `json:"clip,omitempty"`
+	Path              string  `json:"path,omitempty"`
+	Strict            bool    `json:"strict,omitempty"`
+	KeepDigitsNeutral bool    `json:"keepDigitsNeutral,omitempty"`
+	SeatHeightM       float64 `json:"seatHeightM,omitempty"`
+	Clip              string  `json:"clip,omitempty"`
 	Canonical         *bool  `json:"canonical,omitempty"`
 	HandPose          string `json:"handPose,omitempty"`
 
@@ -107,13 +108,15 @@ type motionPackHandLayerRef struct {
 }
 
 type motionPackAuditSpec struct {
-	StrictHumanoid *bool     `json:"strictHumanoid,omitempty"`
-	Loop           *bool     `json:"loop,omitempty"`
-	ClipSpeedMps   float64   `json:"clipSpeedMps,omitempty"`
-	ImpactTimesSec []float64 `json:"impactTimesSec,omitempty"`
-	PropTarget     []float64 `json:"propTarget,omitempty"`
-	AuditProps     *bool     `json:"auditProps,omitempty"`
-	AllowWarn      *bool     `json:"allowWarn,omitempty"`
+	StrictHumanoid  *bool     `json:"strictHumanoid,omitempty"`
+	Loop            *bool     `json:"loop,omitempty"`
+	ClipSpeedMps    float64   `json:"clipSpeedMps,omitempty"`
+	ImpactTimesSec  []float64 `json:"impactTimesSec,omitempty"`
+	PropTarget      []float64 `json:"propTarget,omitempty"`
+	AuditProps      *bool     `json:"auditProps,omitempty"`
+	AllowWarn       *bool     `json:"allowWarn,omitempty"`
+	PoseKind        string    `json:"poseKind,omitempty"`
+	FloorClipExempt *bool     `json:"floorClipExempt,omitempty"`
 }
 
 type motionPackCritiqueSpec struct {
@@ -130,6 +133,7 @@ type motionPackClipSpec struct {
 	Description string                   `json:"description,omitempty"`
 	DependsOn   []string                 `json:"dependsOn,omitempty"`
 	Source      motionPackClipSource     `json:"source"`
+	SeatHeightM float64                  `json:"seatHeightM,omitempty"`
 	Station     *string                  `json:"station,omitempty"`
 	Props       map[string]string        `json:"props,omitempty"`
 	Finish      *motionPackFinishSpec    `json:"finish,omitempty"`
@@ -506,6 +510,12 @@ func validateMotionPackGo(p *motionPackSpec) []string {
 			}
 			if _, ok := p.Props[key]; !ok {
 				errs = append(errs, fmt.Sprintf("clip %q: references unknown prop %q", c.ID, key))
+			}
+		}
+		if c.Audit != nil && c.Audit.PoseKind != "" {
+			pk := strings.ToLower(strings.TrimSpace(c.Audit.PoseKind))
+			if pk != "standing" && pk != "kneel" && pk != "prone" {
+				errs = append(errs, fmt.Sprintf("clip %q: audit.poseKind must be standing|kneel|prone (got %q)", c.ID, c.Audit.PoseKind))
 			}
 		}
 	}
@@ -1685,6 +1695,7 @@ func expandPackClipSeed(c motionPackClipSpec, seedByID map[string]motionSeedEntr
 			Path:              seed.Source.Path,
 			Strict:            src.Strict,
 			KeepDigitsNeutral: src.KeepDigitsNeutral,
+			SeatHeightM:       src.SeatHeightM,
 		}
 	case "kimodo":
 		out.Source = motionPackClipSource{
@@ -1797,6 +1808,13 @@ func buildPackClipSource(
 		}
 		if refAbs != "" {
 			params["referenceRig"] = refAbs
+		}
+		seatH := c.Source.SeatHeightM
+		if seatH <= 0 {
+			seatH = c.SeatHeightM
+		}
+		if seatH > 0 {
+			params["seatHeightM"] = seatH
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 		var out motionRunOutput
@@ -2124,6 +2142,12 @@ func runPackClipAudit(
 	}
 	if len(aud.PropTarget) == 3 {
 		params["propTarget"] = aud.PropTarget
+	}
+	if pk := strings.ToLower(strings.TrimSpace(aud.PoseKind)); pk != "" {
+		params["poseKind"] = pk
+	}
+	if aud.FloorClipExempt != nil && *aud.FloorClipExempt {
+		params["floorClipExempt"] = true
 	}
 	if auditProps {
 		if stationRes != "" {

@@ -212,3 +212,35 @@ func TestMotionPackOfflineBuildAndCacheHit(t *testing.T) {
 		}
 	}
 }
+
+func TestMotionPackAuditPoseKindAndSeatHeightValidation(t *testing.T) {
+	exempt := true
+	pack := motionPackSpec{
+		Schema: "motion-pack/1",
+		ID:     "bucket_c_test",
+		Rig:    "ue5-core-82",
+		Clips: []motionPackClipSpec{
+			{
+				ID:          "kneel",
+				Name:        "Kneel",
+				SeatHeightM: 0.45,
+				Source: motionPackClipSource{
+					Kind:        "spec",
+					Path:        "docs/motion/library/specs/combat_kneel.motion.json",
+					SeatHeightM: 0.45,
+				},
+				Audit: &motionPackAuditSpec{
+					PoseKind:        "kneel",
+					FloorClipExempt: &exempt,
+				},
+			},
+		},
+	}
+	if errs := validateMotionPackGo(&pack); len(errs) != 0 {
+		t.Fatalf("expected valid poseKind=kneel pack, got %v", errs)
+	}
+	pack.Clips[0].Audit.PoseKind = "hover"
+	if errs := validateMotionPackGo(&pack); len(errs) == 0 {
+		t.Fatalf("expected validation error for invalid poseKind=hover")
+	}
+}

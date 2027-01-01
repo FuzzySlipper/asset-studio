@@ -57,6 +57,8 @@ const GLB_JSON_CHUNK = 0x4e4f534a;
 
 export type AuditSeverity = 'error' | 'warn' | 'info';
 
+export type AuditPoseKind = 'standing' | 'kneel' | 'prone';
+
 export interface AuditIssue {
   severity: AuditSeverity;
   code: string;
@@ -144,6 +146,10 @@ export interface AuditGlbOptions {
   loop?: boolean;
   /** Sampling FPS for FK motion checks (default 30). */
   fps?: number;
+  /** Expected posture regime (`'standing'` default, `'kneel'`, or `'prone'`). Relaxes hips-Y and standing foot assumptions accordingly. */
+  poseKind?: AuditPoseKind;
+  /** Downgrade foot-below-floor and skinned-foot-penetration violations to `info` while keeping joint coverage, spikes, NaNs, and loop seam checks active. */
+  floorClipExempt?: boolean;
   /** Optional reference GLB buffer whose rest pose overrides the built-in canonical reference. */
   referenceGlbBuffer?: ArrayBuffer;
   /** Optional creature foot-style override (`digitigrade` | `unguligrade` | `plantigrade` | `graviportal`). */
@@ -1106,10 +1112,23 @@ export async function auditGlbAnimation(
       }
     }
 
+    const poseKind: AuditPoseKind = options.poseKind ?? 'standing';
+    const floorClipExempt = options.floorClipExempt === true;
+
     if (profile.expectedRest.hipsMotionBoundsM && Number.isFinite(hipsMinY)) {
       const [baseLoM, hiM] = profile.expectedRest.hipsMotionBoundsM;
-      const isLowFloorAction = /crawl|prone|lie|lay|sleep|die|death|fall|knockdown|sit|kneel|crouch|get-?up|pulled-?up/i.test(clip.name);
-      const loM = isLowFloorAction ? Math.min(baseLoM, 0.05) : baseLoM;
+      const isLowFloorAction =
+        poseKind === 'kneel' ||
+        poseKind === 'prone' ||
+        /crawl|prone|lie|lay|sleep|die|death|fall|knockdown|sit|kneel|crouch|get-?up|pulled-?up/i.test(clip.name);
+      const loM =
+        poseKind === 'prone'
+          ? Math.min(baseLoM, -0.05)
+          : poseKind === 'kneel'
+            ? Math.min(baseLoM, 0.25)
+            : isLowFloorAction
+              ? Math.min(baseLoM, 0.05)
+              : baseLoM;
       if (hipsMinY < loM || hipsMaxY > hiM) {
         issues.push({
           severity: 'error',
@@ -1120,21 +1139,22 @@ export async function auditGlbAnimation(
       }
     }
     if (!isCreature && Number.isFinite(minFootY)) {
+      const exemptFloor = floorClipExempt || poseKind === 'prone';
       if (minFootY < -0.05) {
         issues.push({
-          severity: 'error',
+          severity: exemptFloor ? 'info' : 'error',
           code: 'foot-floor-clip',
           clip: clip.name,
-          message: `Foot/toe clips ${r1(-minFootY * 100)} cm below floor (minFootY = ${r3(minFootY)} m)`,
+          message: `Foot/toe clips ${r1(-minFootY * 100)} cm below floor (minFootY = ${r3(minFootY)} m)${exemptFloor ? ' (exempt)' : ''}`,
         });
       } else if (minFootY < -0.02) {
         issues.push({
-          severity: 'warn',
+          severity: exemptFloor ? 'info' : 'warn',
           code: 'foot-floor-clip',
           clip: clip.name,
-          message: `Foot/toe dips ${r1(-minFootY * 100)} cm below floor (minFootY = ${r3(minFootY)} m)`,
+          message: `Foot/toe dips ${r1(-minFootY * 100)} cm below floor (minFootY = ${r3(minFootY)} m)${exemptFloor ? ' (exempt)' : ''}`,
         });
-      } else if (minFootY > 0.12) {
+      } else if (minFootY > 0.12 && poseKind === 'standing') {
         issues.push({
           severity: 'warn',
           code: 'foot-floating',
@@ -1201,6 +1221,8 @@ export async function auditGlbAnimation(
           impactTimesSec: options.impactTimesSec,
           thresholds: options.humanoidThresholds,
           strictHumanoid: options.strictHumanoid,
+          poseKind,
+          floorClipExempt,
         },
         issues,
       );

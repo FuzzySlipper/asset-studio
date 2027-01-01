@@ -61,6 +61,8 @@ export type MotionPackClipSource =
       kind: 'seed';
       /** Seed ID from `docs/motion/library/index.json` (e.g. `blacksmith.forge_strike_loop`). */
       seedId: string;
+      /** Optional target seat height in metres to auto-fit seated specs to each frame's rest proportions. */
+      seatHeightM?: number;
       /** Optional local path override (e.g. pre-captured `.smpl.npz` or pre-baked `.glb`). */
       fromSmplNpz?: string;
       ingestDir?: string;
@@ -78,6 +80,8 @@ export type MotionPackClipSource =
       path: string;
       strict?: boolean;
       keepDigitsNeutral?: boolean;
+      /** Optional target seat height in metres to auto-fit seated specs to each frame's rest proportions. */
+      seatHeightM?: number;
     }
   | {
       kind: 'capture';
@@ -166,6 +170,10 @@ export interface MotionPackAuditSpec {
   auditProps?: boolean;
   /** Allow audit warnings without failing the pack gate (default `true`). */
   allowWarn?: boolean;
+  /** Expected posture regime (`'standing'` default, `'kneel'`, or `'prone'`). */
+  poseKind?: 'standing' | 'kneel' | 'prone';
+  /** Downgrade foot-below-floor and skinned-foot-penetration violations to `info`. */
+  floorClipExempt?: boolean;
 }
 
 export interface MotionPackCritiqueSpec {
@@ -185,6 +193,8 @@ export interface MotionPackClipSpec {
   /** Optional clip IDs in this pack that must finish before this clip builds. */
   dependsOn?: string[];
   source: MotionPackClipSource;
+  /** Optional target seat height in metres (shorthand for `source.seatHeightM` on spec/seed clips). */
+  seatHeightM?: number;
   /** Optional clip-level station override (`"none"` clears the pack-level station). */
   station?: string;
   /** Map of hand side (`R`/`L`) to prop key declared in `pack.props`. */
@@ -561,6 +571,14 @@ export function validateMotionPackSpec(raw: unknown): {
           (!Array.isArray(aud.impactTimesSec) || !aud.impactTimesSec.every((n) => typeof n === 'number' && Number.isFinite(n)))
         ) {
           errors.push(`${prefix}.audit.impactTimesSec must be number[]`);
+        }
+        if (
+          aud.poseKind !== undefined &&
+          aud.poseKind !== 'standing' &&
+          aud.poseKind !== 'kneel' &&
+          aud.poseKind !== 'prone'
+        ) {
+          errors.push(`${prefix}.audit.poseKind must be "standing" | "kneel" | "prone"`);
         }
       }
 
