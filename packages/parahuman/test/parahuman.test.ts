@@ -966,6 +966,46 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     human.dispose();
   }, 45_000);
 
+  it('keeps inner waist-top tucked above long waistcoat hem while fullness widens trousers', async () => {
+    const human = createHuman({
+      params: {
+        ...presetParams('mpfb-wayfarer'),
+        'body.gender': 1,
+        'frame.height': 1.8,
+        'outfit.top': 'longsleeve',
+        'outfit.bottom': 'trousers',
+        'outfit.cloak': 'waistcoat',
+        'outfit.belt': 'none',
+        'outfit.hemLength': 0.22,
+        'outfit.hemFlare': 0.28,
+        'outfit.fit': 0.58,
+        'outfit.fullness': 0.95,
+      },
+      quality: 'low',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    human.setPose('portrait');
+    const vdtm = await exportVdtmProfile(human);
+    const topPart = vdtm.metadata.part_ranges.find((p) => p.garmentName === 'top');
+    const wcPart = vdtm.metadata.part_ranges.find((p) => p.garmentName === 'waistcoat');
+    expect(topPart).toBeDefined();
+    expect(wcPart).toBeDefined();
+
+    let minTopY = Infinity;
+    let minWcY = Infinity;
+    for (let v = topPart!.vertStart; v < topPart!.vertStart + topPart!.vertCount; v++) {
+      minTopY = Math.min(minTopY, vdtm.positions[v * 3 + 1]);
+    }
+    for (let v = wcPart!.vertStart; v < wcPart!.vertStart + wcPart!.vertCount; v++) {
+      minWcY = Math.min(minWcY, vdtm.positions[v * 3 + 1]);
+    }
+    // Inner longsleeve hem must stay cleanly above the lengthened waistcoat hem (no shirt skirt peeking below)
+    expect(minTopY).toBeGreaterThan(minWcY + 0.08);
+    human.dispose();
+  }, 45_000);
+
   it('deterministically resolves parahuman-archetype/1 recipes with coordinated colorways and bounded bodyRanges', () => {
     const townsman = SAMPLE_ARCHETYPES[0];
     expect(validateArchetype(townsman)).toEqual([]);
