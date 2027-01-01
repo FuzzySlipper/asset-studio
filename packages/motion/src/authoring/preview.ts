@@ -29,6 +29,7 @@ import {
   MeshStandardMaterial,
   PerspectiveCamera,
   Quaternion,
+  RingGeometry,
   Scene,
   Sphere,
   SphereGeometry,
@@ -299,8 +300,9 @@ function fpsRenderHeight(cellSize: number, aspect: number): number {
 /** Plain daylight ground and sky, so a viewer judges the frame as a game picture instead of a debug sheet. */
 function addCleanBackdrop(scene: Scene, floorY: number): () => void {
   scene.background = new Color('#9db0bd');
-  const ground = new Mesh(new CylinderGeometry(60, 60, 0.02, 48), new MeshStandardMaterial({ color: 0x77705f, roughness: 1 }));
-  ground.position.y = floorY - 0.02;
+  // In half-metre rings: the software renderer gets the depth of 60 m triangles wrong, and they hid the hands in the game's view.
+  const ground = new Mesh(new RingGeometry(0, 60, 48, 120).rotateX(-Math.PI / 2), new MeshStandardMaterial({ color: 0x77705f, roughness: 1 }));
+  ground.position.y = floorY - 0.01;
   scene.add(ground);
   return () => {
     scene.remove(ground);
