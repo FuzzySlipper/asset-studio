@@ -39,6 +39,7 @@ import {
   inspectFpsPose,
   inspectWeaponAim,
   mountPropWithGrip,
+  gripForHandAxes,
   parseAxisShorthand,
   parseSocketDocument,
   parseWeaponPartsDocument,
@@ -547,7 +548,9 @@ export class MotionFpsLab {
       }
 
       const side: Side = opts.side ?? this.propConfig.hand ?? 'R';
-      const parsedWr = weaponRigObj ? parseSocketDocument(weaponRigObj, side) : null;
+      const ownWr = weaponRigObj ? parseSocketDocument(weaponRigObj, side) : null;
+      const body = this.host.getHuman();
+      const parsedWr = ownWr && body ? gripForHandAxes(ownWr, body.skeleton.skeleton) : ownWr;
       const parsedMeta = weaponRigObj ? parseWeaponPartsDocument(weaponRigObj, side) : null;
       const parsedSock = opts.socket ? parseSocketDocument(opts.socket, parsedWr?.side ?? side) : null;
       const muzzleOverride = parseAxisShorthand(opts.muzzleAxis) ?? undefined;

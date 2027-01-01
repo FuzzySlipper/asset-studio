@@ -220,12 +220,13 @@ studio motion preview ./assets/motions/fps/fps_shotgun_fire.motion.json \
 
 ### Step 6 — Bake runtime GLB clips (`studio motion bake`)
 Always pass the character that will play the clip (`--reference-rig` or `--character-glb`):
+- **`fp-view-68`** (use this for new work): the [first-person rig](FIRST_PERSON_RIG_CONTRACT.md), rooted at the eye with its own weapon and camera joints. Solved on the character's own proportions, and the weapon hangs from a joint instead of a hand socket.
 - **`mpfb-57-fps` / `mpfb-123`**: the arm is solved on that character's own bone lengths, so hands land where the spec puts them with no fix-up in the game. The result reports `solvedOnReference: true`. Without it, the default Parahuman's shorter arms are used.
 - **`mixamo-22`**: targets are scaled to the character's shoulder and arm length. The retarget does not carry clavicle motion, so the solve keeps the shoulder at rest and reports the reach that is really left.
 
 `weaponIk.maxPosErrorMm` / `maxRotErrorDeg` in the report are how far the pose falls short of the spec. A large value means the arm cannot make that hold: move the key or change the grip.
 
-Bake individual clips or a multi-clip animation pack for your target rig (`mpfb-57-fps`, `mixamo-22`, `mpfb-123`). When baking to wide-shouldered Mixamo/Parabot skeletons (`--character-glb` / `--reference-rig` + `--weapon-rig`), `studio motion bake` automatically runs `postSolveTargetGlbOffHandLock` (exact analytical 2-bone off-hand IK + wrist polish) directly on every retargeted frame so baked GLBs stay locked with zero runtime IK:
+Bake individual clips or a multi-clip animation pack for your target rig (`fp-view-68`, `mpfb-57-fps`, `mixamo-22`, `mpfb-123`). When baking to wide-shouldered Mixamo/Parabot skeletons (`--character-glb` / `--reference-rig` + `--weapon-rig`), `studio motion bake` automatically runs `postSolveTargetGlbOffHandLock` (exact analytical 2-bone off-hand IK + wrist polish) directly on every retargeted frame so baked GLBs stay locked with zero runtime IK:
 
 ```bash
 studio motion bake ./assets/motions/fps/fps_shotgun_fire.motion.json \
@@ -244,6 +245,7 @@ studio motion retarget ./bought-arms.glb --all-clips --first-person \
   --source-eye 0,0,0 --target-eye 0,1.684,0.133 --fps 60 --out ./arms-clips.glb --json
 ```
 
+- For the first-person rig use `--rig fp-view-68` with arms from `motion convert-rig --rig fp-view-68`, and leave `--target-eye` out: those arms are already measured from the eye.
 - The source camera looks down −Z from `--source-eye` by default. Use `--source-forward +Z` for a source that already faces the target direction. Both skeletons need UE-style joint names.
 - The clips move the shoulders, so play them on arms and legs with no torso.
 - The report names, for each clip, joints the source shrinks to a point (`collapsed`; they keep their rest shape) and how far a hand rolls about its forearm. `hands.*.sourceHandInTarget` refits anything seated on the source's hand joint.

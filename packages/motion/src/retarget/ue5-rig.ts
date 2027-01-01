@@ -19,14 +19,20 @@ import {
   SkinnedMesh,
   Vector3,
 } from 'three';
+import firstPersonRigContractJson from '../authoring/first-person-rig-contract.json' with { type: 'json' };
 import humanoidRigContractJson from '../authoring/humanoid-rig-contract.json' with { type: 'json' };
 
-export type CanonicalUe5Profile = 'ue5-core-82' | 'ue5-fps-72';
+/** Profiles that share the UE5 bone names and axes. `fp-view-68` is rooted at the eye instead of the floor. */
+export type CanonicalUe5Profile = 'ue5-core-82' | 'ue5-fps-72' | 'fp-view-68';
+
+export function isCanonicalUe5Profile(rig: string | undefined): rig is CanonicalUe5Profile {
+  return rig === 'ue5-core-82' || rig === 'ue5-fps-72' || rig === 'fp-view-68';
+}
 
 export interface Ue5JointContractEntry {
   name: string;
   parent: string | null;
-  kind: 'core' | 'twist' | 'eye';
+  kind: 'core' | 'twist' | 'eye' | 'control';
   side: 'c' | 'l' | 'r';
   deform: boolean;
   world: readonly number[];
@@ -48,6 +54,44 @@ export const UE5_TWIST_CHAINS = humanoidRigContractJson.twistChains as readonly 
 const CONTRACT_WORLD_BY_NAME = new Map<string, Matrix4>(
   CONTRACT_JOINTS.map((j) => [j.name, new Matrix4().fromArray(j.world)]),
 );
+const FP_JOINTS = firstPersonRigContractJson.joints as readonly Ue5JointContractEntry[];
+const FP_WORLD_BY_NAME = new Map<string, Matrix4>(FP_JOINTS.map((j) => [j.name, new Matrix4().fromArray(j.world)]));
+
+function profileJoints(profile: CanonicalUe5Profile): readonly Ue5JointContractEntry[] {
+  if (profile === 'fp-view-68') return FP_JOINTS;
+  return profile === 'ue5-fps-72' ? CONTRACT_JOINTS.filter((j) => CONTRACT_FPS_SET.has(j.name)) : CONTRACT_JOINTS;
+}
+
+/**
+ * Rest eye point of a source character: between its eye joints, or placed from the head joint at the
+ * contract's proportions when it has none (MetaHuman).
+ */
+function resolveRestEye(
+  srcJointWorldPos: ReadonlyMap<string, Vector3>,
+  allNodeWorldPos: ReadonlyMap<string, Vector3>,
+): Vector3 {
+  const find = (names: readonly string[]) => {
+    for (const n of names) {
+      const p = srcJointWorldPos.get(n) ?? allNodeWorldPos.get(n);
+      if (p) return p;
+    }
+    return undefined;
+  };
+  // GLTFLoader drops the dot from `eye.L`.
+  const l = find(['eye_l', 'eye.L', 'eyeL']);
+  const r = find(['eye_r', 'eye.R', 'eyeR']);
+  if (l && r) return l.clone().add(r).multiplyScalar(0.5);
+  const head = find(['head']);
+  if (!head) {
+    throw new Error('fp-view-68: this character has no eye or head joint, so pass the eye point explicitly (eyeAnchorM)');
+  }
+  const refHead = CONTRACT_WORLD_BY_NAME.get('head')!.elements;
+  const refEye = firstPersonRigContractJson.referenceEyeM;
+  const foot = find(['foot_l', 'foot_r']);
+  const refFootY = CONTRACT_WORLD_BY_NAME.get('foot_l')!.elements[13];
+  const scale = foot && head.y - foot.y > 0.5 ? (head.y - foot.y) / (refHead[13] - refFootY) : 1;
+  return new Vector3(0, refEye[1] - refHead[13], refEye[2] - refHead[14]).multiplyScalar(scale).add(head);
+}
 
 // ── 1. Canonical Skeleton Builder ────────────────────────────────────────────────────────────
 
@@ -61,16 +105,14 @@ export interface BuiltUe5Skeleton {
 /**
  * Construct the locked canonical `ue5-core-82` (or strict subset `ue5-fps-72`) skeleton
  * directly from `humanoid-rig-contract.json`, with identity Y-up `root` at `(0, 0, 0)` and
- * exact UE5/MetaHuman local bone frames.
+ * exact UE5/MetaHuman local bone frames. `fp-view-68` comes from `first-person-rig-contract.json`,
+ * where `root` is the eye.
  */
 export function buildCanonicalUe5Skeleton(
   profile: CanonicalUe5Profile = 'ue5-core-82',
   heightScale = 1.0,
 ): BuiltUe5Skeleton {
-  const specs =
-    profile === 'ue5-fps-72'
-      ? CONTRACT_JOINTS.filter((j) => CONTRACT_FPS_SET.has(j.name))
-      : CONTRACT_JOINTS;
+  const specs = profileJoints(profile);
 
   const worldByName = new Map<string, Matrix4>();
   for (const j of specs) {
@@ -181,10 +223,14 @@ function setAxisAngleQuat(out: Quaternion, axis: 0 | 1 | 2, angleRad: number): Q
 /**
  * Solve all 16 UE5/MetaHuman procedural limb twist bones from the current posed core bones
  * using the exact twist chains and shares in `humanoid-rig-contract.json`.
+ *
+ * Pass the same `angles` map for every frame of a clip to follow each limb's twist past ±180°. Without it
+ * the angle wraps there, and a twist bone that takes only a share of it jumps.
  */
 export function solveUe5TwistBones(
   bonesByName: ReadonlyMap<string, Bone>,
   restLocalQuats: ReadonlyMap<string, Quaternion>,
+  angles?: Map<string, number>,
 ): void {
   for (const chain of UE5_TWIST_CHAINS) {
     const driver = bonesByName.get(chain.driver);
@@ -192,7 +238,12 @@ export function solveUe5TwistBones(
     if (!driver || !driverRest) continue;
 
     _tmpDelta.copy(driverRest).invert().multiply(driver.quaternion).normalize();
-    const twistRad = extractLocalTwistAngle(_tmpDelta, chain.axis);
+    let twistRad = extractLocalTwistAngle(_tmpDelta, chain.axis);
+    if (angles) {
+      const last = angles.get(chain.id);
+      if (last !== undefined) twistRad += 2 * Math.PI * Math.round((last - twistRad) / (2 * Math.PI));
+      angles.set(chain.id, twistRad);
+    }
 
     for (const out of chain.outputs) {
       const tb = bonesByName.get(out.bone);
@@ -243,6 +294,17 @@ function resolveSourceBoneWeightTargets(
   };
 
   let out: WeightTarget | null = null;
+
+  // 0. `fp-view-68` keeps only the two ends of the spine: the chest joint and the pelvis.
+  if (targetSet.has('weapon_r')) {
+    if (/^(spine_0[345]|neck_0\d|head|breast_[lr]|eye[._]?[lr])$/i.test(srcName)) out = [['spine_05', 1]];
+    else if (/^(root|spine_0[12])$/i.test(srcName)) out = [['pelvis', 1]];
+    if (out) {
+      visiting.delete(srcName);
+      memo.set(srcName, out);
+      return out;
+    }
+  }
 
   // 1. Direct renames & exact matches (accounting for legacy MPFB reversed lowerarm/calf twists)
   if (srcName === 'Root' || lower === 'root') {
@@ -370,13 +432,11 @@ function fitUe5JointWorldMatrices(
       ? (headPos.y - footPos.y) / Math.max(0.5, refHeadY - refFootY)
       : 1.0;
 
-  const specs =
-    profile === 'ue5-fps-72'
-      ? CONTRACT_JOINTS.filter((j) => CONTRACT_FPS_SET.has(j.name))
-      : CONTRACT_JOINTS;
+  const specs = profileJoints(profile);
   const targetSet = new Set(specs.map((j) => j.name));
   const targetIndexByName = new Map(specs.map((j, i) => [j.name, i]));
 
+  const refWorld = profile === 'fp-view-68' ? FP_WORLD_BY_NAME : CONTRACT_WORLD_BY_NAME;
   const fittedPos = new Map<string, Vector3>();
   const jointsInserted: string[] = [];
 
@@ -385,8 +445,14 @@ function fitUe5JointWorldMatrices(
     if (existing) return existing;
 
     let pos: Vector3 | null = null;
-    if (j.name === 'root') {
+    if (j.name === 'root' || j.name === 'camera') {
       pos = new Vector3(0, 0, 0);
+    } else if (j.name === 'weapon_l' || j.name === 'weapon_r') {
+      // Rests in the palm; clips place it at the weapon's grip.
+      const s = j.name.slice(-1);
+      const hand = srcJointWorldPos.get(`hand_${s}`);
+      const knuckle = srcJointWorldPos.get(`middle_01_${s}`);
+      if (hand && knuckle) pos = hand.clone().lerp(knuckle, 0.55);
     } else if (j.name === 'eye_l') {
       pos =
         (
@@ -436,12 +502,12 @@ function fitUe5JointWorldMatrices(
     }
 
     if (!pos) {
-      const refSelf = CONTRACT_WORLD_BY_NAME.get(j.name)!;
+      const refSelf = refWorld.get(j.name)!;
       const pName = j.parent;
-      if (pName && CONTRACT_WORLD_BY_NAME.has(pName)) {
+      if (pName && refWorld.has(pName)) {
         const pSpec = specs[targetIndexByName.get(pName)!];
         const pPos = resolveJointWorldPos(pSpec);
-        const refParent = CONTRACT_WORLD_BY_NAME.get(pName)!;
+        const refParent = refWorld.get(pName)!;
         pos = new Vector3(
           refSelf.elements[12] - refParent.elements[12],
           refSelf.elements[13] - refParent.elements[13],
@@ -471,7 +537,7 @@ function fitUe5JointWorldMatrices(
 
   for (let i = 0; i < specs.length; i++) {
     const j = specs[i];
-    const w = CONTRACT_WORLD_BY_NAME.get(j.name)!.clone();
+    const w = refWorld.get(j.name)!.clone();
     w.setPosition(fittedPos.get(j.name)!);
     worldMats.set(j.name, w);
 
@@ -515,8 +581,16 @@ function isIdentityMatrix4(m: Matrix4, eps = 1e-5): boolean {
 
 // ── 4. In-Memory Three.js Scene Converter ────────────────────────────────────────────────────
 
+export interface Ue5ConversionOptions {
+  profile?: CanonicalUe5Profile;
+  /** `fp-view-68` only: the character's rest eye point, which becomes `root`. Found from its joints when omitted. */
+  eyeAnchorM?: readonly [number, number, number];
+}
+
 export interface Ue5ConversionReport {
   profile: CanonicalUe5Profile;
+  /** `fp-view-68` only: where `root` sits on the source character. */
+  eyeAnchorM?: [number, number, number];
   sourceJointCount: number;
   targetJointCount: number;
   convertedMeshes: number;
@@ -526,6 +600,19 @@ export interface Ue5ConversionReport {
   jointsCollapsed: number;
   preservedSockets?: string[];
   strippedAnimations?: string[];
+}
+
+/** Re-express rest positions from the eye for `fp-view-68`. Returns the eye point, or null for floor-rooted profiles. */
+function moveToEye(
+  profile: CanonicalUe5Profile,
+  explicitEye: readonly [number, number, number] | undefined,
+  srcJointWorldPos: ReadonlyMap<string, Vector3>,
+  allNodeWorldPos: ReadonlyMap<string, Vector3>,
+): Vector3 | null {
+  if (profile !== 'fp-view-68') return null;
+  const eye = explicitEye ? new Vector3(...explicitEye) : resolveRestEye(srcJointWorldPos, allNodeWorldPos);
+  for (const p of new Set([...srcJointWorldPos.values(), ...allNodeWorldPos.values()])) p.sub(eye);
+  return eye;
 }
 
 /**
@@ -540,7 +627,7 @@ export interface Ue5ConversionReport {
  */
 export function convertCharacterSceneToUe5Core82(
   sceneRoot: Object3D,
-  options: { profile?: CanonicalUe5Profile } = {},
+  options: Ue5ConversionOptions = {},
 ): { root: Group; skeleton: Skeleton; report: Ue5ConversionReport } {
   const profile: CanonicalUe5Profile = options.profile ?? 'ue5-core-82';
   sceneRoot.updateMatrixWorld(true);
@@ -583,7 +670,9 @@ export function convertCharacterSceneToUe5Core82(
     srcWorldPos.set(name, p);
   }
 
+  const eye = moveToEye(profile, options.eyeAnchorM, srcWorldPos, allNodeWorldPos);
   const fitted = fitUe5JointWorldMatrices(srcWorldPos, allNodeWorldPos, profile);
+  const fallbackIndex = fitted.targetIndexByName.get('pelvis')!;
 
   const targetBones: Bone[] = [];
   const targetBonesByName = new Map<string, Bone>();
@@ -624,11 +713,12 @@ export function convertCharacterSceneToUe5Core82(
         fitted.weightCtx,
         weightMemo,
       );
-      return targets.map(([tName, w]) => [fitted.targetIndexByName.get(tName) ?? 1, w]);
+      return targets.map(([tName, w]) => [fitted.targetIndexByName.get(tName) ?? fallbackIndex, w]);
     });
 
     const dstGeom = sm.geometry.clone();
     const meshWorld = sm.matrixWorld.clone();
+    if (eye) meshWorld.premultiply(new Matrix4().makeTranslation(-eye.x, -eye.y, -eye.z));
     if (!isIdentityMatrix4(meshWorld)) {
       dstGeom.applyMatrix4(meshWorld);
       const linear3 = new Matrix3().setFromMatrix4(meshWorld);
@@ -692,7 +782,7 @@ export function convertCharacterSceneToUe5Core82(
         for (let k = 0; k < take; k++) sum += accum[active[k]];
         const base = v * 4;
         if (take === 0 || sum <= 1e-12) {
-          outIdx[base] = 1; // pelvis
+          outIdx[base] = fallbackIndex;
           outW[base] = 1;
         } else {
           const inv = 1 / sum;
@@ -758,6 +848,7 @@ export function convertCharacterSceneToUe5Core82(
     skeleton: newSkeleton,
     report: {
       profile,
+      ...(eye ? { eyeAnchorM: eye.toArray() } : {}),
       sourceJointCount: srcBonesByName.size,
       targetJointCount: targetBones.length,
       convertedMeshes: skinnedMeshes.length,
@@ -936,6 +1027,16 @@ function roundArray(arr: readonly number[]): number[] {
   return arr.map((v) => cleanZero(Math.fround(v)));
 }
 
+/** Eye point an exporter recorded in `asset.extras`. */
+function readEyeExtras(doc: GltfDocJson): [number, number, number] | undefined {
+  const extras = doc.asset?.extras as Record<string, unknown> | undefined;
+  const parabot = extras?.parabot as Record<string, unknown> | undefined;
+  const raw = parabot?.eyeMidpoint ?? extras?.eyeMidpoint;
+  return Array.isArray(raw) && raw.length === 3 && raw.every((v) => typeof v === 'number' && Number.isFinite(v))
+    ? (raw as [number, number, number])
+    : undefined;
+}
+
 export interface Ue5GlbConversionResult {
   glb: ArrayBuffer;
   report: Ue5ConversionReport;
@@ -951,7 +1052,7 @@ export interface Ue5GlbConversionResult {
  */
 export function convertGlbToUe5Core82(
   input: ArrayBuffer | Uint8Array,
-  options: { profile?: CanonicalUe5Profile } = {},
+  options: Ue5ConversionOptions = {},
 ): Ue5GlbConversionResult {
   const profile: CanonicalUe5Profile = options.profile ?? 'ue5-core-82';
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -1053,7 +1154,13 @@ export function convertGlbToUe5Core82(
     }
   }
 
+  const eye = moveToEye(profile, options.eyeAnchorM ?? readEyeExtras(doc), srcJointWorldPos, allNodeWorldPos);
+  if (eye) {
+    const toEye = new Matrix4().makeTranslation(-eye.x, -eye.y, -eye.z);
+    for (const m of worldMatCache) m?.premultiply(toEye);
+  }
   const fitted = fitUe5JointWorldMatrices(srcJointWorldPos, allNodeWorldPos, profile);
+  const fallbackIndex = fitted.targetIndexByName.get('pelvis')!;
   const weightMemo = new Map<string, WeightTarget>();
 
   // Helper to append new binary buffers cleanly
@@ -1101,7 +1208,7 @@ export function convertGlbToUe5Core82(
         fitted.weightCtx,
         weightMemo,
       );
-      return targets.map(([tName, w]) => [fitted.targetIndexByName.get(tName) ?? 1, w]);
+      return targets.map(([tName, w]) => [fitted.targetIndexByName.get(tName) ?? fallbackIndex, w]);
     }),
   );
 
@@ -1281,7 +1388,7 @@ export function convertGlbToUe5Core82(
         for (let k = 0; k < take; k++) sum += accum[active[k]];
         const base = v * 4;
         if (take === 0 || sum <= 1e-12) {
-          outIdx[base] = 1; // pelvis
+          outIdx[base] = fallbackIndex;
           outW[base] = 1;
         } else {
           const inv = 1 / sum;
@@ -1386,7 +1493,7 @@ export function convertGlbToUe5Core82(
           fitted.weightCtx,
           weightMemo,
         );
-        return fitted.targetIndexByName.get(targets[0][0]) ?? 1;
+        return fitted.targetIndexByName.get(targets[0][0]) ?? fallbackIndex;
       }
       cur = parentIdxOf.get(cur);
     }
@@ -1592,8 +1699,9 @@ export function convertGlbToUe5Core82(
     extras: {
       ...existingExtras,
       rigProfile: profile,
-      contractVersion: 'humanoid-v2',
+      contractVersion: eye ? firstPersonRigContractJson.contractVersion : 'humanoid-v2',
       boneCount: fitted.specs.length,
+      ...(eye ? { firstPerson: { eyeAnchorM: eye.toArray() } } : {}),
     },
   };
 
@@ -1626,6 +1734,7 @@ export function convertGlbToUe5Core82(
     glb: outBuf,
     report: {
       profile,
+      ...(eye ? { eyeAnchorM: eye.toArray() } : {}),
       sourceJointCount: srcJointWorldPos.size,
       targetJointCount: fitted.specs.length,
       convertedMeshes: newSkinnedNodes.length,

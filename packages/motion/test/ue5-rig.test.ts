@@ -317,7 +317,7 @@ function buildSyntheticLegacyGlb(): { glb: ArrayBuffer; socketWorldPos: Vector3 
 describe('humanoid-v2 rig contract (ue5-core-82 & ue5-fps-72)', () => {
   it('enforces all structural invariants in humanoid-rig-contract.json', () => {
     expect(CANONICAL_HUMANOID_RIG_ID).toBe('ue5-core-82');
-    expect(CANONICAL_FPS_RIG_ID).toBe('ue5-fps-72');
+    expect(CANONICAL_FPS_RIG_ID).toBe('fp-view-68');
     expect(UE5_CORE_82_JOINT_NAMES).toHaveLength(82);
     expect(UE5_FPS_72_JOINT_NAMES).toHaveLength(72);
 

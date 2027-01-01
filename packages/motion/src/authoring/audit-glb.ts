@@ -349,6 +349,7 @@ export async function auditGlbAnimation(
       : initialProfile;
   const targetRig = profile.id;
   const isCreature = profile.kind === 'creature';
+  const isFirstPerson = profile.id === 'fp-view-68';
 
   // ── 1. Joint Coverage Audit (data-driven from rig-registry) ───────────────────────────────
   const expectedNames: readonly string[] = profile.requiredJoints;
@@ -861,7 +862,8 @@ export async function auditGlbAnimation(
         const curQ = node.quaternion.clone().normalize();
         if (f === 0) firstQuats.set(name, curQ.clone());
         const prevQ = prevQuats.get(name);
-        if (prevQ) {
+        // A twist joint only follows its limb, so on first-person clips the limb is what gets judged.
+        if (prevQ && !(isFirstPerson && name.includes('_twist_'))) {
           const dDeg = quatAngleDeg(prevQ, curQ);
           if (dDeg > maxFrameSpikeDeg) {
             maxFrameSpikeDeg = dDeg;
@@ -1144,7 +1146,8 @@ export async function auditGlbAnimation(
     if (!isCreature) {
       if (maxFrameSpikeDeg > 60) {
         issues.push({
-          severity: 'error',
+          // First-person strikes cut across the view in one or two frames on purpose (docs/motion/fps-authoring.md).
+          severity: isFirstPerson ? 'warn' : 'error',
           code: 'angular-spike',
           clip: clip.name,
           joint: worstSpikeJoint,
@@ -1183,7 +1186,7 @@ export async function auditGlbAnimation(
         },
         issues,
       );
-    } else if (!isCreature) {
+    } else if (!isCreature && !isFirstPerson) {
       humanoidClipMetrics = auditHumanoidClip(
         {
           clip,

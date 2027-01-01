@@ -216,6 +216,8 @@ export interface WeaponRigSpec {
   recipe: GripRecipeId;
   side: Side;
   handBone: string;
+  /** Which joint axes `socket` and `fingerQuaternions` are in; see `GripSocketExport.handAxes`. */
+  handAxes?: 'ue5';
   /** Weapon transform in `hand_{l,r}` (or `mixamorig:RightHand`/`LeftHand`) bone-local space. */
   socket: SocketLocalTransform;
   /** Optional canonical `FirstPersonAnchors` palm-frame offset/rotation. */
@@ -404,6 +406,7 @@ export function parseSocketDocument(
   sightLine?: WeaponSightLinePart;
   fingerQuaternions?: Record<string, [number, number, number, number]>;
   recipe?: GripRecipeId;
+  handAxes?: 'ue5';
 } | null {
   if (!doc || typeof doc !== 'object') return null;
   const obj = doc as Record<string, unknown>;
@@ -428,6 +431,7 @@ export function parseSocketDocument(
       sightLine: wr.parts?.sights ?? wr.sightLine,
       fingerQuaternions: wr.fingerQuaternions,
       recipe: wr.recipe,
+      ...(wr.handAxes === 'ue5' ? { handAxes: wr.handAxes } : {}),
     };
   }
 
@@ -446,6 +450,7 @@ export function parseSocketDocument(
       offHandGrip: grip.handle?.offHandGrip,
       fingerQuaternions: grip.fingerQuaternions,
       recipe: grip.recipe,
+      ...(grip.handAxes === 'ue5' ? { handAxes: grip.handAxes } : {}),
     };
   }
 
@@ -664,6 +669,7 @@ export function buildWeaponRigFromGrip(
     recipe: grip.recipe,
     side: grip.side,
     handBone: grip.handBone,
+    ...(grip.handAxes ? { handAxes: grip.handAxes } : {}),
     socket: options.socketOverride ?? {
       position: [...grip.handLocal.position],
       quaternion: [...grip.handLocal.quaternion],

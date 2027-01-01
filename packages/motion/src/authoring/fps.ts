@@ -485,10 +485,18 @@ export function computeLivePalmFrame(
   side: Side,
 ): { position: Vector3; quaternion: Quaternion; xAxis: Vector3; yAxis: Vector3; zAxis: Vector3 } {
   const s = side === 'L' ? 'l' : 'r';
-  const handPos = rig.bonePosition(`hand_${s}`);
-  const idxPos = rig.bonePosition(`index_01_${s}`);
-  const midPos = rig.bonePosition(`middle_01_${s}`);
-  const pnkPos = rig.bonePosition(`pinky_01_${s}`);
+  return palmFrameFromJoints((name) => rig.bonePosition(`${name}_${s}`), side);
+}
+
+/** Palm frame from joint positions: +Z along the fingers, +Y towards the index side. */
+export function palmFrameFromJoints(
+  at: (joint: 'hand' | 'index_01' | 'middle_01' | 'pinky_01') => Vector3,
+  side: Side,
+): { position: Vector3; quaternion: Quaternion; xAxis: Vector3; yAxis: Vector3; zAxis: Vector3 } {
+  const handPos = at('hand');
+  const idxPos = at('index_01');
+  const midPos = at('middle_01');
+  const pnkPos = at('pinky_01');
 
   const zAxis = midPos.clone().sub(handPos);
   if (zAxis.lengthSq() < 1e-8) zAxis.set(0, 0, 1);

@@ -345,6 +345,9 @@ export async function runMotionFinishRpc(params: Record<string, unknown>): Promi
   const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(
     typeof params.rig === 'string' && params.rig.trim() ? params.rig.trim() : 'mpfb-123',
   );
+  if (rigProfile === 'fp-view-68') {
+    throw new Error('motion.finish works on full characters. Author first-person clips as motion-spec/1 and bake them with --rig fp-view-68');
+  }
   const loop = params.loop === true;
 
   let refBuf: ArrayBuffer | undefined;

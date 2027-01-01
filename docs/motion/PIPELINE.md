@@ -2,7 +2,7 @@
 
 This document is the **single front door** for humanoid animation across `asset-studio`, `rusty-worlds`, and `rusty-engine`.
 
-> **Locked Canonical Rig (`humanoid-v2`):** All new humanoid characters, motion packs, and motion banks target **`ue5-core-82`** (82 UE5/MetaHuman Core deform joints with identity Y-up `root`, strict max-4 skin weights, and facial morphs + `eye_l`/`eye_r`) and its strict 72-joint FPS subset **`ue5-fps-72`**. See the authoritative specification & migration commands in [`docs/motion/HUMANOID_RIG_CONTRACT.md`](HUMANOID_RIG_CONTRACT.md). Legacy profiles (`mpfb-123`, `mpfb-57-fps`, `mixamo-22`) remain supported during migration.
+> **Locked Canonical Rig (`humanoid-v2`):** All new humanoid characters, motion packs, and motion banks target **`ue5-core-82`** (82 UE5/MetaHuman Core deform joints with identity Y-up `root`, strict max-4 skin weights, and facial morphs + `eye_l`/`eye_r`) (first-person arms use their own rig, [`fp-view-68`](FIRST_PERSON_RIG_CONTRACT.md)). See the authoritative specification & migration commands in [`docs/motion/HUMANOID_RIG_CONTRACT.md`](HUMANOID_RIG_CONTRACT.md). Legacy profiles (`mpfb-123`, `mpfb-57-fps`, `mixamo-22`) remain supported during migration.
 
 Instead of scattering clip lists, prop sockets, stride lengths, and body LOD scripts across ad-hoc scripts and C# tables, every game declares **one** `motion-bank/1` manifest (`bank.json`), builds it with **one** command (`studio motion build-bank`), and loads **one** compiled `motion-bank-runtime/1` manifest (`bank.runtime.json`) into the engine.
 
@@ -177,7 +177,7 @@ When `bodies[id].recipe` is declared (and `--motions-only` is not passed), `stud
 | --- | --- |
 | **Wiring a game's cast, animations, props & engine loaders** | **This guide** (`docs/motion/PIPELINE.md`) + [`village_starter.bank.json`](specs/banks/village_starter.bank.json) |
 | **Authoring or generating new third-person NPC clips/packs** | [`docs/motion/AGENT_HAPPY_PATH.md`](AGENT_HAPPY_PATH.md) |
-| **Authoring first-person (FPS) viewmodel weapon animations & grips** | [`docs/motion/fps-authoring.md`](fps-authoring.md) |
+| **Authoring first-person (FPS) viewmodel weapon animations & grips** | [`docs/motion/fps-authoring.md`](fps-authoring.md) + [first-person rig](FIRST_PERSON_RIG_CONTRACT.md) |
 | **Adding finger overlays, persistent hand intent, or two-actor handoffs** | [`docs/motion/hand-layer.md`](hand-layer.md) |
 | **Deep-diving Clip Finisher, SOMA/SMPL-X retargeting, MuJoCo physics, or Kimodo** | [`docs/motion/foundry.md`](foundry.md) |
 | **Recording clean real-world video for GVHMR capture** | [`docs/motion/library/CAPTURE_GUIDE.md`](library/CAPTURE_GUIDE.md) |

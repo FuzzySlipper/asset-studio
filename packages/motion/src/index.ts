@@ -64,6 +64,7 @@ export * from './retarget/first-person-arms.js';
 export * from './retarget/bvh-parser.js';
 export * from './retarget/soma-retarget.js';
 export * from './retarget/ue5-rig.js';
+export * from './retarget/first-person-rig.js';
 export * from './retarget/clip-finisher.js';
 export * from './retarget/rest-rebase.js';
 

@@ -174,6 +174,11 @@ export interface GripSocketExport {
   schema: 'asset-studio.grip/1';
   side: Side;
   handBone: string;
+  /**
+   * Set when the hand has UE5 joint axes (MetaHuman, `ue5-core-82`, `fp-view-68`). GNM and MPFB hands are
+   * turned about 100-135° from those, so hand-local data only fits the other kind after conversion.
+   */
+  handAxes?: 'ue5';
   recipe: GripRecipeId;
   /** Prop transform in `hand_{l,r}` bone-local space for rigid engine parenting. */
   handLocal: {

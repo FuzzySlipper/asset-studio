@@ -32,7 +32,12 @@ const FIT_PROBE_BONES = ['pelvis', 'spine_03', 'upperarm_l', 'lowerarm_l', 'hand
  * solved on the proportions of the character that will play it. Returns `null` unless `target` is an MPFB2
  * skeleton (any subset, e.g. `mpfb-57-fps`) with the same rest orientations. `target` must be in rest pose.
  */
-export function fitParahumanRestToSkeleton(human: HumanModel, target: Skeleton): BoneRestTransform[] | null {
+export function fitParahumanRestToSkeleton(
+  human: HumanModel,
+  target: Skeleton,
+  /** Joint positions are enough when the clip is transferred by rest-relative rotation, as first-person clips are. */
+  options: { positionsOnly?: boolean } = {},
+): BoneRestTransform[] | null {
   const targetByName = new Map(target.bones.map((b) => [b.name, b]));
   // GLTFLoader sanitizes dots in node names for track binding. The
   // original eye.L / eye.R are still needed to fit the actual pivots.
@@ -73,6 +78,8 @@ export function fitParahumanRestToSkeleton(human: HumanModel, target: Skeleton):
     return m;
   };
   for (const bone of bones) place(bone);
+  // First-person arms have no spine_03.
+  if (options.positionsOnly) return probes >= FIT_PROBE_BONES.length - 1 ? rest : null;
   return aligned && probes === FIT_PROBE_BONES.length ? rest : null;
 }
 

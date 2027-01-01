@@ -37,7 +37,6 @@ import {
   getRigProfile,
   isCreatureRigProfile,
   resolveRigProfile,
-  UE5_CORE_82_JOINT_NAMES,
   UE5_FPS_72_JOINT_NAMES,
 } from './rig-registry.js';
 import {
@@ -373,6 +372,8 @@ export function buildSkeletonOnlyRoot(sourceSkeleton: Skeleton, rig: MotionBakeR
   rootGroup.name =
     norm === 'ue5-core-82'
       ? 'CanonicalUE5Core82Rig'
+      : norm === 'fp-view-68'
+        ? 'FirstPersonView68Rig'
       : norm === 'ue5-fps-72'
         ? 'CanonicalUE5Fps72Rig'
         : norm === 'mpfb-57-fps'
@@ -381,8 +382,8 @@ export function buildSkeletonOnlyRoot(sourceSkeleton: Skeleton, rig: MotionBakeR
   const srcByName = new Map<string, Bone>(sourceSkeleton.bones.map((b) => [b.name, b]));
   sourceSkeleton.bones[0]?.updateMatrixWorld(true);
 
-  if (norm === 'ue5-core-82' || norm === 'ue5-fps-72') {
-    const orderedNames = norm === 'ue5-fps-72' ? UE5_FPS_72_JOINT_NAMES : UE5_CORE_82_JOINT_NAMES;
+  if (norm === 'ue5-core-82' || norm === 'ue5-fps-72' || norm === 'fp-view-68') {
+    const orderedNames = getRigProfile(norm)!.requiredJoints;
     const dstByName = new Map<string, Bone>();
     for (const jName of orderedNames) {
       const src = srcByName.get(jName);
@@ -908,8 +909,8 @@ export async function exportSkeletonOnlyClipsGlb(
         ? MPFB_57_FPS_BONE_SPECS.length
         : rig === 'ue5-fps-72'
           ? UE5_FPS_72_JOINT_NAMES.length
-          : rig === 'ue5-core-82'
-            ? UE5_CORE_82_JOINT_NAMES.length
+          : rig === 'ue5-core-82' || rig === 'fp-view-68'
+            ? getRigProfile(rig)!.requiredJoints.length
             : sourceSkeleton.bones.length;
     exportClips = clips.map((entry) => {
       if (rig === 'mpfb-57-fps') {
@@ -941,7 +942,7 @@ export async function exportSkeletonOnlyClipsGlb(
     if ((o as Bone).isBone) skinBones.push(o as Bone);
   });
   let referenceBinds: Map<string, Matrix4> | undefined;
-  if (rig === 'mpfb-123' || rig === 'mpfb-57-fps' || rig === 'ue5-core-82' || rig === 'ue5-fps-72') {
+  if (rig === 'mpfb-123' || rig === 'mpfb-57-fps' || rig === 'ue5-core-82' || rig === 'ue5-fps-72' || rig === 'fp-view-68') {
     referenceBinds = preserveReferenceRest(skinBones, options.referenceSkeleton ?? sourceSkeleton);
     skelRoot.updateMatrixWorld(true);
   }

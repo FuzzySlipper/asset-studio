@@ -11,13 +11,14 @@
 import rigContractJson from '@asset-studio/paracritter-data/rig-contract.json' with { type: 'json' };
 import familiesJson from '@asset-studio/paracritter-data/families.json' with { type: 'json' };
 import boneMapsJson from '@asset-studio/paracritter-data/bone-maps.json' with { type: 'json' };
+import firstPersonRigContractJson from './first-person-rig-contract.json' with { type: 'json' };
 import humanoidRigContractJson from './humanoid-rig-contract.json' with { type: 'json' };
 import { MIXAMO_22_BONE_SPECS, MIXAMO_22_OPTIONAL_EYES } from './mixamo-rig.js';
 
-export type HumanoidRigProfileId = 'ue5-core-82' | 'ue5-fps-72' | 'mpfb-123' | 'mpfb-57-fps' | 'mixamo-22';
+export type HumanoidRigProfileId = 'ue5-core-82' | 'fp-view-68' | 'ue5-fps-72' | 'mpfb-123' | 'mpfb-57-fps' | 'mixamo-22';
 
 export const CANONICAL_HUMANOID_RIG_ID: HumanoidRigProfileId = 'ue5-core-82';
-export const CANONICAL_FPS_RIG_ID: HumanoidRigProfileId = 'ue5-fps-72';
+export const CANONICAL_FPS_RIG_ID: HumanoidRigProfileId = 'fp-view-68';
 export const HUMANOID_RIG_CONTRACT = humanoidRigContractJson;
 export const UE5_CORE_82_JOINT_NAMES: readonly string[] = humanoidRigContractJson.joints.map((j) => j.name);
 export const UE5_FPS_72_JOINT_NAMES: readonly string[] = [...humanoidRigContractJson.fpsJointNames];
@@ -109,7 +110,7 @@ export interface RigProfileDefinition {
   label: string;
   aliases: readonly string[];
   kind: 'humanoid' | 'creature';
-  contractVersion: 'humanoid-v2' | 'humanoid-v1' | 'creature-v1';
+  contractVersion: 'humanoid-v2' | 'first-person-v1' | 'humanoid-v1' | 'creature-v1';
   family?: CreatureFamilyId;
   contactLayout: ContactLayoutKind;
   rootBone: string;
@@ -238,6 +239,26 @@ const HUMANOID_PROFILES: RigProfileDefinition[] = [
       hipsHeightBoundsM: [0.55, 1.35],
       hipsMotionBoundsM: [0.20, 1.55],
     },
+  },
+  {
+    id: 'fp-view-68',
+    label: 'First-Person View Rig (68 joints, rooted at the eye, UE5 arm and leg axes)',
+    aliases: ['first-person-v1', 'fp-view', 'fp-rig'],
+    kind: 'humanoid',
+    contractVersion: 'first-person-v1',
+    contactLayout: 'none',
+    rootBone: 'root',
+    primaryRoot: 'spine_05',
+    torsoAnchor: 'spine_05',
+    expectedJointCount: firstPersonRigContractJson.joints.length,
+    requiredJoints: firstPersonRigContractJson.joints.map((j) => j.name),
+    optionalJoints: [],
+    optionalPatterns: [],
+    declaredChains: {},
+    ikLegs: [],
+    footNodes: [],
+    allowPrefixStripping: false,
+    expectedRest: { up: '+Y', forward: '+Z', left: '+X', grounded: false, facingCheckPair: ['upperarm_l', 'upperarm_r'] },
   },
   {
     id: 'ue5-fps-72',

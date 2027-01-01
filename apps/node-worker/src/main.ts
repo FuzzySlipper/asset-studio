@@ -65,7 +65,7 @@ import {
 import { CLOTH_METHODS, handleCloth } from './cloth';
 import { buildProcMesh, exportProcMeshGLB, type ProcMeshRecipe } from '@asset-studio/proc-mesh';
 import { handleMotion, MOTION_METHODS } from './motion.js';
-import { convertGlbToUe5Core82, type CanonicalUe5Profile } from '@asset-studio/motion';
+import { convertGlbToUe5Core82, isCanonicalUe5Profile } from '@asset-studio/motion';
 import { handleParabot, PARABOT_METHODS } from './parabot.js';
 import { handleParacritter, PARACRITTER_METHODS } from './paracritter.js';
 import { handleVoxel, VOXEL_METHODS } from './voxel.js';
@@ -495,8 +495,9 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       let finalBytes = Buffer.from(glb);
       const reqRig = typeof params.rig === 'string' ? params.rig.trim() : '';
       let rigConversion: unknown;
-      if (reqRig === 'ue5-core-82' || reqRig === 'ue5-fps-72') {
-        const converted = convertGlbToUe5Core82(finalBytes, { profile: reqRig as CanonicalUe5Profile });
+      if (isCanonicalUe5Profile(reqRig)) {
+        const eye = human.getEyeAnchorRest().toArray();
+        const converted = convertGlbToUe5Core82(finalBytes, { profile: reqRig, eyeAnchorM: eye });
         finalBytes = Buffer.from(converted.glb);
         rigConversion = converted.report;
       }
@@ -508,7 +509,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         basis: human.basis,
         headless: human.headless,
         onlyVisible,
-        maxWeights: reqRig === 'ue5-core-82' || reqRig === 'ue5-fps-72' ? 4 : (maxWeights ?? null),
+        maxWeights: isCanonicalUe5Profile(reqRig) ? 4 : (maxWeights ?? null),
         ...(rigConversion ? { rig: reqRig, rigConversion } : {}),
       };
     }

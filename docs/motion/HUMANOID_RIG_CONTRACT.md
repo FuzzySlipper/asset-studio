@@ -34,9 +34,11 @@ All joints appear in strict **parent-before-child** order in `skins[0].joints`:
 | **Legs (each side)** | 8 (4/side) | `thigh_{l,r}` → `calf_{l,r}` → `foot_{l,r}` → `ball_{l,r}` | `pelvis` |
 | **Procedural Twists (each side)** | 16 (8/side) | `upperarm_twist_01/02_{l,r}`, `lowerarm_twist_01/02_{l,r}`, `thigh_twist_01/02_{l,r}`, `calf_twist_01/02_{l,r}` | respective limb bone |
 
-### First-Person Strict Subset: `ue5-fps-72` (72 Joints)
+### First person: a separate rig
 
-First-person viewmodels use **`ue5-fps-72`**, which is a **strict subset** of `ue5-core-82` omitting only `eye_l`, `eye_r`, and the 8 leg twist bones (`thigh_twist_*`, `calf_twist_*`). Every remaining joint keeps its exact `ue5-core-82` name, parent, and local bone axes so arm/hand grips, weapon rigs, and clips transfer with zero translation.
+First-person arms use [`fp-view-68`](FIRST_PERSON_RIG_CONTRACT.md), which is rooted at the eye and has weapon and camera joints. Its arms, hands and legs keep this rig's names, parents and axes, so grips, gloves and finger poses carry over. Full-body clips do not.
+
+`ue5-fps-72`, a 72-joint subset of this rig without the eyes and leg twists, still works but is superseded for first person.
 
 ---
 
@@ -86,7 +88,8 @@ All body kernels target `ue5-core-82` cleanly with **0.00 mm rest-mesh displacem
 | Profile | Status | Notes |
 | --- | --- | --- |
 | **`ue5-core-82`** (`humanoid-v2`) | **Locked Canonical** | Target for all new bodies, packs, banks, and runtimes. |
-| **`ue5-fps-72`** (`humanoid-v2-fps`) | **Locked Canonical (FPS)** | Strict 72-joint subset of `ue5-core-82`. |
+| **`fp-view-68`** (`first-person-v1`) | **Locked Canonical (first person)** | Eye-rooted arms, legs, weapon and camera. See [`FIRST_PERSON_RIG_CONTRACT.md`](FIRST_PERSON_RIG_CONTRACT.md). |
+| `ue5-fps-72` (`humanoid-v2-fps`) | **Superseded** | Strict 72-joint subset of `ue5-core-82`; use `fp-view-68`. |
 | `mpfb-123` / `mpfb-57-fps` | **Legacy (maintenance only)** | Supported during transition for existing packs; migrate via `studio motion convert-rig --rig ue5-core-82` + `build-bank` with `"rig": "ue5-core-82"`. |
 | `mixamo-22` | **Legacy (input source only)** | Still accepted as a *retarget input*; do not target for new characters. |
 
