@@ -1952,20 +1952,29 @@ export async function handleMotion(
         : undefined;
     const muzzleAxisOverride = parseAxisShorthand(params.muzzleAxis as string | [number, number, number] | undefined);
 
-    const gripForBody = (doc: unknown) => {
-      const parsed = doc ? parseSocketDocument(doc) : null;
-      return parsed && gripForHandAxes(parsed, human.skeleton.skeleton);
-    };
-    const parsedWeaponRig = gripForBody(params.weaponRig);
-    const parsedGrip = gripForBody(params.grip);
-    const baseSide: Side = parsedWeaponRig?.side ?? parsedGrip?.side ?? 'R';
+    const rawParsedWeaponRig = params.weaponRig ? parseSocketDocument(params.weaponRig) : null;
+    const rawParsedGrip = params.grip ? parseSocketDocument(params.grip) : null;
+    const baseSide: Side = rawParsedWeaponRig?.side ?? rawParsedGrip?.side ?? 'R';
     const parsedSocket = params.socket ? parseSocketDocument(params.socket, baseSide) : null;
     const weaponSide: Side = parsedSocket?.side ?? baseSide;
+
+    const gripForSkeleton = (
+      doc: ReturnType<typeof parseSocketDocument>,
+      skeleton?: import('three').Skeleton,
+    ) => (doc && skeleton ? gripForHandAxes(doc, skeleton) : doc);
 
     const mountWeaponOnRoot = async (
       rootObj: Object3D,
       fallbackSocket?: SocketLocalTransform,
-    ): Promise<{ mounted?: Object3D; aimFrame?: WeaponAimFrame; cleanup: () => void }> => {
+      targetSkeleton?: import('three').Skeleton,
+    ): Promise<{
+      mounted?: Object3D;
+      aimFrame?: WeaponAimFrame;
+      socket?: SocketLocalTransform;
+      cleanup: () => void;
+    }> => {
+      const mountWR = gripForSkeleton(rawParsedWeaponRig, targetSkeleton);
+      const mountGrip = gripForSkeleton(rawParsedGrip, targetSkeleton);
       const propGlbPath = typeof params.propGlb === 'string' ? params.propGlb.trim() : '';
       const propPreset = typeof params.prop === 'string' ? params.prop.trim().toLowerCase() : '';
       if (!propGlbPath && (!propPreset || propPreset === 'none')) {
@@ -2002,8 +2011,8 @@ export async function handleMotion(
 
       const sock: SocketLocalTransform =
         parsedSocket?.socket ??
-        parsedWeaponRig?.socket ??
-        parsedGrip?.socket ??
+        mountWR?.socket ??
+        mountGrip?.socket ??
         fallbackSocket ?? {
           position: [0, 0.06, 0.03],
           quaternion: [0, 0, 0, 1],
@@ -2012,7 +2021,7 @@ export async function handleMotion(
       rootObj.updateMatrixWorld(true);
 
       let aimFrame: WeaponAimFrame | undefined =
-        parsedWeaponRig?.aim ?? parsedGrip?.aim ?? parsedSocket?.aim;
+        mountWR?.aim ?? mountGrip?.aim ?? parsedSocket?.aim;
       if (!aimFrame) {
         aimFrame = propGlbPath
           ? inferWeaponAimFromObject(propMesh, muzzleAxisOverride)
@@ -2024,6 +2033,7 @@ export async function handleMotion(
       return {
         mounted,
         aimFrame,
+        socket: sock,
         cleanup: () => {
           mounted.removeFromParent();
           rootObj.updateMatrixWorld(true);
@@ -2049,13 +2059,19 @@ export async function handleMotion(
       const extras = (loaded.asset?.extras as Record<string, unknown> | undefined) ?? undefined;
       const parabotExtra = (extras?.parabot as Record<string, unknown> | undefined) ?? undefined;
       const rawEye = (parabotExtra?.eyeMidpoint ?? extras?.eyeMidpoint) as unknown;
-      const eyeAnchorRest: [number, number, number] | undefined =
-        Array.isArray(rawEye) && rawEye.length === 3 && rawEye.every((v) => typeof v === 'number' && Number.isFinite(v))
+      const loadedExt = extractSkeletonFromGlbScene(loaded.scene, loaded.skeletons, loaded.animations);
+      const isFpDirect = Boolean(loadedExt?.skeleton.bones.some((b) => b.name === 'weapon_r') && !loadedExt?.skeleton.bones.some((b) => b.name === 'head'));
+      const eyeAnchorRest: [number, number, number] | undefined = isFpDirect
+        ? [0, 0, 0]
+        : Array.isArray(rawEye) && rawEye.length === 3 && rawEye.every((v) => typeof v === 'number' && Number.isFinite(v))
           ? [rawEye[0], rawEye[1], rawEye[2]]
           : undefined;
-      const mounted = await mountWeaponOnRoot(loaded.scene);
+      const mounted = await mountWeaponOnRoot(loaded.scene, undefined, loadedExt?.skeleton);
+      const directCam = isFpDirect
+        ? { ...fpsCameraOverrides, eyeHeightM: undefined, eyeAnchorM: [0, 0, 0] as [number, number, number] }
+        : fpsCameraOverrides;
       const fpsReport = validateGlbFpsMotion(loaded.scene, chosenClip, {
-        camera: fpsCameraOverrides,
+        camera: directCam,
         eyeAnchorRest,
         mountedPropObject: mounted.mounted,
         weaponAimFrame: mounted.aimFrame,
@@ -2085,6 +2101,8 @@ export async function handleMotion(
     const { spec: rawSpec, specPath } = readSpec(params);
     const human = await getHuman(humanReq);
     let rig = rigFor(human);
+    const parsedWeaponRig = gripForSkeleton(rawParsedWeaponRig, human.skeleton.skeleton);
+    const parsedGrip = gripForSkeleton(rawParsedGrip, human.skeleton.skeleton);
     const spec = applyWeaponRigFingerGrip(
       resolveSpecAnchorFromDisk(rawSpec, specPath, rig),
       parsedWeaponRig ?? parsedGrip,
@@ -2092,7 +2110,7 @@ export async function handleMotion(
     );
     const characterGlbPath = typeof params.characterGlb === 'string' ? params.characterGlb.trim() : '';
 
-    // WYSIWYG spec validation retargeted onto an actual target character GLB (e.g. Parabot)
+    // WYSIWYG spec validation retargeted onto an actual target character GLB (e.g. Parabot, UE5, or fp-view-68)
     if (params.fps === true && characterGlbPath) {
       const { abs, buffer } = readFileArrayBuffer(characterGlbPath);
       const loadedChar = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
@@ -2101,21 +2119,46 @@ export async function handleMotion(
         throw new Error(`motion.validate: --character-glb ${abs} contains no skeleton`);
       }
       loadedChar.scene.updateMatrixWorld(true);
+      const charBones = new Set(charExt.skeleton.bones.map((b) => b.name));
+      const charIsFirstPerson = charBones.has('weapon_r') && !charBones.has('head');
+      const charIsUe5 = charIsFirstPerson || (charBones.has('spine_05') && charBones.has('neck_02'));
+      const charRefEye = charIsFirstPerson ? readFirstPersonEye(loadedChar.asset?.extras) : undefined;
+      if (charRefEye) {
+        loadedChar.scene.position.add(charRefEye);
+        loadedChar.scene.updateMatrixWorld(true);
+      }
       const bridge = extractWeaponIkRigBridge(loadedChar.scene, loadedChar.asset?.extras);
-      const fittedRest = fitParahumanRestToSkeleton(human, charExt.skeleton);
+      if (charRefEye) bridge.eyeAnchorRest = charRefEye;
+      const fittedRest = fitParahumanRestToSkeleton(human, charExt.skeleton, { positionsOnly: charIsUe5 });
+      if (charRefEye) {
+        loadedChar.scene.position.sub(charRefEye);
+        loadedChar.scene.updateMatrixWorld(true);
+      }
       if (fittedRest) rig = createParahumanControlRig(human, { restTransforms: fittedRest });
       const rigBridge = fittedRest ? undefined : bridge;
-      const mounted = await mountWeaponOnRoot(loadedChar.scene);
-      const resolvedSocket = parsedSocket?.socket ?? parsedWeaponRig?.socket ?? parsedGrip?.socket;
-      const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
-      const offHandGrip = parsedWeaponRig?.offHandGrip ?? parsedGrip?.offHandGrip;
+      const mounted = await mountWeaponOnRoot(loadedChar.scene, undefined, charExt.skeleton);
+      const solveWeaponRig = fittedRest ? parsedWeaponRig : gripForSkeleton(rawParsedWeaponRig, charExt.skeleton);
+      const solveGrip = fittedRest ? parsedGrip : gripForSkeleton(rawParsedGrip, charExt.skeleton);
+      const resolvedSocket = parsedSocket?.socket ?? solveWeaponRig?.socket ?? solveGrip?.socket;
+      const offHandSocket = solveWeaponRig?.offHandSocket ?? solveGrip?.offHandSocket;
+      const offHandGrip = solveWeaponRig?.offHandGrip ?? solveGrip?.offHandGrip;
+      // In fp-view-68, an eyeAnchorM of [0,0,0] in a shared fps-context.json refers to the eye-rooted
+      // GLB root, not the floor of the standing donor rig.
+      const solveCam = { ...fpsCameraOverrides };
+      if (
+        charIsFirstPerson &&
+        solveCam.eyeAnchorM &&
+        Math.hypot(solveCam.eyeAnchorM[0], solveCam.eyeAnchorM[1], solveCam.eyeAnchorM[2]) < 1e-4
+      ) {
+        delete solveCam.eyeAnchorM;
+      }
 
       const { report, clip: donorClip } = runMotion(spec, rig, {
         strict,
         diagnostics,
         bake: true,
         weaponIk: {
-          camera: fpsCameraOverrides,
+          camera: solveCam,
           socket: resolvedSocket,
           aimFrame: mounted.aimFrame,
           offHandSocket,
@@ -2128,18 +2171,56 @@ export async function handleMotion(
       if (donorClip) {
         rig.reset();
         human.root.updateMatrixWorld(true);
-        const retargeted = await withSilentStdout(async () =>
-          retargetClipBetweenSkeletons(
-            donorClip,
+        let validatedClip: import('three').AnimationClip;
+        if (charIsFirstPerson) {
+          const camera = { ...defaultFpsCameraConfig(), ...solveCam };
+          const eye = resolveFpsEyePositionFromBase(bridge.eyeAnchorRest ?? human.getEyeAnchorRest(), camera);
+          const view = firstPersonViewMatrix(eye, camera);
+          const weapon =
+            resolvedSocket && mounted.aimFrame
+              ? {
+                  side: weaponSide,
+                  socket: resolvedSocket,
+                  aim: mounted.aimFrame,
+                  parts: (params.weaponRig as WeaponMetadataSpec | undefined)?.parts,
+                }
+              : undefined;
+          validatedClip = bakeFirstPersonClip(human.root, human.skeleton.skeleton, donorClip, loadedChar.scene, charExt.skeleton, {
+            fps: spec.fps ?? 30,
+            view,
+            weapon,
+          });
+        } else if (charIsUe5) {
+          validatedClip = retargetCanonicalHumanoid(
             human.root,
             human.skeleton.skeleton,
+            donorClip,
             loadedChar.scene,
             charExt.skeleton,
-            { fps: spec.fps ?? 30 },
-          ),
-        );
-        if (resolvedSocket && (offHandGrip || offHandSocket)) {
-          const locked = postSolveTargetGlbOffHandLock(retargeted.clip, loadedChar.scene, {
+            {
+              fps: spec.fps ?? 30,
+              clipName: donorClip.name,
+              handMode: 'source',
+              applySoleClearance: false,
+              applyGarmentClearance: false,
+              trackDrift: false,
+            },
+          ).clip;
+        } else {
+          const retargeted = await withSilentStdout(async () =>
+            retargetClipBetweenSkeletons(
+              donorClip,
+              human.root,
+              human.skeleton.skeleton,
+              loadedChar.scene,
+              charExt.skeleton,
+              { fps: spec.fps ?? 30 },
+            ),
+          );
+          validatedClip = retargeted.clip;
+        }
+        if (!charIsFirstPerson && resolvedSocket && (offHandGrip || offHandSocket)) {
+          const locked = postSolveTargetGlbOffHandLock(validatedClip, loadedChar.scene, {
             spec,
             socket: resolvedSocket,
             side: weaponSide,
@@ -2153,12 +2234,16 @@ export async function handleMotion(
         const extras = (loadedChar.asset?.extras as Record<string, unknown> | undefined) ?? undefined;
         const parabotExtra = (extras?.parabot as Record<string, unknown> | undefined) ?? undefined;
         const rawEye = (parabotExtra?.eyeMidpoint ?? extras?.eyeMidpoint) as unknown;
-        const eyeAnchorRest: [number, number, number] | undefined =
-          Array.isArray(rawEye) && rawEye.length === 3 && rawEye.every((v) => typeof v === 'number' && Number.isFinite(v))
+        const eyeAnchorRest: [number, number, number] | undefined = charIsFirstPerson
+          ? [0, 0, 0]
+          : Array.isArray(rawEye) && rawEye.length === 3 && rawEye.every((v) => typeof v === 'number' && Number.isFinite(v))
             ? [rawEye[0], rawEye[1], rawEye[2]]
             : undefined;
-        fpsReport = validateGlbFpsMotion(loadedChar.scene, retargeted.clip, {
-          camera: fpsCameraOverrides,
+        const validateCam = charIsFirstPerson
+          ? { ...fpsCameraOverrides, eyeHeightM: undefined, eyeAnchorM: [0, 0, 0] as [number, number, number] }
+          : fpsCameraOverrides;
+        fpsReport = validateGlbFpsMotion(loadedChar.scene, validatedClip, {
+          camera: validateCam,
           eyeAnchorRest,
           mountedPropObject: mounted.mounted,
           weaponAimFrame: mounted.aimFrame,
@@ -2191,7 +2276,7 @@ export async function handleMotion(
       quaternion: [palm.localQuaternion.x, palm.localQuaternion.y, palm.localQuaternion.z, palm.localQuaternion.w],
     };
     if (params.fps === true && wantsMounted) {
-      mounted = await mountWeaponOnRoot(human.root, defaultPalmSocket);
+      mounted = await mountWeaponOnRoot(human.root, defaultPalmSocket, human.skeleton.skeleton);
     }
     const resolvedSocket = parsedSocket?.socket ?? parsedWeaponRig?.socket ?? parsedGrip?.socket ?? defaultPalmSocket;
     const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
@@ -2287,6 +2372,7 @@ export async function handleMotion(
   let referenceRootForBake: Object3D | undefined;
   let referenceSkeleton: import('three').Skeleton | undefined;
   const isFirstPersonBake = rigProfile === 'fp-view-68';
+  const isUe5Bake = isCanonicalUe5Profile(rigProfile);
   const bridgeGlbPath =
     (typeof params.characterGlb === 'string' && params.characterGlb.trim()) ||
     (typeof params.referenceRig === 'string' && params.referenceRig.trim()) ||
@@ -2302,6 +2388,7 @@ export async function handleMotion(
     // First-person arms are stored from the eye: stand them back on the floor to solve on them.
     const refBones = new Set(refExt?.skeleton.bones.map((b) => b.name));
     const refIsFirstPerson = refBones.has('weapon_r') && !refBones.has('head');
+    const refIsUe5 = refIsFirstPerson || (refBones.has('spine_05') && refBones.has('neck_02'));
     const refEye = refIsFirstPerson ? readFirstPersonEye(refLoaded.asset?.extras) : undefined;
     if (refIsFirstPerson && !isFirstPersonBake) {
       throw new Error(`motion.bake: the reference rig is first-person; bake with --rig fp-view-68 (got ${rigProfile})`);
@@ -2309,10 +2396,12 @@ export async function handleMotion(
     if (refEye) refLoaded.scene.position.add(refEye);
     bakeRigBridge = extractWeaponIkRigBridge(refLoaded.scene, refLoaded.asset?.extras);
     if (refEye) bakeRigBridge.eyeAnchorRest = refEye;
-    // MPFB clips are copied to the character joint for joint, so solve on its real proportions.
+    // Match the target character's real joint positions (leg lengths, pelvis height, rest-leg slope,
+    // arm span). Canonical UE5 rigs (`ue5-core-82`, `fp-view-68`, `ue5-fps-72`) transfer by
+    // rest-relative rotation, so joint positions alone define the exact proportions.
     const fittedRest =
       refExt && rigProfile !== 'mixamo-22'
-        ? fitParahumanRestToSkeleton(human, refExt.skeleton, { positionsOnly: isFirstPersonBake })
+        ? fitParahumanRestToSkeleton(human, refExt.skeleton, { positionsOnly: isUe5Bake || refIsUe5 })
         : null;
     if (isFirstPersonBake && !fittedRest) throw new Error('motion.bake: the reference rig has no arms and pelvis to solve first-person clips on');
     if (refEye) refLoaded.scene.position.sub(refEye);
@@ -2352,7 +2441,14 @@ export async function handleMotion(
   if (bakeAsp) bakeCam.aspect = bakeAsp;
   if (typeof params.eyeHeightM === 'number' && Number.isFinite(params.eyeHeightM)) bakeCam.eyeHeightM = params.eyeHeightM;
   if (Array.isArray(params.eyeAnchorM) && params.eyeAnchorM.length === 3) {
-    bakeCam.eyeAnchorM = [Number(params.eyeAnchorM[0]), Number(params.eyeAnchorM[1]), Number(params.eyeAnchorM[2])];
+    const ax = Number(params.eyeAnchorM[0]);
+    const ay = Number(params.eyeAnchorM[1]);
+    const az = Number(params.eyeAnchorM[2]);
+    // On fp-view-68 bakes, a context with eyeAnchorM: [0,0,0] means "the arms' eye root", not
+    // the standing floor origin — let it inherit fittedEyeAnchor / human.getEyeAnchorRest().
+    if (!isFirstPersonBake || Math.hypot(ax, ay, az) >= 1e-4) {
+      bakeCam.eyeAnchorM = [ax, ay, az];
+    }
   }
   if (Array.isArray(params.eyeOffset) && params.eyeOffset.length === 3) {
     bakeCam.eyeOffset = [Number(params.eyeOffset[0]), Number(params.eyeOffset[1]), Number(params.eyeOffset[2])];
@@ -2411,7 +2507,6 @@ export async function handleMotion(
   rig.reset();
   human.root.updateMatrixWorld(true);
 
-  const isUe5Bake = isCanonicalUe5Profile(rigProfile);
   const ue5BakeProfile: CanonicalUe5Profile = isUe5Bake ? rigProfile : 'ue5-core-82';
   let glb: ArrayBuffer;
   if (isFirstPersonBake) {

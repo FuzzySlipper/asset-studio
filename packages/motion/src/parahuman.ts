@@ -39,10 +39,11 @@ export function fitParahumanRestToSkeleton(
   options: { positionsOnly?: boolean } = {},
 ): BoneRestTransform[] | null {
   const targetByName = new Map(target.bones.map((b) => [b.name, b]));
-  // GLTFLoader sanitizes dots in node names for track binding. The
-  // original eye.L / eye.R are still needed to fit the actual pivots.
+  // GLTFLoader sanitizes dots in node names for track binding, and UE5 rigs use eye_l / eye_r.
+  // Map all of them onto the MPFB eye bone names so the fitted eye anchor matches the target.
   for (const b of target.bones) {
-    if (b.userData.name === 'eye.L' || b.userData.name === 'eye.R') targetByName.set(b.userData.name, b);
+    if (b.userData.name === 'eye.L' || b.name === 'eye_l') targetByName.set('eye.L', b);
+    if (b.userData.name === 'eye.R' || b.name === 'eye_r') targetByName.set('eye.R', b);
   }
   target.bones[0]?.updateWorldMatrix(true, true);
   human.root.updateMatrixWorld(true);

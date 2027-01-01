@@ -194,22 +194,26 @@ export function bakeFirstPersonClip(
 
   const sourceRest = sourceSkeleton.bones.map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone(), s: b.scale.clone() }));
   const frames = clip.duration > 1e-4 ? Math.max(2, Math.round(clip.duration * fps) + 1) : 1;
-  const times = Array.from({ length: frames }, (_, i) => (frames > 1 ? (clip.duration * i) / (frames - 1) : 0));
-  const rotations = new Map<string, number[]>(targetSkeleton.bones.map((b) => [b.name, []]));
-  const positions = new Map<string, number[]>(firstPersonRigContractJson.keyedTranslations.map((n) => [n, []]));
+  const baseTimes = Array.from({ length: frames }, (_, i) => (frames > 1 ? (clip.duration * i) / (frames - 1) : 0));
 
   // Retargeted clips (`retargetFirstPersonArms`) slide the limbs on their sockets; authored ones do not.
   const slid = links.filter((l) => /^(upperarm|thigh)_[lr]$/.test(l.name) && clip.tracks.some((t) => t.name === `${l.s.name}.position`));
-  for (const l of slid) positions.set(l.name, []);
+  const posKeyNames = [...firstPersonRigContractJson.keyedTranslations, ...slid.map((l) => l.name)];
 
   const mixer = new AnimationMixer(sourceRoot);
   const action = mixer.clipAction(clip);
   action.play();
 
-  const twistAngles = new Map<string, number>();
+  interface SampledFpFrame {
+    time: number;
+    rot: Map<string, Quaternion>;
+    pos: Map<string, Vector3>;
+    weaponPos: { l: Vector3; r: Vector3 };
+  }
+
   const parentQuat = new Quaternion();
   const q = new Quaternion();
-  for (const time of times) {
+  const evaluateFrame = (time: number, twistAngles: Map<string, number>): SampledFpFrame => {
     action.time = time;
     mixer.update(0);
     sourceRoot.updateMatrixWorld(true);
@@ -263,15 +267,67 @@ export function bakeFirstPersonClip(
     }
     solveUe5TwistBones(dst, restQuats, twistAngles);
 
+    const rot = new Map<string, Quaternion>();
+    for (const b of targetSkeleton.bones) rot.set(b.name, b.quaternion.clone());
+    const pos = new Map<string, Vector3>();
+    for (const name of posKeyNames) pos.set(name, dst.get(name)!.position.clone());
+    return {
+      time,
+      rot,
+      pos,
+      weaponPos: {
+        l: dst.get('weapon_l')!.position.clone(),
+        r: dst.get('weapon_r')!.position.clone(),
+      },
+    };
+  };
+
+  // Start with uniform samples at `fps`, then adaptively subdivide intervals where fast wrist/arm
+  // rotation causes linear interpolation of root-parented `weapon_*` to sag off the FK hand arc
+  // by more than 1.5 mm (prevents chord-sagitta drift on fast melee snaps without bloating slow clips).
+  const MAX_SAGITTA_M = 0.001;
+  const MAX_SUBDIV_DEPTH = 4;
+  const baseTwist = new Map<string, number>();
+  const baseSamples = baseTimes.map((t) => evaluateFrame(t, baseTwist));
+  const finalTimes: number[] = [];
+  const collectSubdivided = (a: SampledFpFrame, b: SampledFpFrame, depth: number) => {
+    if (depth < MAX_SUBDIV_DEPTH && b.time - a.time > 1e-4) {
+      const tMid = (a.time + b.time) * 0.5;
+      const mid = evaluateFrame(tMid, new Map());
+      const errL = mid.weaponPos.l.distanceTo(a.weaponPos.l.clone().lerp(b.weaponPos.l, 0.5));
+      const errR = mid.weaponPos.r.distanceTo(a.weaponPos.r.clone().lerp(b.weaponPos.r, 0.5));
+      if (Math.max(errL, errR) > MAX_SAGITTA_M) {
+        collectSubdivided(a, mid, depth + 1);
+        collectSubdivided(mid, b, depth + 1);
+        return;
+      }
+    }
+    finalTimes.push(b.time);
+  };
+  if (baseSamples.length > 0) {
+    finalTimes.push(baseSamples[0].time);
+    for (let i = 0; i + 1 < baseSamples.length; i++) {
+      collectSubdivided(baseSamples[i], baseSamples[i + 1], 0);
+    }
+  }
+
+  // Re-evaluate in strictly monotonic time order so twist unwrapping stays continuous across 180 deg.
+  const rotations = new Map<string, number[]>(targetSkeleton.bones.map((b) => [b.name, []]));
+  const positions = new Map<string, number[]>(posKeyNames.map((n) => [n, []]));
+  const orderedTwist = new Map<string, number>();
+  const orderedFrames =
+    finalTimes.length === baseSamples.length ? baseSamples : finalTimes.map((t) => evaluateFrame(t, orderedTwist));
+  for (const frame of orderedFrames) {
     for (const b of targetSkeleton.bones) {
       const out = rotations.get(b.name)!;
       const n = out.length;
-      const k = b.quaternion;
+      const k = frame.rot.get(b.name)!;
       const sign = n && out[n - 4] * k.x + out[n - 3] * k.y + out[n - 2] * k.z + out[n - 1] * k.w < 0 ? -1 : 1;
       out.push(sign * k.x, sign * k.y, sign * k.z, sign * k.w);
     }
-    for (const [name, out] of positions) out.push(...dst.get(name)!.position.toArray());
+    for (const name of posKeyNames) positions.get(name)!.push(...frame.pos.get(name)!.toArray());
   }
+  const times = finalTimes;
 
   action.stop();
   mixer.uncacheRoot(sourceRoot);

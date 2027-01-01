@@ -1,5 +1,5 @@
 import { createHuman, type HumanModel, presetParams } from '@asset-studio/parahuman';
-import { type AnimationClip, AnimationMixer, type Bone, Matrix4, type Object3D, Quaternion, type Skeleton, SkinnedMesh, Vector3 } from 'three';
+import { AnimationClip, AnimationMixer, type Bone, Matrix4, type Object3D, Quaternion, QuaternionKeyframeTrack, type Skeleton, SkinnedMesh, Vector3 } from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { initGnmPackFromDir, initMetaHumanPackFromDir, initMpfbPacksFromDir } from '../../parahuman/src/node.js';
 import {
@@ -319,6 +319,50 @@ describe.each(['metahuman', 'gnm', 'mpfb'] as const)('first-person rig on a %s b
     rig.reset();
     for (const n of ['upperarm_r', 'hand_r', 'hand_l']) {
       expect(rig.bonePosition(n).distanceTo(pos(byName(fp.skeleton).get(n)!)) * MM).toBeLessThan(0.1);
+    }
+  });
+
+  it('fits a full-body ue5-core-82 skeleton by position (tall proportions + eye_l/eye_r)', () => {
+    const tallUe5 = buildCanonicalUe5Skeleton('ue5-core-82', 1.12);
+    const rest = fitParahumanRestToSkeleton(human, tallUe5.skeleton, { positionsOnly: true });
+    expect(rest).not.toBeNull();
+    const rig = createParahumanControlRig(human, { restTransforms: rest! });
+    rig.reset();
+    for (const n of ['pelvis', 'thigh_l', 'calf_l', 'foot_l', 'hand_r']) {
+      expect(rig.bonePosition(n).distanceTo(pos(tallUe5.bonesByName.get(n)!)) * MM).toBeLessThan(0.1);
+    }
+  });
+
+  it('adaptively subdivides fast melee wrist snaps to keep weapon_r chord-sagitta under 1.5 mm', () => {
+    const eye = human.getEyeAnchorRest(new Vector3());
+    const fp = convertCharacterSceneToUe5Core82(human.root, { profile: 'fp-view-68', eyeAnchorM: eye.toArray() });
+    const view = firstPersonViewMatrix(eye, defaultFpsCameraConfig());
+    const srcBones = byName(human.skeleton.skeleton);
+    const elbow = srcBones.get('lowerarm_r')!;
+    const q0 = elbow.quaternion.clone();
+    const q1 = q0.clone().multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), (120 * Math.PI) / 180));
+    const snapClip = new AnimationClip('FastSlashSnap', 0.05, [
+      new QuaternionKeyframeTrack('lowerarm_r.quaternion', [0, 0.05], [q0.x, q0.y, q0.z, q0.w, q1.x, q1.y, q1.z, q1.w]),
+    ]);
+    const baked = bakeFirstPersonClip(human.root, human.skeleton.skeleton, snapClip, fp.root, fp.skeleton, {
+      fps: 30,
+      view,
+    });
+    const weaponPosTrack = baked.tracks.find((t) => t.name === 'weapon_r.position')!;
+    // Uniform 30 fps over 0.05 s is only 2–3 frames; adaptive subdivision must add intermediate keys.
+    expect(weaponPosTrack.times.length).toBeGreaterThan(3);
+
+    // Measure mid-interval chord error between linearly interpolated weapon_r and true FK hand_r palm.
+    const fpBones = byName(fp.skeleton);
+    applyClipAtTime(fp.root, baked, 0);
+    fp.root.updateMatrixWorld(true);
+    const handToWeaponDist = pos(fpBones.get('hand_r')!).distanceTo(pos(fpBones.get('weapon_r')!));
+    for (let i = 1; i <= 20; i++) {
+      const t = (0.05 * i) / 20;
+      applyClipAtTime(fp.root, baked, t);
+      fp.root.updateMatrixWorld(true);
+      const curDist = pos(fpBones.get('hand_r')!).distanceTo(pos(fpBones.get('weapon_r')!));
+      expect(Math.abs(curDist - handToWeaponDist) * MM).toBeLessThan(1.0);
     }
   });
 });

@@ -1564,8 +1564,11 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
 
   const cells: GlbMotionPreviewCell[] = [];
 
-  // Resolve rest-space FPS eye anchor (from explicit eyeAnchorRest or rest head bone + [0, 0.06, 0.08])
+  // Resolve rest-space FPS eye anchor (from explicit eyeAnchorRest or rest head bone + [0, 0.06, 0.08]).
+  // Eye-rooted fp-view-68 rigs (`weapon_r` without `head`) always have their eye at the root origin (0,0,0).
+  const isFirstPersonRig = Boolean(root.getObjectByName('weapon_r') && !root.getObjectByName('head'));
   const resolvedEyeBase = (() => {
+    if (isFirstPersonRig) return new Vector3();
     if (options.eyeAnchorRest) {
       return Array.isArray(options.eyeAnchorRest)
         ? new Vector3(options.eyeAnchorRest[0], options.eyeAnchorRest[1], options.eyeAnchorRest[2])
@@ -1581,8 +1584,6 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       const hp = restWorldPosition(root, headObj);
       return new Vector3(hp.x, hp.y + 0.06, hp.z + 0.08);
     }
-    // The first-person rig has no head: it hangs from the eye itself.
-    if (root.getObjectByName('weapon_r')) return new Vector3();
     return new Vector3(sphere.center.x, bounds.max.y - 0.14, sphere.center.z + 0.08);
   })();
 
@@ -1604,7 +1605,12 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
     let cellFraming: FpsFramingSnapshot | undefined;
 
     if (view.mode === 'fps') {
-      const fpsCfg = defaultFpsCameraConfig(options.fpsCamera);
+      const rawFpsCfg = defaultFpsCameraConfig(options.fpsCamera);
+      // On an eye-rooted fp-view-68 GLB, ignore standing eyeHeightM/eyeAnchorM from shared contexts
+      // so the camera stays at the rig's eye root (0,0,0) + any fpsOffset/eyeOffset.
+      const fpsCfg = isFirstPersonRig
+        ? { ...rawFpsCfg, eyeHeightM: undefined, eyeAnchorM: undefined }
+        : rawFpsCfg;
       const eye = resolveFpsEyePositionFromBase(resolvedEyeBase, fpsCfg);
       const { forward, up } = fpsCameraBasis(fpsCfg);
       cellFov = fpsCfg.fovDeg;

@@ -111,11 +111,12 @@ type motionBankSpec struct {
 // ── Built Runtime Manifest (`motion-bank-runtime/1`) ─────────────────────────────────────────
 
 type runtimeFootContactSpan struct {
-	StartSec  float64 `json:"startSec"`
-	EndSec    float64 `json:"endSec"`
-	StartNorm float64 `json:"startNorm"`
-	EndNorm   float64 `json:"endNorm"`
-	Zone      string  `json:"zone,omitempty"`
+	StartSec         float64 `json:"startSec"`
+	EndSec           float64 `json:"endSec"`
+	StartNorm        float64 `json:"startNorm"`
+	EndNorm          float64 `json:"endNorm"`
+	Zone             string  `json:"zone,omitempty"`
+	MaxSlideMmPerSec float64 `json:"maxSlideMmPerSec,omitempty"`
 }
 
 type runtimeFootContacts struct {
@@ -128,6 +129,7 @@ type runtimeInterruptWindow struct {
 	StartSec float64 `json:"startSec"`
 	EndSec   float64 `json:"endSec"`
 	Priority string  `json:"priority,omitempty"`
+	Policy   string  `json:"policy,omitempty"`
 }
 
 type runtimeClipEntry struct {
@@ -671,6 +673,8 @@ func runMotionBuildBank(args []string) error {
 
   Flags:
     --out-dir DIR                Output directory (required unless --dry-run)
+    --cache-dir DIR              Optional incremental cache directory (default: <out-dir>/.bank-cache)
+    --report-path FILE           Optional build report JSON path (default: <out-dir>/bank-report.json; pass "none" to omit)
     --reference-rig char.glb     Fallback fitted character GLB for frames without an explicit referenceGlb/recipe
     --motions-only               Skip body GLB export/LOD stages (build clip packs & runtime manifest only)
     --only pack[,frame:pack]     Build only selected packs (comma-separated packId or frameId:packId)
@@ -691,7 +695,7 @@ func runMotionBuildBank(args []string) error {
 
 	takes := map[string]bool{}
 	for _, k := range []string{
-		"out-dir", "reference-rig", "only", "host", "colab-host", "colab-session", "library",
+		"out-dir", "cache-dir", "report-path", "reference-rig", "only", "host", "colab-host", "colab-session", "library",
 	} {
 		takes["--"+k], takes["-"+k] = true, true
 	}
@@ -700,6 +704,8 @@ func runMotionBuildBank(args []string) error {
 
 	repoRoot := findRepoRoot()
 	outDirFlag := fs.String("out-dir", "", "Output directory")
+	cacheDirFlag := fs.String("cache-dir", "", "Optional incremental cache directory (default: <out-dir>/.bank-cache)")
+	reportPathFlag := fs.String("report-path", "", "Optional bank-report.json output path (default: <out-dir>/bank-report.json; pass \"none\" to omit)")
 	refRigFlag := fs.String("reference-rig", "", "Fallback fitted character GLB")
 	motionsOnly := fs.Bool("motions-only", false, "Skip body GLB export/LOD stages")
 	onlyFlag := fs.String("only", "", "Comma-separated packId or frameId:packId filters")
@@ -719,6 +725,8 @@ func runMotionBuildBank(args []string) error {
 	report, err := executeMotionBuildBank(motionBuildBankOpts{
 		BankPath:     pos[0],
 		OutDir:       *outDirFlag,
+		CacheDir:     *cacheDirFlag,
+		ReportPath:   *reportPathFlag,
 		ReferenceRig: *refRigFlag,
 		MotionsOnly:  *motionsOnly,
 		Only:         *onlyFlag,
@@ -750,6 +758,8 @@ func runMotionBuildBank(args []string) error {
 type motionBuildBankOpts struct {
 	BankPath     string
 	OutDir       string
+	CacheDir     string
+	ReportPath   string
 	ReferenceRig string
 	MotionsOnly  bool
 	Only         string
@@ -1014,6 +1024,13 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 		return nil, err
 	}
 	cacheRoot := filepath.Join(outAbs, ".bank-cache")
+	if strings.TrimSpace(opts.CacheDir) != "" {
+		absCache, err := filepath.Abs(strings.TrimSpace(opts.CacheDir))
+		if err != nil {
+			return nil, err
+		}
+		cacheRoot = absCache
+	}
 	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
 		return nil, err
 	}
@@ -1320,9 +1337,10 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 			}
 
 			strideM := 0.0
+			isInPlace := cs.Finish != nil && strings.EqualFold(strings.TrimSpace(cs.Finish.LoopTravel), "in_place")
 			if mc.RootMotion != nil && mc.RootMotion.HorizontalDistanceM > 0.05 {
 				strideM = roundTo(mc.RootMotion.HorizontalDistanceM, 1e3)
-			} else if seed.StrideM > 0 {
+			} else if !isInPlace && mc.RootMotion == nil && seed.StrideM > 0 {
 				strideM = seed.StrideM
 			}
 
@@ -1542,9 +1560,18 @@ func executeMotionBuildBank(opts motionBuildBankOpts) (*bankBuildReport, error) 
 	report.LicensesFile = licensesPath
 
 	report.ElapsedSec = round2(time.Since(startTime).Seconds())
-	reportPath := filepath.Join(outAbs, "bank-report.json")
-	if rb, err := json.MarshalIndent(report, "", "  "); err == nil {
-		_ = os.WriteFile(reportPath, append(rb, '\n'), 0o644)
+	reportTarget := strings.TrimSpace(opts.ReportPath)
+	if !strings.EqualFold(reportTarget, "none") {
+		reportPath := filepath.Join(outAbs, "bank-report.json")
+		if reportTarget != "" {
+			if absRep, err := filepath.Abs(reportTarget); err == nil {
+				reportPath = absRep
+			}
+		}
+		_ = os.MkdirAll(filepath.Dir(reportPath), 0o755)
+		if rb, err := json.MarshalIndent(report, "", "  "); err == nil {
+			_ = os.WriteFile(reportPath, append(rb, '\n'), 0o644)
+		}
 	}
 	return report, nil
 }
@@ -1664,6 +1691,9 @@ func exportBankBodyLod(
 		exportParams[k] = v
 	}
 	exportParams["out"] = fullAbs
+	if _, hasOnlyVisible := exportParams["onlyVisible"]; !hasOnlyVisible {
+		exportParams["onlyVisible"] = true
+	}
 	if rigProfile == "ue5-core-82" || rigProfile == "ue5-fps-72" {
 		exportParams["rig"] = rigProfile
 	}
@@ -1703,6 +1733,9 @@ func exportBankBodyLod(
 		if paramsMap, ok := recipeDoc["params"].(map[string]any); ok {
 			for _, k := range []string{"outfit.top", "outfit.bottom"} {
 				if v, ok := paramsMap[k].(string); ok && v != "" && v != "none" {
+					if !strings.HasPrefix(v, "garment.") {
+						v = "garment." + v
+					}
 					keepList = append(keepList, v)
 				}
 			}

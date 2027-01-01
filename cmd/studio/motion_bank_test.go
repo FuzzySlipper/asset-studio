@@ -253,9 +253,13 @@ func TestMotionBankOfflineBuildAndCacheHit(t *testing.T) {
 		}
 	}
 
+	cacheDir := filepath.Join(tmpDir, "external-cache")
+	reportFile := filepath.Join(tmpDir, "external-report.json")
 	rep1, err := executeMotionBuildBank(motionBuildBankOpts{
 		BankPath:    bankFile,
 		OutDir:      outDir,
+		CacheDir:    cacheDir,
+		ReportPath:  reportFile,
 		MotionsOnly: true,
 		Quiet:       true,
 	})
@@ -270,6 +274,15 @@ func TestMotionBankOfflineBuildAndCacheHit(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "LICENSES.md")); err != nil {
 		t.Fatalf("missing LICENSES.md: %v", err)
+	}
+	if _, err := os.Stat(reportFile); err != nil {
+		t.Fatalf("missing external report at --report-path: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, ".bank-cache")); !os.IsNotExist(err) {
+		t.Fatalf("expected no .bank-cache inside outDir when --cache-dir is set")
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "bank-report.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected no bank-report.json inside outDir when --report-path is set")
 	}
 
 	rawManifest, err := os.ReadFile(filepath.Join(outDir, "bank.runtime.json"))
@@ -287,17 +300,20 @@ func TestMotionBankOfflineBuildAndCacheHit(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Villager_Walk_Loop in runtime manifest: %+v", manifest.Frames["adult"].Clips)
 	}
-	if walkClip.StrideM != 1.44 || !walkClip.Loop || walkClip.DurationSec <= 0 {
-		t.Fatalf("unexpected walk clip metadata: %+v", walkClip)
+	// in_place loops must NOT inherit an unscaled seed.StrideM constant across different character frames
+	if walkClip.StrideM != 0 || !walkClip.Loop || walkClip.DurationSec <= 0 {
+		t.Fatalf("unexpected walk clip metadata (expected strideM=0 for in_place loop): %+v", walkClip)
 	}
 	if len(manifest.Provenance) < 3 {
 		t.Fatalf("expected >=3 provenance entries, got %d", len(manifest.Provenance))
 	}
 
-	// Second run should hit cache on all clips
+	// Second run using the same external cacheDir should hit cache on all clips
 	rep2, err := executeMotionBuildBank(motionBuildBankOpts{
 		BankPath:    bankFile,
 		OutDir:      outDir,
+		CacheDir:    cacheDir,
+		ReportPath:  "none",
 		MotionsOnly: true,
 		Quiet:       true,
 	})
@@ -306,5 +322,37 @@ func TestMotionBankOfflineBuildAndCacheHit(t *testing.T) {
 	}
 	if len(rep2.Packs) != 1 || rep2.Packs[0].Cached != 2 || rep2.Packs[0].Status != "CACHED" {
 		t.Fatalf("expected cached rebuild (2/2 CACHED), got %+v", rep2.Packs)
+	}
+}
+
+func TestMotionBankMarksPreservesMaxSlideAndPolicy(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "test.marks.json")
+	raw := `{
+		"clips": [{
+			"name": "Hammer_Loop",
+			"duration": 1.2,
+			"footContacts": {
+				"left": [{"startSec": 0.0, "endSec": 1.2, "startNorm": 0.0, "endNorm": 1.0, "zone": "flat", "maxSlideMmPerSec": 144.5}],
+				"right": []
+			},
+			"interruptWindows": [
+				{"phase": "windup", "startSec": 0.0, "endSec": 0.36, "policy": "abort"},
+				{"phase": "impact", "startSec": 0.36, "endSec": 0.72, "policy": "commit_then_ack"}
+			]
+		}]
+	}`
+	if err := os.WriteFile(tmp, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parsed := parseMarksSidecar(tmp)
+	c, ok := parsed["Hammer_Loop"]
+	if !ok {
+		t.Fatalf("expected Hammer_Loop in parsed marks")
+	}
+	if c.FootContacts == nil || len(c.FootContacts.Left) != 1 || c.FootContacts.Left[0].MaxSlideMmPerSec != 144.5 {
+		t.Fatalf("expected maxSlideMmPerSec=144.5 preserved, got %+v", c.FootContacts)
+	}
+	if len(c.InterruptWindows) != 2 || c.InterruptWindows[0].Policy != "abort" || c.InterruptWindows[1].Policy != "commit_then_ack" {
+		t.Fatalf("expected interruptWindow policies preserved, got %+v", c.InterruptWindows)
 	}
 }

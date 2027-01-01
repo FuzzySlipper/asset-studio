@@ -35,6 +35,7 @@ type secondaryPropJob struct {
 type motionPreviewJob struct {
 	Spec             map[string]any `json:"spec,omitempty"`
 	GlbURL           string         `json:"glbUrl,omitempty"`
+	ClipsGlbURL      string         `json:"clipsGlbUrl,omitempty"`
 	CharacterGlbURL  string         `json:"characterGlbUrl,omitempty"`
 	Clip             string         `json:"clip,omitempty"`
 	ShowSkeleton     bool           `json:"showSkeleton,omitempty"`
@@ -347,6 +348,7 @@ func runMotionPreview(args []string) error {
 	takes := map[string]bool{
 		"--out": true, "-out": true,
 		"--glb": true, "-glb": true,
+		"--clips-glb": true, "-clips-glb": true,
 		"--character-glb": true, "-character-glb": true,
 		"--fps-context": true, "-fps-context": true,
 		"--clip": true, "-clip": true,
@@ -394,6 +396,7 @@ func runMotionPreview(args []string) error {
 	fs := flag.NewFlagSet("motion preview", flag.ExitOnError)
 	outPath := fs.String("out", "", "Output contact sheet .png (or .mp4/.webm with --video) path (required)")
 	glbFlag := fs.String("glb", "", "Optional animated/creature GLB path (zero-server GLB preview mode)")
+	clipsGlbFlag := fs.String("clips-glb", "", "Optional separate animation clip-pack GLB path (plays clips onto --glb or --character-glb)")
 	characterGlbFlag := fs.String("character-glb", "", "Optional target character GLB (e.g. Parabot or exported Parahuman) to retarget a .motion.json spec onto for WYSIWYG preview")
 	fpsContextFlag := fs.String("fps-context", "", "Optional per-project fps-context/1 JSON (camera, characterGlb/recipeJson, weaponGlb/weaponRig, socket)")
 	clipName := fs.String("clip", "", "Clip name inside --glb (defaults to first animation clip)")
@@ -460,6 +463,17 @@ func runMotionPreview(args []string) error {
 	var specPath string
 	var spec map[string]any
 	var glbAbs string
+	var clipsGlbAbs string
+	if strings.TrimSpace(*clipsGlbFlag) != "" {
+		var err error
+		clipsGlbAbs, err = filepath.Abs(strings.TrimSpace(*clipsGlbFlag))
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(clipsGlbAbs); err != nil {
+			return fmt.Errorf("motion preview: --clips-glb %s: %w", clipsGlbAbs, err)
+		}
+	}
 	if strings.TrimSpace(*glbFlag) != "" {
 		var err error
 		glbAbs, err = filepath.Abs(strings.TrimSpace(*glbFlag))
@@ -478,9 +492,11 @@ func runMotionPreview(args []string) error {
 		if _, err := os.Stat(glbAbs); err != nil {
 			return fmt.Errorf("motion preview: %s: %w", glbAbs, err)
 		}
+	} else if clipsGlbAbs != "" {
+		// Direct clip-pack preview mode (`--clips-glb clips.glb --character-glb arms.glb`)
 	} else {
 		if len(pos) != 1 {
-			return fmt.Errorf("motion preview: expected one spec file or --glb FILE.glb")
+			return fmt.Errorf("motion preview: expected one spec file, --glb FILE.glb, or --clips-glb FILE.glb")
 		}
 		var err error
 		specPath, err = filepath.Abs(pos[0])
@@ -555,7 +571,7 @@ func runMotionPreview(args []string) error {
 		if err != nil {
 			return err
 		}
-		if glbAbs != "" {
+		if glbAbs != "" || clipsGlbAbs != "" {
 			fpsCtx.applyClipOffset(*clipName)
 		}
 		if !visited["character-glb"] && strings.TrimSpace(*characterGlbFlag) == "" && fpsCtx.CharacterGlb != "" {
@@ -875,7 +891,11 @@ func runMotionPreview(args []string) error {
 	}
 	if glbAbs != "" {
 		job.GlbURL = baseURL + "/model.glb"
-	} else {
+	}
+	if clipsGlbAbs != "" {
+		job.ClipsGlbURL = baseURL + "/clips.glb"
+	}
+	if glbAbs == "" && clipsGlbAbs == "" {
 		job.PacksURL = baseURL + "/packs/"
 		job.ParahumanDataURL = baseURL + "/parahuman-data/"
 	}
@@ -988,7 +1008,14 @@ func runMotionPreview(args []string) error {
 			w.Header().Set("Content-Type", "model/gltf-binary")
 			http.ServeFile(w, r, glbAbs)
 		})
-	} else {
+	}
+	if clipsGlbAbs != "" {
+		mux.HandleFunc("/clips.glb", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "model/gltf-binary")
+			http.ServeFile(w, r, clipsGlbAbs)
+		})
+	}
+	if glbAbs == "" && clipsGlbAbs == "" {
 		mux.Handle("/packs/", http.StripPrefix("/packs/", http.FileServer(http.Dir(pDir))))
 		if info, err := os.Stat(dataRoot); err == nil && info.IsDir() {
 			mux.Handle("/parahuman-data/", http.StripPrefix("/parahuman-data/", http.FileServer(http.Dir(dataRoot))))

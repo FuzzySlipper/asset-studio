@@ -7,13 +7,17 @@ import { createParahumanControlRig, fitParahumanRestToSkeleton, loadClipForParah
 import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '@asset-studio/editors';
 import {
   applyWeaponRigFingerGrip,
+  bakeFirstPersonClip,
   buildFpsWeaponProxy,
   createMotionPreviewRenderer,
+  defaultFpsCameraConfig,
   defaultFpsPropConfig,
   defaultWeaponAimFrame,
   evaluateSpecWeaponPartPhases,
   extractSkeletonFromGlbScene,
   buildGripAnimationClip,
+  FIRST_PERSON_RIG_CONTRACT,
+  firstPersonViewMatrix,
   gripForHandAxes,
   extractWeaponIkRigBridge,
   inferWeaponAimFromObject,
@@ -27,7 +31,9 @@ import {
   renderGlbMotionPreviewSheet,
   renderMotionPreviewSheet,
   repeatClipCycles,
+  resolveFpsEyePositionFromBase,
   resolvePreviewViews,
+  retargetCanonicalHumanoid,
   retargetClipBetweenSkeletons,
   runMotion,
   stitchClipsSequence,
@@ -64,6 +70,8 @@ export interface MotionPreviewJob {
   spec?: MotionSpec;
   /** Optional direct animated/creature GLB URL (skips Parahuman packs — zero-server creature preview). */
   glbUrl?: string;
+  /** Optional separate animation clip-pack GLB URL (plays clips onto `glbUrl` or `characterGlbUrl`). */
+  clipsGlbUrl?: string;
   /** Optional target character GLB URL (e.g. Parabot or custom character) to retarget `spec` onto for WYSIWYG preview. */
   characterGlbUrl?: string;
   /** Optional clip name inside `glbUrl` (defaults to first animation clip). */
@@ -186,6 +194,40 @@ function extractGlbEyeAnchor(assetExtras: unknown): [number, number, number] | u
   return Array.isArray(rawEye) && rawEye.length === 3 && rawEye.every((v) => typeof v === 'number' && Number.isFinite(v))
     ? [rawEye[0], rawEye[1], rawEye[2]]
     : undefined;
+}
+
+function extractFirstPersonStandingEye(assetExtras: unknown): [number, number, number] {
+  const extras = (assetExtras as Record<string, unknown> | undefined) ?? undefined;
+  const fp = (extras?.firstPerson as Record<string, unknown> | undefined) ?? undefined;
+  const raw = fp?.eyeAnchorM;
+  if (Array.isArray(raw) && raw.length === 3 && raw.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    return [raw[0], raw[1], raw[2]];
+  }
+  const ref = FIRST_PERSON_RIG_CONTRACT.referenceEyeM;
+  return [ref[0], ref[1], ref[2]];
+}
+
+function convertJobWeaponRigForSkeleton(
+  job: MotionPreviewJob,
+  skeleton?: import('three').Skeleton,
+): MotionPreviewJob {
+  if (!skeleton) return job;
+  let next = job;
+  const savedRig = job.weaponRig as WeaponRigSpec | undefined;
+  if (savedRig?.socket) {
+    next = { ...next, weaponRig: gripForHandAxes(savedRig, skeleton) };
+  }
+  if (job.grip?.socket) {
+    next = { ...next, grip: gripForHandAxes(job.grip, skeleton) };
+  }
+  if (job.secondaryProp) {
+    let sec = job.secondaryProp;
+    const secRig = sec.weaponRig as WeaponRigSpec | undefined;
+    if (secRig?.socket) sec = { ...sec, weaponRig: gripForHandAxes(secRig, skeleton) };
+    if (sec.grip?.socket) sec = { ...sec, grip: gripForHandAxes(sec.grip, skeleton) };
+    if (sec !== job.secondaryProp) next = { ...next, secondaryProp: sec };
+  }
+  return next;
 }
 
 async function mountSingleProp(
@@ -396,9 +438,10 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
     const views = resolvePreviewViews(job.views ?? [], job.azimuth, job.elevation);
     const hasFpsView = views.some((v) => v.mode === 'fps');
 
-    // Mode 1: Direct animated / creature / Parabot GLB preview mode (zero Parahuman packs required)
-    if (job.glbUrl) {
-      const loaded = await loadGlbAsset(job.glbUrl);
+    // Mode 1: Direct animated / creature / Parabot / fp-view-68 GLB preview mode (zero Parahuman packs required)
+    if (job.glbUrl || job.clipsGlbUrl) {
+      const clipsSourceUrl = job.clipsGlbUrl || job.glbUrl!;
+      const loaded = await loadGlbAsset(clipsSourceUrl);
       const pickClip = (clips: typeof loaded.animations, name?: string) => {
         if (!clips.length) return undefined;
         if (!name) return clips[0];
@@ -407,7 +450,8 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       };
       // `@rest` shows the character standing still, whatever clips the file carries.
       let primaryClip = job.clip === '@rest' ? undefined : pickClip(loaded.animations, job.clip);
-      const display = job.characterGlbUrl ? await loadGlbAsset(job.characterGlbUrl) : loaded;
+      const displayUrl = job.characterGlbUrl || (job.clipsGlbUrl && job.glbUrl ? job.glbUrl : undefined);
+      const display = displayUrl ? await loadGlbAsset(displayUrl) : loaded;
       if (job.sequence && loaded.animations.length > 0) {
         const byName = new Map(loaded.animations.map((c) => [c.name, c]));
         const rig = job.sequence.segments.some(s => s.handIntents?.length)
@@ -417,19 +461,21 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         primaryClip = repeatClipCycles(primaryClip, job.loopCycles, job.videoFps ?? 30);
       }
 
-      // If `--character-glb` was also provided alongside a skeleton-only motion pack GLB, play the
-      // clip on the skinned character mesh directly (matching bone names).
+      // If `--character-glb` (or `--glb` with `--clips-glb`) was provided alongside a skeleton-only
+      // motion pack GLB, play the clip on the skinned character mesh directly (matching bone names).
       const displayRoot = display.scene;
       const displayAssetExtras = display.asset?.extras ?? loaded.asset?.extras;
-      const eyeAnchorRest = extractGlbEyeAnchor(displayAssetExtras);
+      const body = extractSkeletonFromGlbScene(display.scene, display.skeletons, loaded.animations)?.skeleton;
+      const isFpDisplay = Boolean(body?.bones.some((b) => b.name === 'weapon_r') && !body?.bones.some((b) => b.name === 'head'));
+      const eyeAnchorRest: [number, number, number] | undefined = isFpDisplay
+        ? [0, 0, 0]
+        : extractGlbEyeAnchor(displayAssetExtras);
 
       if (job.headless ?? hasFpsView) {
         applyHeadlessGlbVisibility(displayRoot);
       }
 
-      const body = extractSkeletonFromGlbScene(display.scene, display.skeletons, loaded.animations)?.skeleton;
-      const savedRig = job.weaponRig as WeaponRigSpec | undefined;
-      const weaponJob = body && savedRig?.socket ? { ...job, weaponRig: gripForHandAxes(savedRig, body) } : job;
+      const weaponJob = convertJobWeaponRigForSkeleton(job, body);
       const mounted = await resolveAndMountWeapon(displayRoot, weaponJob);
       // A clip that leaves the fingers alone is played by games with the saved grip on top.
       const fingers = Object.entries(mounted.fingerQuaternions ?? {});
@@ -516,7 +562,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       previewSpec = applyWeaponRigFingerGrip(previewSpec, preParsedSec, false);
     }
 
-    // Mode 2: WYSIWYG `.motion.json` spec retargeted directly onto a custom `--character-glb` (e.g. Parabot or exported Parahuman)
+    // Mode 2: WYSIWYG `.motion.json` spec retargeted directly onto a custom `--character-glb` (Parabot, UE5, or fp-view-68)
     if (job.characterGlbUrl) {
       const donorHuman = createHuman({
         params: humanParams(preset) as never,
@@ -526,8 +572,15 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       });
       donorHuman.root.updateMatrixWorld(true);
       let donorRig = createParahumanControlRig(donorHuman);
+      const donorWeaponJob = convertJobWeaponRigForSkeleton(job, donorHuman.skeleton.skeleton);
+      const donorParsed = donorWeaponJob.weaponRig
+        ? parseSocketDocument(donorWeaponJob.weaponRig)
+        : donorWeaponJob.grip
+          ? parseSocketDocument(donorWeaponJob.grip)
+          : null;
+      let donorSpec: MotionSpec = applyWeaponRigFingerGrip(job.spec, donorParsed, false);
       if (job.anchorDoc) {
-        previewSpec = inlineAnchorPoseIntoSpec(previewSpec, job.anchorDoc, donorRig, {
+        donorSpec = inlineAnchorPoseIntoSpec(donorSpec, job.anchorDoc, donorRig, {
           at: job.anchorAt,
           atMark: job.anchorAtMark,
         });
@@ -539,28 +592,67 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         return { ok: false, error: 'characterGlb contains no skeleton' };
       }
       loadedChar.scene.updateMatrixWorld(true);
+      const charBones = new Set(charExt.skeleton.bones.map((b) => b.name));
+      const charIsFirstPerson = charBones.has('weapon_r') && !charBones.has('head');
+      const charIsUe5 = charIsFirstPerson || (charBones.has('spine_05') && charBones.has('neck_02'));
+      const charRefEye = charIsFirstPerson ? extractFirstPersonStandingEye(loadedChar.asset?.extras) : undefined;
+      if (charRefEye) {
+        loadedChar.scene.position.set(
+          loadedChar.scene.position.x + charRefEye[0],
+          loadedChar.scene.position.y + charRefEye[1],
+          loadedChar.scene.position.z + charRefEye[2],
+        );
+        loadedChar.scene.updateMatrixWorld(true);
+      }
       const bridge = extractWeaponIkRigBridge(loadedChar.scene, loadedChar.asset?.extras);
-      // Same rule as the bake: an MPFB character is solved on its own proportions.
-      const fittedRest = fitParahumanRestToSkeleton(donorHuman, charExt.skeleton);
+      if (charRefEye) {
+        bridge.eyeAnchorRest = loadedChar.scene.position.clone().set(charRefEye[0], charRefEye[1], charRefEye[2]);
+      }
+      // Same rule as the bake: fit donor proportions onto the target skeleton (positionsOnly for UE5/fp-view-68).
+      const fittedRest = fitParahumanRestToSkeleton(donorHuman, charExt.skeleton, { positionsOnly: charIsUe5 });
+      if (charRefEye) {
+        loadedChar.scene.position.set(
+          loadedChar.scene.position.x - charRefEye[0],
+          loadedChar.scene.position.y - charRefEye[1],
+          loadedChar.scene.position.z - charRefEye[2],
+        );
+        loadedChar.scene.updateMatrixWorld(true);
+      }
       if (fittedRest) donorRig = createParahumanControlRig(donorHuman, { restTransforms: fittedRest });
       const rigBridge = fittedRest ? undefined : bridge;
       if (headless) {
         applyHeadlessGlbVisibility(loadedChar.scene);
       }
-      const mounted = await resolveAndMountWeapon(loadedChar.scene, job);
-      const eyeAnchorRest = extractGlbEyeAnchor(loadedChar.asset?.extras);
+      const charWeaponJob = convertJobWeaponRigForSkeleton(job, charExt.skeleton);
+      const mounted = await resolveAndMountWeapon(loadedChar.scene, charWeaponJob);
+      const solveSocket = fittedRest
+        ? (donorWeaponJob.socket ? parseSocketDocument(donorWeaponJob.socket, mounted.side)?.socket : undefined) ?? donorParsed?.socket ?? mounted.socket
+        : mounted.socket;
+      const solveOffHandSocket = fittedRest ? donorParsed?.offHandSocket ?? mounted.offHandSocket : mounted.offHandSocket;
+      const solveOffHandGrip = fittedRest ? donorParsed?.offHandGrip ?? mounted.offHandGrip : mounted.offHandGrip;
+      const eyeAnchorRest: [number, number, number] | undefined = charIsFirstPerson
+        ? [0, 0, 0]
+        : extractGlbEyeAnchor(loadedChar.asset?.extras);
+      const solveCam = job.fpsCamera ? { ...job.fpsCamera } : undefined;
+      if (
+        charIsFirstPerson &&
+        solveCam?.eyeAnchorM &&
+        Math.hypot(solveCam.eyeAnchorM[0], solveCam.eyeAnchorM[1], solveCam.eyeAnchorM[2]) < 1e-4
+      ) {
+        delete solveCam.eyeAnchorM;
+      }
 
-      const { report, clip: donorClip } = runMotion(previewSpec, donorRig, {
+      const { report, clip: donorClip } = runMotion(donorSpec, donorRig, {
         diagnostics: false,
         bake: true,
-        keepDigitsNeutral: previewSpec.keepDigitsNeutral === true,
+        keepDigitsNeutral: donorSpec.keepDigitsNeutral === true,
         weaponIk: {
-          camera: job.fpsCamera,
-          socket: mounted.socket,
+          camera: solveCam,
+          socket: solveSocket,
           aimFrame: mounted.weaponAimFrame,
-          offHandSocket: mounted.offHandSocket,
-          offHandGrip: mounted.offHandGrip,
-          weaponRig: job.weaponRig,
+          offHandSocket: solveOffHandSocket,
+          offHandGrip: solveOffHandGrip,
+          weaponRig: donorWeaponJob.weaponRig,
           rigBridge,
           eyeAnchorRest: fittedRest ? bridge.eyeAnchorRest : undefined,
         },
@@ -571,22 +663,59 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       donorRig.reset();
       donorHuman.root.updateMatrixWorld(true);
 
-      const retargeted = retargetClipBetweenSkeletons(
-        donorClip,
-        donorHuman.root,
-        donorHuman.skeleton.skeleton,
-        loadedChar.scene,
-        charExt.skeleton,
-        { fps: previewSpec.fps ?? 30 },
-      );
-      if (mounted.socket && (mounted.offHandGrip || mounted.offHandSocket)) {
-        const locked = postSolveTargetGlbOffHandLock(retargeted.clip, loadedChar.scene, {
-          spec: previewSpec,
+      let previewClip: import('three').AnimationClip;
+      if (charIsFirstPerson) {
+        const camera = defaultFpsCameraConfig(solveCam);
+        const eye = resolveFpsEyePositionFromBase(bridge.eyeAnchorRest ?? donorHuman.getEyeAnchorRest(), camera);
+        const view = firstPersonViewMatrix(eye, camera);
+        const weapon =
+          solveSocket && mounted.weaponAimFrame
+            ? {
+                side: mounted.side,
+                socket: solveSocket,
+                aim: mounted.weaponAimFrame,
+                parts: (job.weaponRig as WeaponMetadataSpec | undefined)?.parts,
+              }
+            : undefined;
+        previewClip = bakeFirstPersonClip(donorHuman.root, donorHuman.skeleton.skeleton, donorClip, loadedChar.scene, charExt.skeleton, {
+          fps: donorSpec.fps ?? 30,
+          view,
+          weapon,
+        });
+      } else if (charIsUe5) {
+        previewClip = retargetCanonicalHumanoid(
+          donorHuman.root,
+          donorHuman.skeleton.skeleton,
+          donorClip,
+          loadedChar.scene,
+          charExt.skeleton,
+          {
+            fps: donorSpec.fps ?? 30,
+            clipName: donorClip.name,
+            handMode: 'source',
+            applySoleClearance: false,
+            applyGarmentClearance: false,
+            trackDrift: false,
+          },
+        ).clip;
+      } else {
+        previewClip = retargetClipBetweenSkeletons(
+          donorClip,
+          donorHuman.root,
+          donorHuman.skeleton.skeleton,
+          loadedChar.scene,
+          charExt.skeleton,
+          { fps: donorSpec.fps ?? 30 },
+        ).clip;
+      }
+      if (!charIsFirstPerson && mounted.socket && (mounted.offHandGrip || mounted.offHandSocket)) {
+        const locked = postSolveTargetGlbOffHandLock(previewClip, loadedChar.scene, {
+          spec: donorSpec,
           socket: mounted.socket,
           side: mounted.side,
           offHandSocket: mounted.offHandSocket,
           offHandGrip: mounted.offHandGrip,
-          weaponRig: job.weaponRig,
+          weaponRig: charWeaponJob.weaponRig,
           aimFrame: mounted.weaponAimFrame,
         });
         report.warnings.push(...offHandLockWarnings(locked));
@@ -607,29 +736,29 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
 
       const baseCharOpts = {
         root: loadedChar.scene,
-        clip: retargeted.clip,
-        label: job.label || previewSpec.name || 'Spec',
+        clip: previewClip,
+        label: job.label || donorSpec.name || 'Spec',
         views,
         cellSize: job.cellSize,
-        title: job.title || `${previewSpec.name} (WYSIWYG)`,
+        title: job.title || `${donorSpec.name} (WYSIWYG)`,
         showSkeleton: job.showSkeleton,
         focusBone: job.focusBone,
         fpsCamera: job.fpsCamera,
         eyeAnchorRest,
         mountedPropObject: mounted.mountedPropObject,
         weaponAimFrame: mounted.weaponAimFrame,
-        weaponRig: job.weaponRig,
+        weaponRig: charWeaponJob.weaponRig,
         showWeaponGizmos: job.showWeaponGizmos,
         clean: job.clean,
-        weaponPartPhasesAt: (t: number) => evaluateSpecWeaponPartPhases(previewSpec, t, mounted.side),
+        weaponPartPhasesAt: (t: number) => evaluateSpecWeaponPartPhases(donorSpec, t, mounted.side),
         reference,
       };
       if (job.videoMode && job.frameUploadUrl) {
         return await streamVideoFrames(
           job,
-          previewSpec.duration,
+          donorSpec.duration,
           (t, renderer) => renderGlbMotionPreviewSheet({ ...baseCharOpts, times: [t], renderer }),
-          { report, marks: previewSpec.marks, events: previewSpec.events },
+          { report, marks: donorSpec.marks, events: donorSpec.events },
         );
       }
       const sheet = renderGlbMotionPreviewSheet({ ...baseCharOpts, times: job.times });
@@ -666,13 +795,30 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
     }
     human.root.updateMatrixWorld(true);
 
+    // Convert UE5-authored weapon rigs (`handAxes: "ue5"`) into this Parahuman's hand axes before mounting & finger gripping.
+    const bodyJob = convertJobWeaponRigForSkeleton(job, human.skeleton.skeleton);
+    const bodyParsed = bodyJob.weaponRig
+      ? parseSocketDocument(bodyJob.weaponRig)
+      : bodyJob.grip
+        ? parseSocketDocument(bodyJob.grip)
+        : null;
+    previewSpec = applyWeaponRigFingerGrip(job.spec, bodyParsed, false);
+    const bodyParsedSec = bodyJob.secondaryProp?.weaponRig
+      ? parseSocketDocument(bodyJob.secondaryProp.weaponRig)
+      : bodyJob.secondaryProp?.grip
+        ? parseSocketDocument(bodyJob.secondaryProp.grip)
+        : null;
+    if (bodyParsedSec) {
+      previewSpec = applyWeaponRigFingerGrip(previewSpec, bodyParsedSec, false);
+    }
+
     const anchors = human.getFirstPersonAnchors();
-    const defaultSide: Side = preParsed?.side ?? 'R';
+    const defaultSide: Side = bodyParsed?.side ?? 'R';
     const palm = defaultSide === 'L' ? anchors.palmL : anchors.palmR;
     const otherPalm = defaultSide === 'L' ? anchors.palmR : anchors.palmL;
     const mounted = await resolveAndMountWeapon(
       human.root,
-      job,
+      bodyJob,
       {
         position: [palm.localPosition.x, palm.localPosition.y, palm.localPosition.z],
         quaternion: [palm.localQuaternion.x, palm.localQuaternion.y, palm.localQuaternion.z, palm.localQuaternion.w],
