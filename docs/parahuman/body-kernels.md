@@ -1,6 +1,6 @@
 # Parahuman Swappable `BodyKernel` Architecture
 
-`@asset-studio/parahuman` isolates base-body anatomy behind a pluggable **`BodyKernel`** contract keyed off `params['frame.basis']` (`'mpfb'` by default).
+`@asset-studio/parahuman` isolates base-body anatomy behind a pluggable **`BodyKernel`** contract keyed off `params['frame.basis']`. **MetaHuman (`'metahuman'`) is the recommended default** for new characters and project body libraries (with `'gnm'` also supported and `'mpfb'` retained as the built-in zero-install fallback).
 
 `HumanParams` (`frame.*`, `body.*`, `head.*`, `style.*`, `outfit.*`) remains the **single canonical semantic contract** across editors, recipes, presets, archetypes, and game runtimes. Each `BodyKernel` translates those semantic sliders into its own base mesh, morph stack, skeleton, and optional skin textures, while downstream systems stay completely basis-agnostic:
 

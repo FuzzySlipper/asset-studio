@@ -1,8 +1,6 @@
 # Parabot Modular Robot & Exoskeleton Bug Contract (`parabot-v1`)
 
-> **Status:** Draft for review (`#11940`, Workstream A of `#11931`).  
-> **Machine-readable contract files:** [`packages/parabot-data/`](../../packages/parabot-data/README.md) (`families.json`, `joints.json`, `material-zones.json`, `schemas/*.schema.json`, `samples/*`).  
-> **Rule:** Parabot B (`#11941`) and Parabot C (`#11942`) freeze runtime code and starter kits against this contract after review acceptance.
+> **Machine-readable contract files:** [`packages/parabot-data/`](../../packages/parabot-data/README.md) (`families.json`, `joints.json`, `material-zones.json`, `schemas/*.schema.json`, `samples/*`).
 
 ---
 

@@ -114,7 +114,7 @@ var studioGuideDomains = []guideDomain{
 		ID:      "parahuman",
 		Aliases: []string{"character", "characters", "human", "bodies", "light-copy", "crowd"},
 		Title:   "Parahuman Characters & Body Library",
-		Summary: "Author procedural MPFB2 characters, curate baked body libraries, generate crowd light-copies, and export runtime packs.",
+		Summary: "Author Parahuman characters (MetaHuman recommended default, plus GNM Body v4 and MPFB2), curate baked body libraries, generate crowd light-copies, and export runtime packs.",
 		CLIs:    []string{"studio parahuman", "studio export-parahuman-data"},
 		Workflow: []string{
 			"1. Run `studio parahuman --help` for character authoring, body library, and `light-copy` crowd reduction.",

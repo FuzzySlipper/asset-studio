@@ -6,9 +6,9 @@
 
 ## Choosing the body
 
-New Parahuman and Motion editor figures, fresh crowd rolls, and standalone `parahuman inspect`, `export-glb`, `fit-ref` and `motion grip` builds prefer GNM Body v4 when its pack is available. Missing GNM packs leave MPFB2 available as the default. The shared skeleton and historical preset names are unchanged.
+**MetaHuman is the recommended default body basis** for new characters and game casts — either through **Universal Editors → Body Library** (`studio parahuman bodies`, 18 MetaHuman LOD0 frames × 9 physiques plus custom saves) or via the `metahuman` `BodyKernel` (`params["frame.basis"] = "metahuman"`). GNM Body v4 (`gnm`) and MPFB2 (`mpfb`) remain available as alternate/fallback kernels when MetaHuman packs are not installed. The shared skeleton and historical preset names are unchanged.
 
-Saved recipes retain `params["frame.basis"]`. Older files that omit the field resolve to MPFB2. To convert one, select GNM in the editor and settle its clothes again before saving a copy. Keep the fitted identity pack with a `gnm-fit-*` recipe.
+Saved recipes retain `params["frame.basis"]`. Older files that omit the field resolve to MPFB2 unless explicitly switched. To convert one, select the target basis in the editor and settle its clothes again before saving a copy. Keep the fitted identity pack with a `gnm-fit-*` recipe.
 
 For a finite selection of baked bodies, use **Universal Editors → Body Library** or [`studio parahuman bodies`](../parahuman/body-library.md). Install the local authoring pack with `studio parahuman bodies prepare` or reuse a study bake via `--from workspace/metahuman-anatomy`. The project file `parahuman-bodies.json` stores approvals and custom shapes. Only approved keys enter `studio parahuman bodies export --project DIR --out build/bodies`.
 

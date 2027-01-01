@@ -1,8 +1,6 @@
-# Paracritter Creature Mesh Onboarding Exploration & Recommendation (`#11904`)
+# Paracritter Creature Mesh Onboarding
 
-> **Status:** Recommendation & empirical evidence for Patch review (`#11904`, split out of `#11829`).  
-> **Deliverable scope:** Written recommendation, quantitative benchmarks, visual proof sheets, and siloed `threejs-procedural-animals` side experiment — **not** shipped production runtime code. Nothing in `#11829`'s onboarding workstream or `#11906` starts until Patch reviews this document.  
-> **Rig contract baseline:** [`docs/paracritter/rig-contract.md`](./rig-contract.md) (`creature-v1`, `#11905` — accepted) and [`packages/paracritter-data/`](../../packages/paracritter-data/README.md).  
+> **Rig contract baseline:** [`docs/paracritter/rig-contract.md`](./rig-contract.md) (`creature-v1`) and [`packages/paracritter-data/`](../../packages/paracritter-data/README.md).  
 > **Visual proof batch (Studio Hub Feed):** [`fd-20261218-080904-61f3bf7b`](https://asset-studio.dragonden.stream/?p=asset-studio&tab=feed&batch=fd-20261218-080904-61f3bf7b) (embedded offline in [`images/proof_prior_workflows.jpg`](./images/proof_prior_workflows.jpg), [`images/proof_skinning_routes.jpg`](./images/proof_skinning_routes.jpg), and [`images/proof_tpa_pbr_comparison.jpg`](./images/proof_tpa_pbr_comparison.jpg)).
 
 ---
@@ -25,7 +23,7 @@
 
 ## 1. Prior Art Comparison & Failure Catalogue
 
-Four internal codebases and two permissive open-source references were audited from source (read-only reference — zero sibling-repo runtime dependencies per `AGENTS.md` rule 3; zero GPL-3.0 code ported).
+Four internal codebases and two open-source references were audited from source (read-only reference — zero sibling-repo runtime dependencies per `AGENTS.md` rule 3).
 
 ### 1.1 Side-by-Side Comparison of Existing Routes
 
@@ -239,7 +237,6 @@ In Paracritter, persist this recipe in a checked-in **`species.onboard.json`** a
 | **Triangle Budget** | Hero game species: **6,000–10,000 tris** (`4k` min, `16k` max); raw input up to `250k` tris accepted | **Fix:** Auto-decimate inputs `> targetTris` (preserving UV seams or re-baking textures from high-poly source). **Warn** if `< 3,000` tris (silhouette faceting) or `> 16,000` tris; **Reject** if `< 500` tris or `> 500,000` tris |
 | **UVs & Texel Density** | Single UV0 atlas in `[0,1]²`, zero overlapping islands, `≥ 4 px` gutter at `1024²`, **`128 px/m`** master / **`64–128 px/m`** game pack | **Fix:** If input UVs are missing, overlapping (`> 1%` overlap area), or outside `[0,1]`, auto-unwrap via `xatlas` (matching `rusty-wandering` `prepare_mesh.py`) and bake albedo/normal/roughness from the high-poly source mesh. **Warn** if effective texel density `< 64 px/m` or UV coverage `< 45%`; **Reject** if bake fails or produces `> 5%` NaN/black unprojected texels |
 | **Material / Draw-Call Budget** | `1` PBR material (metallic-roughness, baseColor + normal + orm/roughness, `≤ 2048²` master / `1024²` pack), `1` skinned mesh primitive | **Fix (merge)** multi-material generator exports into a single baked atlas when `mergeMaterials: true` (default). **Warn** if `> 1` material retained (e.g., separate translucent wings/eyes); **Reject** if `> 4` draw calls on a standard PBR species |
-| **Provenance & License** | Known source, generator/author, license (`CC0`, `MIT`, `proprietary-generated`, etc.) | **Reject** registration if `provenance.json` is missing or `license` is `GPL` / `unknown` |
 
 ---
 
@@ -261,7 +258,7 @@ packages/paracritter-data/
   species/
     <species-id>/
       species.onboard.json           # [git] joint coordinates, chains, weightOverrides, prep params
-      provenance.json                # [git] source URI/sha256, generator/author, prompt/seed, license
+      provenance.json                # [git] source URI/sha256, generator/author, prompt/seed
       rig-manifest.json              # [git] generated creature-v1 manifest (committed for fast diffing & CI!)
       proofs/                        # [gitignored] latest local diagnostic overlays & heatmaps
 
@@ -284,7 +281,6 @@ Every onboarded species requires a checked-in `provenance.json` validated at bui
   "sourceType": "ai_generated", // "ai_generated" | "sculpted" | "cc0_library" | "tpa_procedural"
   "generator": { "tool": "tripo-h3.1", "model": "multiview-2026", "seed": 421904, "referenceSheet": "imggen:wolf-ortho-v2" },
   "author": "patch",
-  "license": "proprietary-generated", // allowed allowlist; GPL/unknown rejected
   "sourceAsset": { "filename": "wolf_raw.glb", "sha256": "e3b0c442...", "bytes": 18422110 },
   "createdAt": "2026-12-18T00:00:00Z"
 }
@@ -332,7 +328,7 @@ When a fresh rebuilt candidate has not yet cleared G6 (`pack === live !== approv
 > `Unapproved candidate for "timber_wolf" (candidate inputSha256=f9e8d7c6, approved=a1b2c3d4). Review its 6-panel proof sheet in Art Proof Viewer and run: ./bin/studio paracritter approve timber_wolf --proof-batch <batch-id>`
 
 **Unified `studio` CLI surface (`--json` on every subcommand per `AGENTS.md` rule 1):**
-- `studio paracritter ingest <mesh.glb> --species <id> --family quad-v1 --source-type ... --license ...` — hashes source into PackStore, runs pre-flight hygiene (weld, interior cavity strip, orientation check, UV/texel report), writes `provenance.json`.
+- `studio paracritter ingest <mesh.glb> --species <id> --family quad-v1 --source-type ...` — hashes source into PackStore, runs pre-flight hygiene (weld, interior cavity strip, orientation check, UV/texel report), writes `provenance.json`.
 - `studio paracritter seed-joints <species-id>` — writes initial `species.onboard.json` via orthographic slice heuristics.
 - `studio paracritter onboard <species-id>` — runs quarantined Blender worker (`workers/py/paracritter_bake/`) for decimation/`xatlas` bake (if needed) + Route C Voxel-Proxy skinning + `rig-manifest.json` generation + 5-pose stress evaluation + candidate `.aspack` compilation + publishes the 6-panel G6 contact sheet tagged with `candidateInputSha256`. Does **not** write `species-registry.json`.
 - `studio paracritter rebuild [<species-id> | --stale | --all]` — computes `liveInputSha256` from current inputs, deterministically rebuilds candidate `.aspack` bundles and refreshed 6-panel G6 contact sheets wherever `pack !== live`, ready for local preview. Does **not** overwrite `registry[id].approvedInputSha256` (preserving G6 sign-off discipline when a body or joints change).
@@ -350,7 +346,7 @@ A body **cannot** be registered in `species-registry.json` (and therefore will n
 | **G1. Contract Conformance** | `creature-v1` schema validation (`creature-manifest.schema.json`), bone hierarchy, `*_tip` leaves, `|z_mid| ≤ 5 mm`, `runtimeIk` bend-joint pre-bend `≥ 5°` | Automated (`studio paracritter verify`) | Any schema error, missing required bone, collinear IK leg (`< 5°`), or origin drift `> 5 mm` |
 | **G2. Mesh & UV Hygiene** | Interior cavity count, disconnected component check, tri count (`4k–16k`), UV overlap `< 1%`, texel density `≥ 64 px/m`, draw calls `≤ 4` (`1` target) | Automated | Enclosed interior shell present, `> 1%` UV overlap, missing/broken textures, or `> 4` draw calls |
 | **G3. Skinning Stress Metrics** | 5-pose `creature-v1` LBS stress test (`rest`, `walk_stride`, `gallop_reach`, `high_flex_crouch`, `tail_and_ear_sweep`) | Automated | `missedVerts > 0%`, `stretchP95 > 2.25x`, `stretchP99 > 4.00x`, `torn20Pct > 7.5%`, `crossLegBleed > 3.0%`, or `tailHindBleed > 3.5%` |
-| **G4. Provenance & Licensing** | `provenance.json` complete, source SHA-256 present in PackStore, license on allowlist | Automated | Missing provenance, unverified source hash, or disallowed license (`GPL`, `unknown`) |
+| **G4. Source Provenance** | `provenance.json` complete and source SHA-256 present in PackStore | Automated | Missing provenance or unverified source hash |
 | **G5. Freshness Integrity** | Candidate freshness `pack.meta.inputSha256 === liveInputSha256` (derived from current workspace contract + recipe + provenance + builder version; enforced by `verify`, `studio serve`, zero-server Vite HMR, and `export-embed`) | Automated | Any mismatch between live inputs and compiled `.aspack` (`STALE`) |
 | **G6. Visual Proof Sign-Off** | Auto-generated 6-panel contact sheet (ortho joint overlay front/side/top + textured rest 3/4 + `gallop_reach` stretch heatmap + `high_flex_crouch` textured pose) tagged with `candidateInputSha256` and published to Art Proof Viewer; promoted to `species-registry.json` (`approvedInputSha256 === liveInputSha256`) only via `studio paracritter approve` | Human review (`Good` rating in Studio Hub) + `approve` digest match | Any visual defect, missing sign-off, or rebuilt body whose `liveInputSha256 !== registry[id].approvedInputSha256` blocks registration & `export-embed` |
 
@@ -482,9 +478,9 @@ If bringing up an exotic new family (e.g., `arachnid-v1` or `polypod-v1`) before
 1. **Keep onboarding recipes out of runtime manifests:** Species-only skinning hints (`weightOverrides: { pins, shell, mouthCutPlane }`, `interiorShellPolicy`, `targetTris`, `texelDensityPxPerM`, `facingFixDeg`) belong strictly in `species.onboard.json` (used only by the offline baker), keeping `creature-manifest.schema.json` lean and runtime-focused.
 2. **Note for `#11906` (`@asset-studio/motion` refactor):** `packages/motion/src/types.ts:48` hardcodes `position_tracking_bone_name: 'hips'` for `SkeletonType.Fox` and `Horse` (throwing at `WeightCalculator.ts:122` on `creature-v1`'s `pelvis`), while `autoSkinMeshes` (`skin-mesh.ts:41`) defaults to `SkeletonType.Human` (whose pelvis exclusion at `WeightCalculator.ts:85-92` drops all quadruped `pelvis` weights to `0`). When `#11906` wires `creature-v1` into `@asset-studio/motion` and replaces Route A with Route B, bone roles must be read dynamically from `packages/paracritter-data/rig-contract.json` rather than hardcoded enum names.
 
-### 9.2 Proposed Follow-Up Implementation Tasks (Pending Patch Review)
+### 9.2 Ordered Implementation Tasks
 
-Once Patch reviews and approves this recommendation (and unblocks `#11906` and the onboarding workstream of `#11829`), implement in this order:
+Implement in this order:
 
 1. **Task O1 — Pure-TS Graph-Harmonic Preview Solver (`@asset-studio/motion`):** Port our benchmarked Route B solver (bone-capsule radius estimation, SOR Laplace limb-membership relaxation, `kd = m⁴` proximal collar, midline & tail-hind guards, contract-driven root/pelvis lookup) into `packages/motion/src/solvers/` to replace Route A for browser quadruped preview (`< 200 ms`, zero server).
 2. **Task O2 — Quarantined Blender Bake Worker (`workers/py/paracritter_bake/`):** Implement the stateless typed-JSON I/O worker covering pre-flight hygiene (weld, raycast interior-cavity stripper, mirror-IoU & foot-cluster checks), optional decimation + `xatlas` UV/texture re-bake, Route C Watertight Voxel-Proxy Bone-Heat (`POLYINTERP_NEAREST` + `< 2%` scrap pinning + `pins`/`shell`/`mouth` overrides), 5-pose LBS stretch evaluation, and diagnostic 6-panel contact sheet renderer.

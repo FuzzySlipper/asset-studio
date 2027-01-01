@@ -1,8 +1,6 @@
 # Paracritter Creature Rig Contract (`creature-v1`)
 
-> **Status:** Draft for Patch review (`#11905`, Workstream A of `#11829`).  
-> **Machine-readable contract files:** [`packages/paracritter-data/`](../../packages/paracritter-data/README.md) (`rig-contract.json`, `families.json`, `bone-maps.json`, `schemas/creature-manifest.schema.json`, `samples/*.manifest.json`).  
-> **Rule:** No downstream Paracritter workstream (`#11906`–`#11912`) freezes code against this contract until Patch has reviewed and accepted it.
+> **Machine-readable contract files:** [`packages/paracritter-data/`](../../packages/paracritter-data/README.md) (`rig-contract.json`, `families.json`, `bone-maps.json`, `schemas/creature-manifest.schema.json`, `samples/*.manifest.json`).
 
 ---
 
@@ -351,15 +349,3 @@ Every single one of these four species:
 - validates cleanly against `schemas/creature-manifest.schema.json`,
 - parses cleanly with `rusty-wandering` / Rusty Engine's existing `CreatureManifest.cs` (using `body.{hindMetres, foreMetres}`, `legs`, and `clips`),
 - requires zero custom engine branches or special-cased bone names.
-
----
-
-## 7. Review Sign-Off Checklist (Patch)
-
-Before `#11906` (motion infra), `#11907` (clip authoring), and `#11908` (species kernel) freeze code against `creature-v1`, please confirm or adjust:
-
-1. **Unified `quad-v1` limbs across digitigrade / unguligrade / plantigrade / graviportal / sprawling** (with optional `front_scapula` and `front_hoof`/`hind_hoof`) vs. keeping separate quadruped limb families.
-2. **Naming style:** lowercase `snake_case` with `_l` / `_r` / `_c`, 1-based zero-padded `_01..NN`, explicit `chest`, and non-deforming `*_tip` leaves.
-3. **Wings as contract joints** (`wing_upper/fore/hand` + optional `wing_digit_*` / feathers on `chest`) rather than a tack slot.
-4. **Dual IK declaration** (full anatomical `bakerChain` + 2-bone `runtimeIk` with explicit `poleDirection`, mirrored in backwards-compatible `legs` tuples).
-5. **Backwards-compatible `paracritter-manifest/1` schema** (superset of `CreatureManifest.cs` + `supportHeightMetres`, `meanLegLengthMetres`, `anchors`, `chains`, `optionalJoints`).
