@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|convert-rig|library|build-pack|build-bank|extract|compare|grip|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|convert-rig|library|build-pack|build-bank|extract|compare|grip|grip-check|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -81,6 +81,8 @@ func runMotion(args []string) error {
        [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-weapon-rig weapon-rig.json] [--out-glb grip.glb] [--proof sheet.png] [--weapon-gizmos]
        [--rig ue5-core-82|fp-view-68|mpfb-57-fps|mpfb-123] [--preset P] [--surface styled|blockout|mannequin] [--json]
       Auto-detect weapon handle (or honor authored --weapon-rig parts), seat flush into palm, solve contact-driven finger grip, emit weapon-rig/1 sidecar, and optionally render a 4-angle proof sheet.
+  grip-check --rig-glb arms.glb --weapon-glb weapon.glb --weapon-rig weapon-rig.json [--clips-glb clips.glb [--clips A,B]] [--locked-grip] [--fps 10] [--limit-mm 3] [--sheet worst.png] [--json]
+      Measure a saved grip, or every frame of finished clips, against the drawn skin and the weapon's real surface: depth inside the weapon, fingertips on it, and when each is worst. Exits 1 when a hold fails.
   weapon-init <weapon.glb> [--out weapon-rig.json] [--recipe axe|sword|rifle|longarm|pistol|...] [--hand R|L] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--flip-edge] [--json]
       Scan a weapon GLB and emit an editable weapon-rig/1 metadata sidecar with auto-detected parts (primaryGrip, cuttingEdge/muzzle, offHand) and candidate movingParts (pump, bolt, mag, trigger, bowstring, limbs).
   audit-glb <clip.glb> [--clip NAME] [--target-rig ue5-core-82|fp-view-68|ue5-fps-72|mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1]
@@ -1066,60 +1068,61 @@ func runMotion(args []string) error {
 			} else if *propPreset != "" {
 				previewArgs = append(previewArgs, "--prop", *propPreset)
 			}
-			recipeStr := strings.ToLower(fmt.Sprint(out["recipe"]))
-			isFirearmProof := recipeStr == "pistol" || recipeStr == "pistol-fire" || recipeStr == "rifle" || recipeStr == "longarm"
-			sideStr := strings.ToUpper(fmt.Sprint(out["side"]))
-			if sideStr != "L" {
-				sideStr = "R"
-			}
-			specPath := strings.TrimSpace(*outSpec)
-			if specPath == "" {
-				specPath = filepath.Join(tmpDir, "grip.motion.json")
-				var layers []map[string]any
-				if isFirearmProof {
-					bearingRight := 14.0
-					if sideStr == "L" {
-						bearingRight = -14.0
-					}
-					layers = []map[string]any{
-						{
-							"weaponIk": sideStr,
-							"mode":     "set",
-							"keys": []map[string]any{
-								{
-									"t":         0,
-									"pos":       []float64{bearingRight, -14, 0.45},
-									"aim":       []float64{0, 0},
-									"rollDeg":   0,
-									"elbowDrop": 0.45,
+			if rGlb, ok := params["rigGlb"].(string); ok && rGlb != "" {
+				// The fitted hand itself, with nothing retargeted in between.
+				previewArgs = append(previewArgs, "--glb", rGlb, "--clip", "@rest")
+			} else {
+				recipeStr := strings.ToLower(fmt.Sprint(out["recipe"]))
+				isFirearmProof := recipeStr == "pistol" || recipeStr == "pistol-fire" || recipeStr == "rifle" || recipeStr == "longarm"
+				sideStr := strings.ToUpper(fmt.Sprint(out["side"]))
+				if sideStr != "L" {
+					sideStr = "R"
+				}
+				specPath := strings.TrimSpace(*outSpec)
+				if specPath == "" {
+					specPath = filepath.Join(tmpDir, "grip.motion.json")
+					var layers []map[string]any
+					if isFirearmProof {
+						bearingRight := 14.0
+						if sideStr == "L" {
+							bearingRight = -14.0
+						}
+						layers = []map[string]any{
+							{
+								"weaponIk": sideStr,
+								"mode":     "set",
+								"keys": []map[string]any{
+									{
+										"t":         0,
+										"pos":       []float64{bearingRight, -14, 0.45},
+										"aim":       []float64{0, 0},
+										"rollDeg":   0,
+										"elbowDrop": 0.45,
+									},
 								},
 							},
-						},
+						}
+					} else {
+						layers = []map[string]any{
+							{"track": fmt.Sprintf("%s.arm.raise", sideStr), "keys": [][]any{{0, 62}}},
+							{"track": fmt.Sprintf("%s.arm.direction", sideStr), "keys": [][]any{{0, 72}}},
+							{"track": fmt.Sprintf("%s.elbow.bend", sideStr), "keys": [][]any{{0, 78}}},
+						}
 					}
-				} else {
-					layers = []map[string]any{
-						{"track": fmt.Sprintf("%s.arm.raise", sideStr), "keys": [][]any{{0, 62}}},
-						{"track": fmt.Sprintf("%s.arm.direction", sideStr), "keys": [][]any{{0, 72}}},
-						{"track": fmt.Sprintf("%s.elbow.bend", sideStr), "keys": [][]any{{0, 78}}},
+					specObj := map[string]any{
+						"schema":   "motion-spec/1",
+						"rig":      "parahuman-mpfb-123-v1",
+						"name":     "Grip Proof",
+						"fps":      30,
+						"duration": 0.2,
+						"stance":   "relaxed",
+						"layers":   layers,
+					}
+					sb, _ := json.MarshalIndent(specObj, "", "  ")
+					if err := os.WriteFile(specPath, sb, 0o644); err != nil {
+						return err
 					}
 				}
-				specObj := map[string]any{
-					"schema":   "motion-spec/1",
-					"rig":      "parahuman-mpfb-123-v1",
-					"name":     "Grip Proof",
-					"fps":      30,
-					"duration": 0.2,
-					"stance":   "relaxed",
-					"layers":   layers,
-				}
-				sb, _ := json.MarshalIndent(specObj, "", "  ")
-				if err := os.WriteFile(specPath, sb, 0o644); err != nil {
-					return err
-				}
-			}
-			if rGlb, ok := params["rigGlb"].(string); ok && rGlb != "" {
-				previewArgs = append(previewArgs, "--character-glb", rGlb, specPath)
-			} else {
 				if rJson, ok := params["recipeJson"].(string); ok && rJson != "" {
 					previewArgs = append(previewArgs, "--recipe", rJson)
 				} else if *preset != "" {
@@ -1174,6 +1177,8 @@ func runMotion(args []string) error {
 		}
 		return nil
 
+	case "grip-check":
+		return runMotionGripCheck(subArgs, worker)
 	case "audit-glb":
 		takes := map[string]bool{
 			"--clip": true, "-clip": true,

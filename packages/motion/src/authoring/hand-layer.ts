@@ -1,5 +1,5 @@
 import { AnimationClip, Quaternion, QuaternionKeyframeTrack, type Object3D, type Skeleton } from 'three';
-import { computeHandBoneMatrices, extractHandRigData, type FingerPoseAngles } from './grip-solver.js';
+import { boneLocalQuat, computeHandBoneMatrices, extractHandRigData, type FingerPoseAngles } from './grip-solver.js';
 import {
   GRIP_FINGER_NAMES,
   RESTING_HAND_ANGLES_DEG,
@@ -78,30 +78,16 @@ export function blendHandAngles(
   return result;
 }
 
-// The grip solver flattens intermediate palm bones. Convert the solved change
-// back to the actual local bind for both a full body and the FPS skeleton.
 export function bindHandLayer(root: Object3D, skeleton: Skeleton, side: Side, collectSurface = false) {
   const hand = extractHandRigData(root, skeleton, side, collectSurface);
-  const digits = hand.fingerBones.map((meta) => {
-    const index = skeleton.bones.indexOf(meta.bone);
-    const parent = skeleton.bones.indexOf(meta.bone.parent as typeof meta.bone);
-    const local =
-      parent < 0
-        ? meta.bone.quaternion.clone()
-        : new Quaternion()
-            .setFromRotationMatrix(
-              skeleton.boneInverses[parent].clone().multiply(skeleton.boneInverses[index].clone().invert()),
-            )
-            .normalize();
-    return { ...meta, offset: local.multiply(meta.restLocalQuat.clone().invert()) };
-  });
+  const digits = hand.fingerBones;
   function rotations(angles: HandAngles, lock?: FingerLocks) {
     const { localQuats } = computeHandBoneMatrices(hand, angles);
     return digits.map((d) => {
       const pinned = lock?.[d.boneName];
       return pinned
         ? new Quaternion().fromArray(pinned).normalize()
-        : localQuats[d.localIdx].premultiply(d.offset).normalize();
+        : boneLocalQuat(d, localQuats);
     });
   }
   return {
@@ -150,7 +136,7 @@ export function animateHandLayer(clip: AnimationClip, layer: FittedHandLayer, ti
             source as unknown as { createInterpolant: () => { evaluate: (t: number) => ArrayLike<number> } }
           ).createInterpolant()
         : undefined;
-    const rest = digit.offset.clone().multiply(digit.restLocalQuat);
+    const rest = digit.fromHand.clone().multiply(digit.restLocalQuat);
     const k = layer.digits.indexOf(digit);
     let j = 0;
     const out: number[] = [];

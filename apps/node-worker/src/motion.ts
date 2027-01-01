@@ -47,6 +47,8 @@ import {
   generateCreatureClips,
   getCreatureClipGenerator,
   GRIP_RECIPES,
+  createHandContactProbe,
+  type HandContact,
   HAND_GRIP_PRESETS,
   inferWeaponAimFromObject,
   inlineAnchorPoseIntoSpec,
@@ -77,6 +79,7 @@ import {
   retargetCanonicalHumanoid,
   retargetClipBetweenSkeletons,
   retargetFirstPersonArms,
+  supportPalmFromClip,
   runMotion,
   sampleClipStageTrack,
   somaMotionToSkeletonClip,
@@ -121,7 +124,7 @@ import {
   type WeaponIkRigBridge,
   type WeaponMetadataSpec,
 } from '@asset-studio/motion';
-import { type AnimationClip, type Object3D, Quaternion, type Skeleton, type Interpolant, Vector3 } from 'three';
+import { AnimationClip, AnimationMixer, Matrix4, type Object3D, Quaternion, type Skeleton, type Interpolant, Vector3 } from 'three';
 
 async function withSilentStdout<T>(fn: () => Promise<T>): Promise<T> {
   const origLog = console.log;
@@ -221,6 +224,83 @@ function resolveSpecAnchorFromDisk(spec: MotionSpec, specPath: string | undefine
   return inlineAnchorPoseIntoSpec(spec, anchorDoc, rig, { at, atMark });
 }
 
+/**
+ * Measures how the hands hold the weapon in a saved grip, or in every sampled frame of finished clips: how far
+ * any skin is inside the weapon, and which fingertips are on it.
+ */
+async function checkGrip(params: Record<string, unknown>): Promise<unknown> {
+  const load = (key: string, flag: string) => {
+    if (typeof params[key] !== 'string') throw new Error(`motion.gripCheck needs ${flag}`);
+    const { buffer } = readFileArrayBuffer(params[key] as string);
+    return withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
+  };
+  const arms = await load('rigGlb', '--rig-glb: the arms or character, with their skin');
+  const weapon = (await load('weaponGlb', '--weapon-glb')).scene;
+  const ext = extractSkeletonFromGlbScene(arms.scene, arms.skeletons, arms.animations);
+  if (!ext) throw new Error('motion.gripCheck: --rig-glb has no skeleton');
+  const saved = JSON.parse(fs.readFileSync(String(params.weaponRigPath), 'utf8')) as WeaponRigSpec;
+  if (!saved.socket) throw new Error('motion.gripCheck: the weapon rig has no socket; solve it with motion grip first');
+  const rig = gripForHandAxes(saved, ext.skeleton);
+  const pack = typeof params.clipsGlb === 'string' ? await load('clipsGlb', '--clips-glb') : arms;
+  const names = Array.isArray(params.clips) ? (params.clips as string[]) : pack === arms ? [] : pack.animations.map((c) => c.name);
+  const bones = new Map(ext.skeleton.bones.map((b) => [b.name, b]));
+  const rest = ext.skeleton.bones.map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone() }));
+  const held = (pack.asset?.extras as { firstPerson?: { weapon?: { joint: string; mount: SocketLocalTransform } } } | undefined)?.firstPerson?.weapon;
+  const joint = names.length && held ? bones.get(held.joint) : undefined;
+  const place = joint ? held!.mount : rig.socket;
+  const parent = joint ?? bones.get(rig.side === 'L' ? 'hand_l' : 'hand_r')!;
+  const local = new Matrix4().compose(new Vector3(...place.position), new Quaternion(...place.quaternion), new Vector3().setScalar(socketScale(place) ?? 1));
+  const probes = (['R', 'L'] as const).flatMap((side) => {
+    const probe = createHandContactProbe(arms.scene, ext.skeleton, side, weapon);
+    return probe ? [{ side, probe }] : [];
+  });
+  if (!probes.some((p) => p.side === rig.side)) throw new Error('motion.gripCheck: --rig-glb has no skinned hand on that side, or the weapon has no mesh');
+  const limitMm = typeof params.limitMm === 'number' ? params.limitMm : 3;
+  // The trigger finger of a firearm is off the grip on purpose.
+  const tipsNeeded = GRIP_RECIPES[rig.recipe]?.triggerMode === 'wrap' ? 3 : 2;
+  const fingerTrack = new RegExp(`^(thumb|index|middle|ring|pinky)_0\\d_${rig.side === 'L' ? 'l' : 'r'}\\.quaternion$`);
+  const clips = (names.length ? names : [undefined]).map((name) => {
+    const source = name === undefined ? undefined : pack.animations.find((c) => c.name === name);
+    if (name !== undefined && !source) throw new Error('motion.gripCheck: no clip named ' + name);
+    const unknown = source?.tracks.filter((t) => !bones.has(t.name.slice(0, t.name.lastIndexOf('.')))) ?? [];
+    if (source && unknown.length > source.tracks.length / 2) throw new Error(`motion.gripCheck: ${name} is for another skeleton than --rig-glb`);
+    const clip = source && new AnimationClip(source.name, source.duration, source.tracks.filter((t) => !unknown.includes(t) && !(params.lockedGrip === true && fingerTrack.test(t.name))));
+    const ownFingers = clip?.tracks.some((t) => fingerTrack.test(t.name)) ?? false;
+    const mixer = new AnimationMixer(arms.scene);
+    const action = clip && mixer.clipAction(clip).play();
+    const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : 10;
+    const frames = clip ? Math.max(1, Math.round(clip.duration * fps)) : 0;
+    const rows = probes.map(({ side }) => ({ side, samples: [] as Array<HandContact & { time: number }> }));
+    // Once per clip: a mixer does not rewrite a track whose value has not changed since the last frame.
+    for (const r of rest) r.b.position.copy(r.p), r.b.quaternion.copy(r.q);
+    for (let i = 0; i <= frames; i++) {
+      const time = clip ? (clip.duration * i) / frames : 0;
+      if (action) action.time = time, mixer.update(0);
+      if (!ownFingers) for (const [bone, q] of Object.entries(rig.fingerQuaternions ?? {})) bones.get(bone)?.quaternion.set(...q);
+      arms.scene.updateMatrixWorld(true);
+      const world = parent.matrixWorld.clone().multiply(local);
+      probes.forEach(({ probe }, k) => rows[k].samples.push({ time: Math.round(time * 1e3) / 1e3, ...probe.measure(world) }));
+    }
+    mixer.stopAllAction();
+    const hands = rows.flatMap(({ side, samples }) => {
+      const main = side === rig.side;
+      const on = (c: HandContact) => c.palmMm <= 15 && c.tipsOn.length >= 2;
+      const holding = samples.filter(on);
+      // A free hand that only passes by is not holding, but it must not go through the weapon either.
+      if (!main && !holding.length && samples.every((c) => c.deepestMm <= limitMm)) return [];
+      const worst = samples.reduce((a, c) => (c.deepestMm > a.deepestMm ? c : a));
+      const loosest = (main ? samples : holding.length ? holding : samples).reduce((a, c) => (c.tipsOn.length < a.tipsOn.length ? c : a));
+      const problems = [
+        ...(worst.deepestMm > limitMm ? [`${worst.deepestPart} ${worst.deepestMm} mm inside the weapon at ${worst.time} s`] : []),
+        ...(main && loosest.tipsOn.length < tipsNeeded ? [`only ${loosest.tipsOn.length} fingertips on the weapon at ${loosest.time} s`] : []),
+      ];
+      return [{ side, role: main ? 'main' : 'other', heldShare: Math.round((holding.length / samples.length) * 100) / 100, worst, loosest, problems }];
+    });
+    return { clip: name ?? '(saved grip)', frames: frames + 1, ownFingers, ok: hands.every((h) => !h.problems.length), hands };
+  });
+  return { ok: clips.every((c) => c.ok), weaponOn: parent.name, limitMm, clips };
+}
+
 export const MOTION_METHODS = new Set([
   'motion.describe',
   'motion.initFps',
@@ -231,6 +311,7 @@ export const MOTION_METHODS = new Set([
   'motion.extract',
   'motion.compare',
   'motion.grip',
+  'motion.gripCheck',
   'motion.hands',
   'motion.sequence',
   'motion.finish',
@@ -839,8 +920,9 @@ export async function handleMotion(
         : undefined;
 
     const wr = params.weaponRig as WeaponRigSpec | undefined;
-    const manualSeat = pickPointLocal || handleAxisLocal || muzzleAxisLocal || params.flip || params.flipEdge || params.rollDeg ||
-      params.pitchDeg || params.slideM || params.depthM || stopRule;
+    // Hints say where to start, and the surface fit takes it from there. A nudge says where the wrist must be.
+    const nudged = Boolean(params.rollDeg || params.pitchDeg || params.slideM || params.depthM);
+    const manualSeat = nudged || pickPointLocal || handleAxisLocal || muzzleAxisLocal || params.flip || params.flipEdge || stopRule;
     const useSeed = !manualSeat && wr?.side === side && wr.recipe === recipeId && params.surfaceFit !== false;
     const baseRollDeg = typeof params.rollDeg === 'number' ? params.rollDeg : 0;
     const handAxes = hasUe5HandAxes(targetSkeleton, side) ? 'ue5' : undefined;
@@ -849,7 +931,8 @@ export async function handleMotion(
       autoSeat: params.autoSeat !== false,
       seedMount: useSeed ? wr?.palmFrame : undefined,
       handle: useSeed && !wr?.parts?.primaryGrip ? wr?.handle : undefined,
-      refineSurface: params.surfaceFit !== false && !manualSeat,
+      refineSurface: params.surfaceFit !== false,
+      lockWrist: Boolean(params.depthM || params.pitchDeg),
       pickPointLocal,
       handleAxisLocal,
       muzzleAxisLocal,
@@ -986,6 +1069,8 @@ export async function handleMotion(
       spec: outSpec,
     };
   }
+
+  if (method === 'motion.gripCheck') return checkGrip(params);
 
   if (method === 'motion.auditGlb') {
     const glbPath = typeof params.glbPath === 'string' ? params.glbPath.trim() : '';
@@ -1291,6 +1376,16 @@ export async function handleMotion(
         if (!rig.socket) throw new Error('The source weapon rig needs a socket. Run motion grip on the source arms first.');
         const {buffer} = readFileArrayBuffer(params.weaponGlb);
         const prop = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
+        const refName = String(params.gripReference ?? '');
+        const referenceClip = refName ? loaded.animations.find(c => c.name === refName) : undefined;
+        if (refName && !referenceClip) throw new Error('Cannot measure grip motion from missing clip ' + refName);
+        if (rig.parts?.offHand && !rig.parts.offHand.normal && referenceClip) {
+          // The clip already shows which side of the handle the other palm is on, and which way up that hand is.
+          const palm = supportPalmFromClip(loaded.scene, extracted.skeleton, referenceClip, rig.socket, rig.side);
+          const axis = new Vector3(...(rig.parts.offHand.axis ?? rig.aim?.axis ?? [0, 0, -1]));
+          if (axis.dot(new Vector3(...palm.up)) < 0) axis.negate();
+          rig.parts.offHand = { ...rig.parts.offHand, normal: palm.normal, axis: axis.toArray() };
+        }
         const solved = solveContactDrivenGrip(referenceRoot, referenceSkeleton, rig.side, prop.scene, {
           recipe: rig.recipe, weaponScale: socketScale(rig.socket), weaponParts: rig.parts,
           triggerPart: rig.movingParts?.trigger,
@@ -1298,9 +1393,6 @@ export async function handleMotion(
           refineSurface: true, applyToSkeleton: false,
         });
         const grip = solved.gripJson;
-        const refName = String(params.gripReference ?? '');
-        const referenceClip = refName ? loaded.animations.find(c => c.name === refName) : undefined;
-        if (refName && !referenceClip) throw new Error('Cannot measure grip motion from missing clip ' + refName);
         weapon = { sourceSocket: rig.socket, grip, referenceClip };
         if (params.supportRelease) {
           const release = params.supportRelease as { clip: string; start: number; end: number };

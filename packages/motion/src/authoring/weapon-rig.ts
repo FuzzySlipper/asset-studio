@@ -81,8 +81,13 @@ export interface WeaponPrimaryGripPart extends WeaponPartAnchor {
   facing?: [number, number, number];
   /** Grip cross-section radius in metres. */
   radiusM?: number;
-  /** Usable grip length in metres. */
+  /** Usable grip length in metres, with `point` at its middle. */
   lengthM?: number;
+  /**
+   * Where along the handle the hand goes. `'mid'` centres the palm on `point`; `'guard'` and `'butt'` push it against
+   * that end of `lengthM`, so they need the true length. Default: the grip recipe's own rule. `--stop` wins over this.
+   */
+  stop?: 'guard' | 'butt' | 'mid' | 'trigger';
 }
 
 export interface WeaponOffHandPart {

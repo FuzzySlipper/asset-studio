@@ -2,6 +2,8 @@
 
 Use `studio motion hands` when the wrist and prop already go where they should. For an empty hand, shape the fingers with timed controls. For a tool, fit the grip to that hand and that tool first with [motion grip](fps-authoring.md). A saved local quaternion is specific to the bind and mount used for the fit.
 
+Both paths use the same solver. `motion grip` decides what a hold looks like; this page is for how the fingers move over time. Use [`motion grip-check`](fps-authoring.md) to measure the finished clip against the prop, in first or third person.
+
 ## Try it
 
 The examples use a Wandering traveler pack with named FPS actions. Set `HELD` to its held-item directory. Use the character's own clip names and grip when working on another project.

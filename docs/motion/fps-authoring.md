@@ -169,6 +169,19 @@ Useful grip flags when tuning:
 - `--muzzle-axis +Z|-Z|+Y`, `--handle-axis +Y`, `--pick x,y,z`
 - `--weapon-scale 1.45` sizes the weapon for first person. The grip is solved at that size and the rig records it as `socket.scale`; the game must apply it.
 
+Say where the hand goes, and let the solver do the rest. What decides a good hold is the place along the handle, so set `parts.primaryGrip.point` there with `"stop": "mid"`. Without `stop`, the sword recipe treats `point` and `lengthM` as the whole handle and pushes the hand against its guard end, so a made-up `lengthM` moves the hand. Do not hand-write a socket or finger angles.
+
+Hints and nudges only choose where the surface fit starts, except `--pitch` and `--depth`, which hold the wrist where you put it while the fingers close. `fit.maxPenetrationMm` and `fit.contact` are measured afterwards on the drawn skin against the real weapon triangles. Over 3 mm, the solver warns and names the spot.
+
+Then check the saved file, with the clips if there are any:
+
+```bash
+studio motion grip-check --rig-glb arms.glb --weapon-glb sword.glb --weapon-rig sword.weapon-rig.json \
+  --clips-glb sword-clips.glb --sheet worst.png
+```
+
+It measures both hands through every clip as a game would draw them, prints the deepest point and each fingertip's gap, draws the worst frame, and fails over 3 mm (`--limit-mm`) or with fingertips off the handle. It shares no code with the solver, so it also judges holds made by hand. Without `--clips-glb` it checks the saved grip standing still.
+
 Look at the hold from both sides before going on: `motion preview ... --views grip-proof` shows the palm, back and thumb side close up. An open or sideways grip is easy to miss in the first-person view alone.
 
 ### Step 4 — Scaffold reusable FPS starter packs (`studio motion init-fps`)
@@ -268,7 +281,7 @@ studio motion retarget traveler.glb --first-person --rig mpfb-123 \
 
 Mount the weapon with the fitted socket. The bake compensates at the wrist and shoulder to preserve the original weapon path. Applying `sourceHandInTarget` again would move the weapon twice. The ready reference defaults to the selected idle or the first selected clip. Pass `--grip-reference NAME` to pick a ready clip from the same GLB when transferring actions alone.
 
-The rig's `parts.primaryGrip` describes the handle. The trigger point marks its pivot, with muzzle and up directions setting the approach. The fitter computes an extra index pose from `movingParts.trigger`. A weapon animation named `fire` with a matching rotation track drives the squeeze in Fire and Shoot clips. Other clips retain the source finger motion relative to the ready pose. An authored `parts.offHand` gives a second fit for the forend. The supporting hand stays seated near the stock and follows the original reach as it moves away. Inspect reloads, especially those with small releases.
+The rig's `parts.primaryGrip` describes the handle. The trigger point marks its pivot, with muzzle and up directions setting the approach. The fitter computes an extra index pose from `movingParts.trigger`. A weapon animation named `fire` with a matching rotation track drives the squeeze in Fire and Shoot clips. Other clips retain the source finger motion relative to the ready pose. An authored `parts.offHand` gives a second fit for the forend or the lower hand on a haft. Its `normal` says which side that palm is on; leave it out and the fitter reads it from `--grip-reference`. Follow the retarget with `motion grip-check`. The supporting hand stays seated near the stock and follows the original reach as it moves away. Inspect reloads, especially those with small releases.
 
 ### Release and regrip the forend
 
@@ -400,7 +413,7 @@ A `weapon-rig/1` sidecar works in **two stages**:
 
 | `parts` key | Purpose | Key fields |
 |---|---|---|
-| `primaryGrip` | Main hand grip station & axis | `point`, `axis`, `facing`, `radiusM`, `lengthM`, `node` |
+| `primaryGrip` | Main hand grip station & axis | `point`, `axis`, `facing`, `radiusM`, `lengthM`, `stop` (`mid`/`guard`/`butt`/`trigger`), `node` |
 | `offHand` | Support hand cradle/wrap/cup contact | `point`, `surfacePoint`, `axis`, `normal`, `mode` (`cradle`/`wrap`/`cup`), `halfWidthM`, `halfHeightM` |
 | `cuttingEdge` / `backEdge` | Sharp strike edge & cut direction | `point`, `dir`, `start`, `end`, `planeNormal`, `kind` (`edge`/`point`/`blunt`), `doubleEdged` |
 | `tip` / `pommel` | Thrust tip & handle butt | `point`, `dir` |
@@ -624,7 +637,7 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **DO** check wrists against the runtime's range. Rusty Engine turns a hand back where a clip bends its wrist past the rig's `wrist` range (default: 20° toward the thumb, 35° toward the little finger, 90° of roll), so the weapon leaves its solved place while every offline preview still looks right. Set that range to what the clips use.
 - **DO** measure a pistol's handle from its mesh. `parts.primaryGrip.point` goes inside the wood and its `axis` runs up the handle, not along the barrel. Otherwise the hand closes on the trigger guard, and the fit score stays high because the fingers do touch the gun. `motion grip` warns about this.
 - **DO** seat the web of the thumb on the back of the handle, so the thumb crosses over the wood where the player sees it. A hand seated on the handle's centre line drives the wood through the thumb. Move `parts.primaryGrip.point` up the back of the handle (3-5 cm on the pistols in Rusty Wandering) until `motion grip` stops warning, and try seats with the same options the bake uses.
-- **DO** look at the `--proof` close-ups of every solved grip. A fit score only says that fingers touch something.
+- **DO** run `motion grip-check` on every solved grip and on the clips that use it, then look at the `--proof` close-ups. Numbers catch a thumb inside the wood; only the picture shows an unnatural wrist.
 - **DO** send an aimed pistol's elbow down, out of the frame. A true one-handed aim puts the sleeve across the sights.
 - **DON'T** kick an aimed gun straight back. It is already under the eye, so a few centimetres push its lock through the camera's near plane, and pieces of it hang in the air for a frame or two. Let the muzzle rise instead, and check that no triangle crosses the near plane inside the view on any frame of the hold or the shot. This only shows in a preview whose `eyeAnchorM` is right in depth: 6 cm too far back hid it on eleven guns.
 - **DO** hold a long gun close, and never lengthen an arm to reach it. Put the support hand just ahead of the trigger guard, further back than a real shooter would and tucked under the gun so only fingers show, with the stock behind the camera. Perspective shortens the barrel so much that a hand halfway along it looks as if it's at the muzzle. The forearm then rises from the bottom edge and only a short piece of it is seen, as in Counter-Strike 2. In tales-doom a hand 55 cm ahead of the eye needed forearms stretched to 3.2 times their length, which smeared their paint and looked like rubber. At 35 to 40 cm the real arm reached, but still looked over-extended to a blind critic. At 22 to 28 cm only the hand and cuff show.

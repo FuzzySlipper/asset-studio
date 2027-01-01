@@ -13,6 +13,8 @@ import {
   defaultWeaponAimFrame,
   evaluateSpecWeaponPartPhases,
   extractSkeletonFromGlbScene,
+  buildGripAnimationClip,
+  gripForHandAxes,
   extractWeaponIkRigBridge,
   inferWeaponAimFromObject,
   inlineAnchorPoseIntoSpec,
@@ -403,7 +405,8 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         const lower = name.trim().toLowerCase();
         return clips.find((c) => c.name.toLowerCase() === lower) ?? clips.find((c) => c.name.toLowerCase().includes(lower)) ?? clips[0];
       };
-      let primaryClip = pickClip(loaded.animations, job.clip);
+      // `@rest` shows the character standing still, whatever clips the file carries.
+      let primaryClip = job.clip === '@rest' ? undefined : pickClip(loaded.animations, job.clip);
       const display = job.characterGlbUrl ? await loadGlbAsset(job.characterGlbUrl) : loaded;
       if (job.sequence && loaded.animations.length > 0) {
         const byName = new Map(loaded.animations.map((c) => [c.name, c]));
@@ -424,7 +427,21 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         applyHeadlessGlbVisibility(displayRoot);
       }
 
-      const mounted = await resolveAndMountWeapon(displayRoot, job);
+      const body = extractSkeletonFromGlbScene(display.scene, display.skeletons, loaded.animations)?.skeleton;
+      const savedRig = job.weaponRig as WeaponRigSpec | undefined;
+      const weaponJob = body && savedRig?.socket ? { ...job, weaponRig: gripForHandAxes(savedRig, body) } : job;
+      const mounted = await resolveAndMountWeapon(displayRoot, weaponJob);
+      // A clip that leaves the fingers alone is played by games with the saved grip on top.
+      const fingers = Object.entries(mounted.fingerQuaternions ?? {});
+      if (fingers.length && !primaryClip?.tracks.some((t) => fingers.some(([name]) => t.name === `${name}.quaternion`))) {
+        const grip = buildGripAnimationClip({ side: mounted.side, recipe: mounted.recipe ?? 'sword', boneQuaternions: Object.fromEntries(fingers) });
+        if (primaryClip) {
+          grip.name = primaryClip.name;
+          grip.duration = primaryClip.duration;
+          grip.tracks.push(...primaryClip.tracks);
+        }
+        primaryClip = grip;
+      }
 
       let reference: Parameters<typeof renderGlbMotionPreviewSheet>[0]['reference'];
       if (job.refUrl) {

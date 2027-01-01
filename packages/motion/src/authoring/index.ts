@@ -58,6 +58,7 @@ export * from './prop-audit.js';
 export * from './audit-glb.js';
 export * from './grip-reference.js';
 export * from './grip-solver.js';
+export * from './grip-contact.js';
 export * from './hand-layer.js';
 export * from './weapon-rig.js';
 export * from './weapon-gizmo.js';

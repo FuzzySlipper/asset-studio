@@ -2323,7 +2323,8 @@ func sha256File(path string) (string, error) {
 func computePropCacheKey(key string, ps motionPackPropSpec, refHash, rigProfile, packDir, repoRoot string) string {
 	h := sha256.New()
 	b, _ := json.Marshal(ps)
-	h.Write([]byte("prop-cache/1:" + key + ":" + rigProfile + ":" + refHash + ":"))
+	// Raise the number when motion.grip changes its answers, so packs solve their grips again.
+	h.Write([]byte("prop-cache/2:" + key + ":" + rigProfile + ":" + refHash + ":"))
 	h.Write(b)
 	if ps.Glb != "" {
 		if fh, err := sha256File(resolvePathRelOrRepo(ps.Glb, packDir, repoRoot)); err == nil {

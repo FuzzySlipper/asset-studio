@@ -298,6 +298,9 @@ export function computeFpsEyePosition(
   let base: Vector3;
   if (explicitEyeRest) {
     base = explicitEyeRest.clone();
+  } else if (rig.bones.some((b) => b.name === 'weapon_r') && !rig.bones.some((b) => b.name === 'head')) {
+    // The first-person rig hangs from the eye itself and has no head to measure from.
+    base = new Vector3();
   } else {
     const head = rig.restBonePosition('head');
     // Standard MPFB2 eye midpoint sits ~0.06m above head bone origin and ~0.08m forward

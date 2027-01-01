@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AnimationClip, AnimationMixer, Bone, Group, Quaternion, QuaternionKeyframeTrack, Skeleton, Vector3, VectorKeyframeTrack } from 'three';
-import { knuckleFrame, retargetFirstPersonArms, type ArmSide } from '../src/retarget/first-person-arms.js';
+import { knuckleFrame, retargetFirstPersonArms, supportPalmFromClip, type ArmSide } from '../src/retarget/first-person-arms.js';
 
 /** Arms of a given size, facing `forward` (1 is +Z, -1 is -Z), each joint's own axes turned by `twist`. */
 function arms(forward: 1 | -1, scale: number, hand: number, twist: Quaternion) {
@@ -142,6 +142,49 @@ describe('retargetFirstPersonArms', () => {
       expect(seated.offset.distanceTo(idle.offset)).toBeLessThan(0.0001);
       expect(seated.curl).toBeCloseTo(idle.curl, 4);
     }
+  });
+
+  it('plays the fitted finger pose exactly in the reference clip when a palm bone sits between wrist and finger', () => {
+    const source = arms(1, 1, 1, new Quaternion());
+    const target = arms(1, 1.1, 0.9, new Quaternion());
+    const palm = new Bone();
+    palm.name = 'index_metacarpal_r';
+    palm.quaternion.setFromAxisAngle(new Vector3(0.3, 1, 0.2).normalize(), 0.4);
+    target.skeleton.getBoneByName('hand_r')!.add(palm);
+    palm.attach(target.skeleton.getBoneByName('index_01_r')!);
+    target.root.updateMatrixWorld(true);
+    target.skeleton = new Skeleton([...target.skeleton.bones, palm]);
+    const still = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 0.5).toArray();
+    const idle = new AnimationClip('Idle', 1, [new QuaternionKeyframeTrack('index_01_r.quaternion', [0, 1], [...still, ...still])]);
+    const fitted = new Quaternion().setFromAxisAngle(new Vector3(1, 0.2, 0).normalize(), 0.9);
+    const result = retargetFirstPersonArms(source.root, source.skeleton, [idle], target.skeleton, {
+      sourceForward: '+Z', targetEye: [0, 0, 0], fps: 30,
+      weapon: {
+        sourceSocket: { position: [0, 0.02, 0.09], quaternion: [0, 0, 0, 1] }, referenceClip: idle,
+        grip: {
+          schema: 'asset-studio.grip/1', side: 'R', handBone: 'hand_r', recipe: 'sword',
+          handLocal: { position: [0.03, -0.02, 0.06], quaternion: [0, 0.6, 0, 0.8] },
+          palmFrame: { gripOffset: [0, 0, 0], gripRotationDeg: [0, 0, 0], offHandSocket: [0, 0, 0], tipOffset: [0, 0, 0] },
+          controls: {}, fit: { score: 100, touchingCount: 5, missedFingers: [], maxPenetrationMm: 0, repairsTried: 0 },
+          fingerQuaternions: { index_01_r: fitted.toArray() as [number, number, number, number] },
+        },
+      },
+    });
+    const track = result.clips[0]!.tracks.find((t) => t.name === 'index_01_r.quaternion')!;
+    expect(new Quaternion().fromArray(track.values).angleTo(fitted)).toBeLessThan(0.002);
+  });
+
+  it('reads which side of the weapon the other palm is on from a clip', () => {
+    const source = arms(1, 1, 1, new Quaternion());
+    const idle = new AnimationClip('Idle', 1, []);
+    const socket = { position: [0, 0, 0] as [number, number, number], quaternion: [0, 0, 0, 1] as [number, number, number, number] };
+    const a = supportPalmFromClip(source.root, source.skeleton, idle, socket, 'R');
+    // Turning the weapon in the hand turns the answer the other way, because it is in the weapon's space.
+    const turn = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2);
+    const b = supportPalmFromClip(source.root, source.skeleton, idle, { ...socket, quaternion: turn.toArray() as typeof socket.quaternion }, 'R');
+    expect(new Vector3(...b.normal).applyQuaternion(turn).distanceTo(new Vector3(...a.normal))).toBeLessThan(1e-6);
+    expect(new Vector3(...a.normal).dot(new Vector3(...a.up))).toBeCloseTo(0, 6);
+    expect(new Vector3(...a.normal).length()).toBeCloseTo(1, 6);
   });
 
   it('keeps knuckles, hand frames, finger and forearm directions in the view whatever the proportions and joint axes', async () => {

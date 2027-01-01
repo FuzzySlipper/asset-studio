@@ -330,6 +330,19 @@ func parseFloatList(s string) ([]float64, error) {
 	return out, nil
 }
 
+// holdsAuthoredJSON reports whether path is a spec, weapon rig or other document with a schema. A picture's
+// sidecar must not replace one that happens to share its name.
+func holdsAuthoredJSON(path string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Schema string `json:"schema"`
+	}
+	return json.Unmarshal(raw, &doc) == nil && doc.Schema != ""
+}
+
 func runMotionPreview(args []string) error {
 	takes := map[string]bool{
 		"--out": true, "-out": true,
@@ -1212,6 +1225,9 @@ func runMotionPreview(args []string) error {
 	}
 
 	sidecarPath := strings.TrimSuffix(outAbs, filepath.Ext(outAbs)) + ".json"
+	if holdsAuthoredJSON(sidecarPath) {
+		sidecarPath = strings.TrimSuffix(outAbs, filepath.Ext(outAbs)) + ".preview.json"
+	}
 	out := motionPreviewOutput{
 		OK:         true,
 		Out:        outAbs,

@@ -732,10 +732,14 @@ export class MotionFpsLab {
 
     const manual = this.pickPointLocal || this.seatFlip || this.seatPitchDeg || this.seatRollDeg ||
       this.seatDepthMm || this.seatStopRule !== 'auto' || Object.keys(this.fingerTweaks).length;
+    // Hints and nudges still end in the surface fit. Only hand-set finger angles replace it, and only a depth or
+    // pitch nudge holds the wrist where it was put: the fit would undo those.
+    const ownFingers = Object.keys(this.fingerTweaks).length > 0;
     const source = this.mountFit?.source;
     const res = solveContactDrivenGrip(human.root, human.skeleton.skeleton, side, propObj, {
       weaponScale: socketScale(this.explicitSocket ?? this.activeWeaponRig?.socket),
-      refineSurface: autoSeat && !manual,
+      refineSurface: autoSeat && !ownFingers,
+      lockWrist: Boolean(this.seatDepthMm || this.seatPitchDeg),
       seedMount: autoSeat && !manual && source?.side === side && source.recipe === this.gripRecipeId &&
         'palmFrame' in source ? source.palmFrame : undefined,
       recipe: this.gripRecipeId,

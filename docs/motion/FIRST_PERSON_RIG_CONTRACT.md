@@ -68,6 +68,8 @@ The root of a clip is the camera it was **solved for**, including any eye offset
 
 GNM and MPFB hands are turned 98-136° from UE5 hands. A hand socket or finger pose made on one kind is wrong on the other. `motion grip` now measures the hand it solves on and writes `"handAxes": "ue5"` when it has UE5 axes; `bake`, `validate` and the FPS Lab convert those when they solve on another body. A weapon rig without the field is read in the solving body's own hand, as before.
 
+UE5 hands also have a palm bone between the wrist and each finger. Until 2026-12-31 `motion grip` ignored it when saving, which turned the fingers by 5-25° on every UE5 or MetaHuman body, first and third person. **Solve grips made on those bodies before then again.** Grips on GNM and MPFB bodies with their own rigs are not affected.
+
 ## What was left out
 
 - **Corrective joints.** MetaHuman has 105 a side for the arm and hand. Measured on seven starter clips from the camera, leaving them out moves visible skin by a median of about 1 mm or less, and by at most 5.6 mm at the 98th percentile. They exist only on MetaHuman, and would be wrong whenever a game adjusts the arms at runtime.

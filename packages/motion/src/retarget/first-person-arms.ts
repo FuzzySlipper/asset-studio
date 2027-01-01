@@ -20,6 +20,7 @@ import { keepKeys } from './keep-keys.js';
 import { AnimationClip, Matrix4, Quaternion, QuaternionKeyframeTrack, Vector3, VectorKeyframeTrack } from 'three';
 import type { GripSocketExport, WeaponOffHandGrip } from '../authoring/grip-solver.js';
 import type { SocketLocalTransform } from '../authoring/weapon-rig.js';
+import { palmFrameFromJoints } from '../authoring/fps.js';
 import type { KeyframeTrack, Object3D, Skeleton } from 'three';
 import { AnimationMixer } from 'three';
 
@@ -366,6 +367,27 @@ function rigidSocket(socket: SocketLocalTransform) {
   return transform({ p: new Vector3(...socket.position), q: new Quaternion(...socket.quaternion).normalize() });
 }
 
+/**
+ * Which side of the weapon the other hand's palm is on in `clip`'s first frame, in the weapon's own space: `normal` out of
+ * the handle into the palm, `up` towards the index finger. For a weapon whose `parts.offHand` does not say.
+ */
+export function supportPalmFromClip(
+  sourceRoot: Object3D, source: Skeleton, clip: AnimationClip, socket: SocketLocalTransform, side: 'L' | 'R',
+): { normal: [number, number, number]; up: [number, number, number] } {
+  const mixer = new AnimationMixer(sourceRoot);
+  const action = mixer.clipAction(clip).play();
+  mixer.update(0);
+  sourceRoot.updateMatrixWorld(true);
+  const pose = currentPose(source);
+  action.stop();
+  mixer.uncacheClip(clip);
+  const other = side === 'R' ? 'l' : 'r';
+  const palm = palmFrameFromJoints((joint) => pose.get(`${joint}_${other}`)!.p, side === 'R' ? 'L' : 'R');
+  const weapon = pose.get('hand_' + side.toLowerCase())!.q.clone().multiply(new Quaternion(...socket.quaternion).normalize()).invert();
+  const inWeapon = (v: Vector3) => v.clone().applyQuaternion(weapon).toArray() as [number, number, number];
+  return { normal: inWeapon(palm.xAxis.clone().multiplyScalar(other === 'l' ? 1 : -1)), up: inWeapon(palm.yAxis) };
+}
+
 function smoothStep(a: number, b: number, value: number): number {
   const t = Math.max(0, Math.min(1, (value - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -418,7 +440,7 @@ function fingerOpening(name: string, t: number): number {
 /** Move the arm behind the weapon so switching hands leaves the authored weapon path intact.
  * Add each animated finger's change from the ready pose to its new resting rotation.
  */
-function fitWeapon(weapon: NonNullable<FirstPersonRetargetOptions['weapon']>, ready: Pose, sourceReady: Pose, rest: Pose) {
+function fitWeapon(weapon: NonNullable<FirstPersonRetargetOptions['weapon']>, ready: Pose, sourceReady: Pose, rest: Pose, parents: ReadonlyMap<string, string | null>) {
   const { grip } = weapon;
   const hand = (side: string) => 'hand_' + side.toLowerCase();
   const socket = rigidSocket(weapon.sourceSocket);
@@ -435,10 +457,13 @@ function fitWeapon(weapon: NonNullable<FirstPersonRetargetOptions['weapon']>, re
       if (!joint) continue;
       const parent = name.includes('_01_') ? wrist : name.replace('_02_', '_01_').replace('_03_', '_02_');
       if (!ready.has(parent)) continue;
-      const local = ready.get(parent)!.q.clone().invert().multiply(joint.q);
+      // A palm bone between the wrist and the finger stays at rest in the hand.
+      const direct = parents.get(name) ?? parent;
+      const between = rest.get(parent)!.q.clone().invert().multiply(rest.get(direct)!.q);
+      const local = ready.get(parent)!.q.clone().multiply(between).invert().multiply(joint.q);
       fingers.set(name, new Quaternion(...value).normalize().multiply(local.invert()));
       if (hold === grip.support && weapon.supportRelease) {
-        open.set(name, rest.get(parent)!.q.clone().invert().multiply(rest.get(name)!.q));
+        open.set(name, rest.get(direct)!.q.clone().invert().multiply(rest.get(name)!.q));
       }
     }
     return { side, wrist, inverse, fingers, open, ref, support: hold !== grip };
@@ -554,7 +579,7 @@ export function retargetFirstPersonArms(
     sourceRoot.updateMatrixWorld(true);
     const posed = currentPose(source);
     mapper.restore(posed);
-    fit = fitWeapon(options.weapon, mapper.map(posed).pose, posed, rest);
+    fit = fitWeapon(options.weapon, mapper.map(posed).pose, posed, rest, parents);
     action.stop();
     mixer.uncacheClip(ready);
   }
