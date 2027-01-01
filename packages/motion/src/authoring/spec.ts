@@ -3,7 +3,7 @@
  * A spec starts from a stance and stacks layers of keyframed tracks and primitives. Every frame is
  * resolved through the control rig, so ranges and couplings always apply.
  */
-import type { ControlRig, ClampReport } from './control-rig.js';
+import type { ControlRig, ClampReport, SpecRig } from './control-rig.js';
 import type { SolvedHandGripPose } from './grip-solver.js';
 import type { ControlProfile, ControlValues, PrimitiveTemplate, PrimitiveValue, Side } from './types.js';
 import { sampleFlowKeys } from './weapon-curve.js';
@@ -462,7 +462,7 @@ function smoothstep(e0: number, e1: number, x: number): number {
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** Validate structure and compile a spec into channels. Problems are returned, never thrown. */
-export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion {
+export function compileMotion(spec: MotionSpec, rig: SpecRig): CompiledMotion {
   const profile = rig.profile;
   const errors: string[] = [];
   const warnings: string[] = [];

@@ -2,11 +2,13 @@ export * from './types.js';
 export { expandProfile, lookupTable, mirrorAxisToken } from './profile.js';
 export {
   createControlRig,
+  createSpecRig,
   decomposeOrdered,
   twistAngle,
   type ClampReport,
   type ControlRig,
   type ControlRigOptions,
+  type SpecRig,
   type ProfileDescription,
 } from './control-rig.js';
 export { PARAHUMAN_MPFB_123_V1 } from './profiles/parahuman-mpfb-123-v1.js';
@@ -15,6 +17,7 @@ export * from './collision.js';
 export * from './run.js';
 export * from './weapon-track.js';
 export * from './weapon-keys.js';
+export * from './arms-clip.js';
 export * from './preview.js';
 export * from './extract.js';
 export * from './fps.js';

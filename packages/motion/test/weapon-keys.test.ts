@@ -208,7 +208,7 @@ describe.skipIf(!hasPacks)('weapon keys on a rig', () => {
     const l = layer({
       ease: 'linear',
       keys: [
-        { t: 0, pos: [0, 0, 0.4], ...own([1, 0, 0], 'a') },
+        { t: 0, pos: [0, 0, 0.4], ...own([1, 0, 0], 'a'), ...({ idle: true } as object) },
         { t: 0.4, pos: [10, 0, 0.4], speed: 2, ...own([0, 1, 0], 'b') },
       ],
     });

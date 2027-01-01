@@ -6,6 +6,7 @@ export * from './prefab-editor.js';
 export * from './attachment-editor.js';
 export * from './fx-editor.js';
 export * from './motion-editor.js';
+export * from './motion-arms-session.js';
 export * from './motion-cloth-lab.js';
 export * from './motion-fps-lab.js';
 export * from './motion-workspace.js';

@@ -560,7 +560,34 @@ Open a clip that has a `weaponIk` layer, on a Parahuman, and go to **Weapon Keys
 
 `rollDeg` tips the weapon's top to the player's **left** when positive. The `roll` in the picture's bottom bar is measured the other way.
 
-Fields the Studio does not know (rusty-dagger's `forearm`) are kept, and blended onto new keys, but do not show in the preview.
+Fields the Studio does not know are kept, and blended onto new keys, but do not show in the preview. On a project's own arms, `forearm` does.
+
+### Editing clips on a project's own arms
+A game's clips can also be edited on the arms that ship, in a project tab. rusty-dagger's does this. Pick a clip that has a spec, and **Weapon Keys** opens on it. An unedited clip plays exactly as it was baked. After an edit the weapon goes where the changed keys put it, and the arms follow.
+
+- The edited view follows the keys. Between them the next bake can land a few centimetres off it, and up to about 10 cm in the fastest swings, because the bake finds its own way from key to key. After **Save** the arms show the new bake.
+- **Elbow right** and **Elbow down** set a key's `forearm` (`offForearm` for the other hand), which decides how much sleeve shows. The panel says when the forearm gives way to keep the wrist in range.
+- Everything the bake would not read is left out: layers, rolls, leading parts and support hand switches.
+- Edits that are not saved stay with the tab when you look at another clip or other arms, and the clip list marks them. They are gone when the page is reloaded.
+
+For a project to offer it, the arms need `fp-view-68` joint names. Its plugin gives each clip an item, and two functions that read and write specs:
+
+```js
+animations: {
+  items: [{
+    id: 'Sword_Cut', kind: 'embedded', clipName: 'Sword_Cut',
+    weaponId: 'sword', sharedWith: ['sword', 'katana'],         // picking the clip leaves any of these in the hand
+    edit: { weaponRig: 'rigs/sword.weapon-rig.json', wrist: { flexion: 80, extension: 75, radial: 35, ulnar: 50 } },
+  }],
+  clipSpecs: {
+    open: async (item) => spec,           // the spec it was baked from, every key filled in
+    save: async (item, spec) => {},       // write it and bake it into the character's GLB, or throw
+    keyNote: (key) => undefined,          // something to know about a key before changing it
+  },
+}
+```
+
+A layer's `posAt` names the part of the weapon rig that its keys' `pos` places, in place of `aim.origin`. Give a weapon `autoGrip: false` when its rig already holds the game's own hold. Without it, a rig with a primary grip is fitted to the hand again, and the weapon no longer sits where the keys say.
 
 ### Creating a Project-Specific FPS Studio Tab (`ctx.mountMotionWorkspace`)
 Any game repo can add a preconfigured sidebar tab to Asset Studio Hub (already loaded with its character, weapon dropdown + `weapon-rig/1` sidecars, animation clip list, `+ Template…` Jam Bar, and FPS Lab) in ~25 lines using a Studio plugin (`studio-plugins/fps-anim.mjs` registered in `asset-studio.json`):

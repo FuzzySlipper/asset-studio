@@ -1,0 +1,175 @@
+import { AnimationClip, AnimationMixer, type Bone, Euler, Group, Quaternion, QuaternionKeyframeTrack, Skeleton, Vector3 } from 'three';
+import { describe, expect, it } from 'vitest';
+import {
+  ArmsClip,
+  buildCanonicalUe5Skeleton,
+  createSpecRig,
+  isWeaponIkLayer,
+  loadControlProfile,
+  matchWeaponKeys,
+  offsetWeaponKeys,
+  putWeaponKey,
+  retimeWeaponKey,
+  sampleWeaponLayer,
+  type MotionSpec,
+  type WeaponIkKey,
+  type WeaponIkLayer,
+  type WeaponRigSpec,
+} from '../src/index.js';
+
+const rig = createSpecRig(loadControlProfile('parahuman-mpfb-123-v1'));
+const WEAPON = {
+  schema: 'asset-studio.weapon-rig/1',
+  id: 'blade',
+  weapon: 'blade.glb',
+  recipe: 'sword',
+  side: 'R',
+  handAxes: 'ue5',
+  socket: { position: [-0.025, -0.025, -0.04], quaternion: [-0.6675, 0.7038, -0.0944, 0.224], scale: 0.8 },
+  aim: { origin: [0, 0, 0], axis: [0, 0, -1], up: [0, 1, 0], muzzle: [0, 0, -1] },
+  parts: { custom: { hand: { point: [0, 0, 0.3] } } },
+} as unknown as WeaponRigSpec;
+
+const key = (t: number, right: number, aimUp: number, more: object = {}) =>
+  ({ t, pos: [right, -20, 0.45], aim: [-10, aimUp], edgeDir: [-0.5, 0, 0.85], forearm: [0.3, -0.6, -0.7], ...more }) as WeaponIkKey;
+const specOf = (layer: Partial<WeaponIkLayer>): MotionSpec => ({
+  schema: 'motion-spec/1',
+  rig: 'parahuman-mpfb-123-v1',
+  name: 'Cut',
+  duration: 1,
+  stance: 'relaxed',
+  layers: [{ weaponIk: 'R', mode: 'set', curve: 'eased', leadWith: 'cuttingEdge', keys: [key(0, 20, 50), key(0.4, 5, 20), key(1, 20, 50)], ...layer } as WeaponIkLayer],
+});
+const layerOf = (spec: MotionSpec) => spec.layers.find(isWeaponIkLayer)!;
+const withLayer = (spec: MotionSpec, layer: WeaponIkLayer): MotionSpec => ({ ...spec, layers: [layer] });
+
+/** Arms in a model that stands somewhere else in the scene, with a clip that swings the right one unless `still`. */
+function arms(spec: MotionSpec, still = false) {
+  const built = buildCanonicalUe5Skeleton('fp-view-68');
+  const root = new Group();
+  root.position.set(0.3, 1.4, -0.2);
+  root.rotation.y = 0.5;
+  root.add(built.root);
+  root.updateMatrixWorld(true);
+  const bones = new Map<string, Bone>(built.skeleton.bones.map((b) => [b.name, b]));
+  const track = (name: string, turns: Array<[number, number, number]>) =>
+    new QuaternionKeyframeTrack(`${name}.quaternion`, [0, 0.4, 1], turns.flatMap((t) => bones.get(name)!.quaternion.clone().multiply(new Quaternion().setFromEuler(new Euler(...t))).toArray()));
+  const clip = new AnimationClip('Cut', 1, still
+    ? [track('upperarm_r', [[0, 0, 0], [0, 0, 0], [0, 0, 0]])]
+    : [track('upperarm_r', [[0, 0, 0], [0.3, 0.5, 0.1], [0, 0, 0]]), track('lowerarm_r', [[0, 0, 0], [0, 0, 0.6], [0, 0, 0]])]);
+  const skeleton = built.skeleton as Skeleton;
+  return { root, skeleton, bones, clip, view: new ArmsClip({ root, skeleton, clip, spec, rig, weaponRig: WEAPON }) };
+}
+const at = (b: Bone) => b.getWorldPosition(new Vector3());
+const mm = (a: Vector3, b: Vector3) => a.distanceTo(b) * 1000;
+
+describe('editing weapon keys on arms that play a baked clip', () => {
+  it('shows the bake itself until something changes', () => {
+    const spec = specOf({});
+    const { root, clip, bones, view } = arms(spec);
+    for (const t of [0, 0.17, 0.4, 0.83, 1]) {
+      view.pose(structuredClone(spec), t);
+      const shown = [...bones.values()].map((b) => b.quaternion.clone());
+      const mixer = new AnimationMixer(root);
+      mixer.clipAction(clip).play().time = t === 1 ? 0.999999 : t;
+      mixer.update(0);
+      [...bones.values()].forEach((b, i) => expect(b.quaternion.angleTo(shown[i])).toBeLessThan(1e-3));
+    }
+  });
+
+  it('moves the weapon by what a key changed, and leaves the other keys alone', () => {
+    const spec = specOf({});
+    const { view, bones } = arms(spec);
+    const edited = withLayer(spec, offsetWeaponKeys(layerOf(spec), [1], { pos: [6, 5, 0.02], aim: [4, -8] }));
+    const look = (s: MotionSpec, t: number) => {
+      view.pose(s, t);
+      return view.weaponNow();
+    };
+    for (const t of [0, 1]) expect(mm(look(edited, t).position, look(spec, t).position)).toBeLessThan(0.01);
+    const moved = look(edited, 0.4).position.sub(look(spec, 0.4).position);
+    const asked = view.weaponAsked(edited, 0.4)!.position.sub(view.weaponAsked(spec, 0.4)!.position);
+    expect(asked.length()).toBeGreaterThan(0.04);
+    expect(mm(moved, asked)).toBeLessThan(0.01);
+
+    // The arm keeps its lengths, and stays joined to the hand that moved.
+    const lengths = () => [at(bones.get('upperarm_r')!).distanceTo(at(bones.get('lowerarm_r')!)), at(bones.get('lowerarm_r')!).distanceTo(at(bones.get('hand_r')!))];
+    view.pose(spec, 0.4);
+    const before = lengths();
+    view.pose(edited, 0.4);
+    lengths().forEach((v, i) => expect(v).toBeCloseTo(before[i], 6));
+  });
+
+  it('takes the swing along when a key is retimed', () => {
+    const spec = specOf({});
+    const { view, bones } = arms(spec);
+    view.pose(spec, 0.4);
+    const was = at(bones.get('hand_r')!);
+    view.pose(withLayer(spec, retimeWeaponKey(layerOf(spec), 1, 0.6, 1)), 0.6);
+    expect(mm(at(bones.get('hand_r')!), was)).toBeLessThan(0.01);
+  });
+
+  it('puts the weapon right on a new key', () => {
+    const spec = specOf({});
+    const { view } = arms(spec);
+    const edited = withLayer(spec, putWeaponKey(layerOf(spec), sampleWeaponLayer(layerOf(spec), 0.2, rig, spec)).layer);
+    view.pose(edited, 0.2);
+    const now = view.weaponNow();
+    const asked = view.weaponAsked(edited, 0.2)!;
+    expect(mm(now.position, asked.position)).toBeLessThan(0.01);
+    expect(now.quaternion.angleTo(asked.quaternion)).toBeLessThan(1e-3);
+  });
+
+  it('keeps a support hand on the weapon, and a free one where the clip has it', () => {
+    for (const lockOffHand of [true, false]) {
+      const spec = specOf({ lockOffHand });
+      const { root, view, bones } = arms(spec, true);
+      const inWeapon = () => {
+        const { position, quaternion } = view.weaponNow();
+        return at(bones.get('hand_l')!).applyMatrix4(root.matrixWorld.clone().invert()).sub(position).applyQuaternion(quaternion.invert());
+      };
+      view.pose(spec, 0.4);
+      const [held, hand] = [inWeapon(), at(bones.get('hand_l')!)];
+      view.pose(withLayer(spec, offsetWeaponKeys(layerOf(spec), [1], { pos: [8, 0, 0], aim: [0, 10] })), 0.4);
+      if (lockOffHand) expect(mm(inWeapon(), held)).toBeLessThan(0.01);
+      else expect(mm(at(bones.get('hand_l')!), hand)).toBeLessThan(0.01);
+    }
+  });
+
+  it('turns a weapon about the part its layer keys with posAt', () => {
+    const spec = specOf({ posAt: 'hand' } as object);
+    const { view } = arms(spec, true);
+    const grip = (s: MotionSpec) => {
+      view.pose(s, 0.4);
+      const { position, quaternion } = view.weaponNow();
+      return new Vector3(0, 0, 0.3 * 0.8).applyQuaternion(quaternion).add(position);
+    };
+    const aimed = withLayer(spec, offsetWeaponKeys(layerOf(spec), [1], { aim: [0, 30] }));
+    const asked = view.weaponAsked(aimed, 0.4)!;
+    expect(mm(asked.position, view.weaponAsked(spec, 0.4)!.position)).toBeGreaterThan(50);
+    expect(mm(grip(aimed), grip(spec))).toBeLessThan(0.01 + mm(view.weaponNow().position, asked.position));
+  });
+
+  it('gives the forearm way before the wrist bends too far', () => {
+    const spec = specOf({});
+    const { view } = arms(spec);
+    const forward = withLayer(spec, { ...layerOf(spec), keys: layerOf(spec).keys.map((k, i) => (i === 1 ? ({ ...k, forearm: [0, 0, 1] } as WeaponIkKey) : k)) });
+    expect(view.pose(forward, 0.4).forearmGaveDeg).toBeGreaterThan(20);
+  });
+
+  it('says what is wrong with a spec it cannot show', () => {
+    const spec = specOf({});
+    const { view } = arms(spec);
+    expect(() => view.pose(withLayer(spec, { ...layerOf(spec), curve: 'wavy' } as unknown as WeaponIkLayer), 0)).toThrow(/curve/);
+  });
+});
+
+describe('matchWeaponKeys', () => {
+  const keys = [key(0, 20, 50), key(0.4, 5, 20), key(1, 20, 50)];
+  it('knows retimed, changed, added and removed keys', () => {
+    expect(matchWeaponKeys(keys, keys)).toEqual([0, 1, 2]);
+    expect(matchWeaponKeys([keys[0], { ...keys[1], t: 0.55 }, keys[2]], keys)).toEqual([0, 1, 2]);
+    expect(matchWeaponKeys([keys[0], key(0.4, 30, 0), keys[2]], keys)).toEqual([0, 1, 2]);
+    expect(matchWeaponKeys([keys[0], key(0.2, 12, 35), keys[1], keys[2]], keys)).toEqual([0, -1, 1, 2]);
+    expect(matchWeaponKeys([keys[0], keys[2]], keys)).toEqual([0, 2]);
+  });
+});

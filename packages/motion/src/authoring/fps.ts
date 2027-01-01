@@ -1601,42 +1601,23 @@ function atSocketScale<
 }
 
 /**
- * "Author the weapon, not the hands": places a weapon's `aim.origin` at camera-space
- * `[bearingRightDeg, bearingUpDeg, reachM]`, aims its `aim.axis` at the crosshair (or explicit
- * `[yawDeg, pitchDeg, rollDeg]`), mathematically inverts the game's `hand` socket transform (plus
- * any target-GLB rest-pose bridge), and solves range-limited 6-DOF arm+wrist controls (plus
- * optional 6-DOF off-hand socket lock).
+ * Where a weapon goes for a camera-space target: its `aim.origin` at the target's `pos`, turned as the target says.
+ * `aimFrame` and `weaponRig` are in the weapon's size in the hand (see `scaleWeaponGeometry`).
  */
-export function solveWeaponInCameraSpace(
-  rig: ControlRig,
+export function weaponPoseAtTarget(
   target: EvaluatedWeaponIkTarget,
-  baseValues: ControlValues,
-  rawOptions: SolveWeaponCameraSpaceOptions = {},
-): SolveWeaponCameraSpaceResult {
-  const options = atSocketScale(rawOptions);
-  const side = target.side;
-  const s = side === 'L' ? 'l' : 'r';
+  eye: Vector3,
+  options: {
+    camera?: Partial<FpsCameraConfig>;
+    aimFrame: WeaponAimFrame;
+    weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec;
+    aimDistanceM?: number;
+  },
+): { origin: Vector3; quaternion: Quaternion; aimDir: Vector3; aimUp: Vector3 } {
   const cam = defaultFpsCameraConfig(options.camera);
   const { forward, up, right } = fpsCameraBasis(cam);
-  const aimFrame = options.aimFrame ?? defaultWeaponAimFrame('rifle');
+  const aimFrame = options.aimFrame;
   const aimDist = options.aimDistanceM ?? 50;
-
-  // Resolve donor rest hand quaternion & shoulder geometry once (saving current rig pose first)
-  rig.reset();
-  const donorHandBone = rig.bones.find((b) => b.name === `hand_${s}`);
-  const donorHandRestQuat = donorHandBone ? donorHandBone.getWorldQuaternion(new Quaternion()) : new Quaternion();
-  const donorShoulderRest = rig.restBonePosition(`upperarm_${s}`);
-  const donorArmLen =
-    donorShoulderRest.distanceTo(rig.restBonePosition(`lowerarm_${s}`)) +
-    rig.restBonePosition(`lowerarm_${s}`).distanceTo(rig.restBonePosition(`hand_${s}`));
-  const donorPalmRest = computeLivePalmFrame(rig, side);
-
-  const eyeBase = options.rigBridge?.eyeAnchorRest ?? options.eyeAnchorRest;
-  const eye = eyeBase
-    ? resolveFpsEyePositionFromBase(eyeBase, cam)
-    : computeFpsEyePosition(rig, cam);
-
-  // 1. Desired weapon origin & aim orientation in camera/target world space
   const aimOriginTargetW = cameraBearingToModelPoint(eye, target.pos[0], target.pos[1], target.pos[2], cam);
 
   let desiredAimDir: Vector3;
@@ -1693,6 +1674,51 @@ export function solveWeaponInCameraSpace(
   const weaponOriginWorld = aimOriginTargetW
     .clone()
     .sub(new Vector3(...aimFrame.origin).applyQuaternion(qWeaponWorld));
+  return { origin: weaponOriginWorld, quaternion: qWeaponWorld, aimDir: desiredAimDir, aimUp: desiredAimUp };
+}
+
+/**
+ * "Author the weapon, not the hands": places a weapon's `aim.origin` at camera-space
+ * `[bearingRightDeg, bearingUpDeg, reachM]`, aims its `aim.axis` at the crosshair (or explicit
+ * `[yawDeg, pitchDeg, rollDeg]`), mathematically inverts the game's `hand` socket transform (plus
+ * any target-GLB rest-pose bridge), and solves range-limited 6-DOF arm+wrist controls (plus
+ * optional 6-DOF off-hand socket lock).
+ */
+export function solveWeaponInCameraSpace(
+  rig: ControlRig,
+  target: EvaluatedWeaponIkTarget,
+  baseValues: ControlValues,
+  rawOptions: SolveWeaponCameraSpaceOptions = {},
+): SolveWeaponCameraSpaceResult {
+  const options = atSocketScale(rawOptions);
+  const side = target.side;
+  const s = side === 'L' ? 'l' : 'r';
+  const cam = defaultFpsCameraConfig(options.camera);
+  const aimFrame = options.aimFrame ?? defaultWeaponAimFrame('rifle');
+  const aimDist = options.aimDistanceM ?? 50;
+
+  // Resolve donor rest hand quaternion & shoulder geometry once (saving current rig pose first)
+  rig.reset();
+  const donorHandBone = rig.bones.find((b) => b.name === `hand_${s}`);
+  const donorHandRestQuat = donorHandBone ? donorHandBone.getWorldQuaternion(new Quaternion()) : new Quaternion();
+  const donorShoulderRest = rig.restBonePosition(`upperarm_${s}`);
+  const donorArmLen =
+    donorShoulderRest.distanceTo(rig.restBonePosition(`lowerarm_${s}`)) +
+    rig.restBonePosition(`lowerarm_${s}`).distanceTo(rig.restBonePosition(`hand_${s}`));
+  const donorPalmRest = computeLivePalmFrame(rig, side);
+
+  const eyeBase = options.rigBridge?.eyeAnchorRest ?? options.eyeAnchorRest;
+  const eye = eyeBase
+    ? resolveFpsEyePositionFromBase(eyeBase, cam)
+    : computeFpsEyePosition(rig, cam);
+
+  // 1. Desired weapon origin & aim orientation in camera/target world space
+  const {
+    origin: weaponOriginWorld,
+    quaternion: qWeaponWorld,
+    aimDir: desiredAimDir,
+    aimUp: desiredAimUp,
+  } = weaponPoseAtTarget(target, eye, { camera: cam, aimFrame, weaponRig: options.weaponRig, aimDistanceM: aimDist });
 
   // 2. Invert the hand->weapon socket transform (bridged to target GLB hand rest frame when present)
   let sockPos: Vector3;

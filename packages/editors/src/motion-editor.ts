@@ -55,6 +55,7 @@ import {
   MotionClothLab,
   renderClothLabPanel,
 } from './motion-cloth-lab.js';
+import { ArmsSpecSession, type ClipSpecSource } from './motion-arms-session.js';
 import { MotionFpsLab, type FpsViewportMode, type LoadWeaponOptions } from './motion-fps-lab.js';
 import { buildParahumanFromRecipe, type ParahumanRecipeInput, type RecipeOverlays } from './parahuman-recipe-loader.js';
 
@@ -128,6 +129,11 @@ export interface MotionEditorHandle extends ViewportHandle {
   loadWeapon(url: string | null, options?: LoadWeaponOptions): Promise<void>;
   /** Select and play an already-loaded clip by id or name (case-insensitive). Returns true if found. */
   selectClip(nameOrId: string): boolean;
+  /**
+   * Let the FPS Lab edit the spec behind a clip of the imported arms, on those arms. It selects the clip. Returns false
+   * when there is no such clip, or a Parahuman is loaded.
+   */
+  openClipSpec(clipName: string, source: ClipSpecSource): boolean;
   /** Start or pause active clip playback. */
   setPlaying(playing: boolean): void;
   /** Show or hide the 3D bone skeleton overlay. */
@@ -231,6 +237,9 @@ export function mountMotionEditor(
   let mixer: THREE.AnimationMixer | null = null;
   let activeAction: THREE.AnimationAction | null = null;
   let isPlaying = true;
+  /** The spec of an imported model's clip, which the FPS Lab edits on that model. */
+  let armsSession: ArmsSpecSession | null = null;
+  const editedArms = () => (activeTab === 'fps' && !activeParahuman && armsSession?.clipId === activeClipId ? armsSession : null);
   let playbackSpeed = 1.0;
   let mirrorPlayback = false;
   let lastRetargetSummary = 'No external clips retargeted yet';
@@ -702,6 +711,14 @@ export function mountMotionEditor(
 
   function playActiveClip(): void {
     stopPlayback();
+    const arms = editedArms();
+    if (arms) {
+      arms.playbackRate = playbackSpeed;
+      arms.seek(0);
+      arms.setPlaying(isPlaying);
+      showArmsTime(arms);
+      return;
+    }
     if (!isSkinned || skinnedMeshes.length === 0) return;
     // Always restore clean rest pose first so bones not keyed by the new clip don't stay stuck
     restoreTargetRestPose();
@@ -724,6 +741,32 @@ export function mountMotionEditor(
     scrubberEl.max = String(Math.max(0.01, clipToPlay.duration));
     scrubberEl.value = '0';
     playPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
+  }
+
+  function showArmsTime(arms: ArmsSpecSession): void {
+    const length = arms.peekSpec().duration;
+    scrubberEl.max = String(Math.max(0.01, length));
+    scrubberEl.value = String(arms.getCurrentTime());
+    timeLabelEl.textContent = `${arms.getCurrentTime().toFixed(2)} / ${length.toFixed(2)}s`;
+    if (isPlaying !== arms.isPlaying()) {
+      isPlaying = arms.isPlaying();
+      notifyState();
+    }
+    playPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
+  }
+
+  /** Takes the clips of a model saved again with others of the same names, and answers one of them. */
+  async function reloadClips(url: string, name: string): Promise<THREE.AnimationClip> {
+    const loaded = await loadGlbAsset(url);
+    const fresh = new Map(loaded.animations.map((c) => [c.name, c]));
+    const wanted = fresh.get(name);
+    if (!wanted) throw new Error(`${url} has no clip ${name}`);
+    for (const entry of clips) {
+      const clip = entry.source === 'model' ? fresh.get(entry.name) : undefined;
+      if (clip) entry.clip = clip;
+    }
+    rootMotionCache.clear();
+    return wanted;
   }
 
   function enterRigEditMode(): void {
@@ -1445,8 +1488,10 @@ export function mountMotionEditor(
     if ((activeTab === 'author' || activeTab === 'fps') && tab !== activeTab) {
       authorPanel.stop();
     }
+    const leftArms = tab !== 'fps' && editedArms();
     activeTab = tab;
     syncTabButtons();
+    if (leftArms) playActiveClip();
 
     if (tab === 'weights') {
       if (!isSkinned) {
@@ -1475,7 +1520,7 @@ export function mountMotionEditor(
       clothLab.stop();
       gizmo.detach();
       gizmo.getHelper().visible = false;
-      if (!activeAction && clips.length > 0) {
+      if ((!activeAction || editedArms()) && clips.length > 0) {
         playActiveClip();
       }
     } else if (tab === 'cloth') {
@@ -1557,12 +1602,20 @@ export function mountMotionEditor(
   // Player controls
   playPauseBtn.onclick = () => {
     isPlaying = !isPlaying;
+    editedArms()?.setPlaying(isPlaying);
     playPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
     if (mixer) mixer.timeScale = isPlaying ? playbackSpeed : 0;
     notifyState();
   };
 
   scrubberEl.oninput = () => {
+    const arms = editedArms();
+    if (arms) {
+      const t = Number(scrubberEl.value);
+      fpsLab.weaponKeys.seek(t);
+      showArmsTime(arms);
+      return;
+    }
     if (!mixer || !activeAction) return;
     const t = Number(scrubberEl.value);
     activeAction.time = t;
@@ -1575,6 +1628,8 @@ export function mountMotionEditor(
 
   speedSelectEl.onchange = () => {
     playbackSpeed = Number(speedSelectEl.value) || 1;
+    const arms = editedArms();
+    if (arms) arms.playbackRate = playbackSpeed;
     if (mixer && isPlaying) mixer.timeScale = playbackSpeed;
   };
 
@@ -1649,10 +1704,10 @@ export function mountMotionEditor(
     getActiveModelRoot: () => activeArmature ?? (activeParahuman ? activeParahuman.root : null),
     getActiveSkeleton: () => activeSkeleton ?? (activeParahuman ? activeParahuman.skeleton.skeleton : null),
     getControlRig: () => authorPanel.getRig(),
-    getActiveSpec: () => authorPanel.getSpec(),
-    setActiveSpec: (spec) => authorPanel.replaceSpec(spec),
-    getSession: () => authorPanel,
-    getCurrentTime: () => authorPanel.getCurrentTime(),
+    getActiveSpec: () => (editedArms() ? structuredClone(editedArms()!.peekSpec()) : authorPanel.getSpec()),
+    setActiveSpec: (spec) => (editedArms() ?? authorPanel).replaceSpec(spec),
+    getSession: () => editedArms() ?? authorPanel,
+    getCurrentTime: () => (editedArms() ?? authorPanel).getCurrentTime(),
     applyAuthorControls: (patch, keyframe) => {
       authorPanel.applyControlPatch(patch, keyframe);
     },
@@ -1692,8 +1747,9 @@ export function mountMotionEditor(
     const r = viewportEl.getBoundingClientRect();
     return [ev.clientX - r.left, ev.clientY - r.top];
   };
+  const hasKeysToEdit = () => Boolean(activeParahuman || editedArms());
   const onWeaponKeyDown = (ev: PointerEvent) => {
-    if (activeTab !== 'fps' || !activeParahuman || fpsLab.pickHandleActive) return;
+    if (activeTab !== 'fps' || !hasKeysToEdit() || fpsLab.pickHandleActive) return;
     if (!fpsLab.weaponKeys.pointerDown(ev, ...inViewport(ev))) return;
     ev.stopImmediatePropagation();
     ev.preventDefault();
@@ -1701,7 +1757,7 @@ export function mountMotionEditor(
   const onWeaponKeyMove = (ev: PointerEvent) => fpsLab.weaponKeys.pointerMove(...inViewport(ev));
   const onWeaponKeyUp = () => fpsLab.weaponKeys.pointerUp();
   const onWeaponKeyWheel = (ev: WheelEvent) => {
-    if (activeTab !== 'fps' || !activeParahuman || !fpsLab.weaponKeys.wheel(ev, ...inViewport(ev))) return;
+    if (activeTab !== 'fps' || !hasKeysToEdit() || !fpsLab.weaponKeys.wheel(ev, ...inViewport(ev))) return;
     ev.stopImmediatePropagation();
     ev.preventDefault();
   };
@@ -1712,7 +1768,7 @@ export function mountMotionEditor(
   window.addEventListener('pointercancel', onWeaponKeyUp);
 
   const onSpecKeyDown = (ev: KeyboardEvent) => {
-    if ((activeTab !== 'author' && activeTab !== 'fps') || !activeParahuman || !viewportEl.offsetParent) return;
+    if ((activeTab !== 'author' && activeTab !== 'fps') || !hasKeysToEdit() || !viewportEl.offsetParent) return;
     const el = ev.target as HTMLElement | null;
     const typing = el instanceof HTMLInputElement ? el.type !== 'range' && el.type !== 'checkbox' : /^(TEXTAREA|SELECT)$/.test(el?.tagName ?? '');
     if (typing || el?.isContentEditable) return;
@@ -2553,6 +2609,10 @@ export function mountMotionEditor(
 
     if (activeTab === 'author' || (activeTab === 'fps' && activeParahuman)) {
       authorPanel.tick(dt);
+    } else if (editedArms()) {
+      const arms = editedArms()!;
+      arms.tick(dt);
+      if (document.activeElement !== scrubberEl || arms.isPlaying()) showArmsTime(arms);
     } else if (mixer && activeAction && isSkinned) {
       if (isPlaying) {
         mixer.update(dt);
@@ -2629,8 +2689,25 @@ export function mountMotionEditor(
       notifyState();
       return true;
     },
+    openClipSpec(clipName: string, source: ClipSpecSource) {
+      const entry = clips.find((c) => c.source === 'model' && c.name === clipName);
+      if (!entry || activeParahuman || !activeArmature || !activeSkeleton) return false;
+      stopPlayback();
+      armsSession = new ArmsSpecSession({
+        ...source,
+        clipId: entry.id,
+        root: activeArmature,
+        skeleton: activeSkeleton,
+        clip: entry.clip,
+        camera: fpsLab.cameraConfig,
+        reload: (url) => reloadClips(url, entry.name),
+        setStatus,
+      });
+      return this.selectClip(entry.id);
+    },
     setPlaying(playing: boolean) {
       isPlaying = Boolean(playing);
+      editedArms()?.setPlaying(isPlaying);
       if (mixer) {
         mixer.timeScale = isPlaying ? playbackSpeed : 0;
       }

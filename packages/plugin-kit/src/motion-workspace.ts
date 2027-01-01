@@ -25,6 +25,8 @@ export interface MotionWorkspaceWeapon {
   muzzleAxis?: string | [number, number, number];
   side?: 'L' | 'R';
   recipe?: string;
+  /** False keeps the hold in `weaponRig` as it is. Otherwise a rig with a primary grip is fitted to the character's hand. */
+  autoGrip?: boolean;
   defaultAnimation?: string;
   default?: boolean;
 }
@@ -37,6 +39,20 @@ export interface MotionWorkspaceAnimationItem {
   clipName?: string;
   spec?: Record<string, unknown>;
   weaponId?: string;
+  /** Other weapons that play it too: picking the clip leaves one of these in the hand. */
+  sharedWith?: string[];
+  /** For an `'embedded'` clip baked from a spec: the rig of the weapon it was made with, and how far a wrist may bend. */
+  edit?: { weaponRig: string | Record<string, unknown>; wrist?: { flexion?: number; extension?: number; radial?: number; ulnar?: number } };
+}
+
+/** How the plugin reads and writes the specs behind embedded clips, for items that have `edit`. */
+export interface MotionWorkspaceClipSpecs {
+  /** Answers the spec the clip was baked from, with every key filled in. */
+  open: (item: MotionWorkspaceAnimationItem) => Promise<Record<string, unknown>>;
+  /** Writes the edited spec and bakes it into the character's GLB. */
+  save: (item: MotionWorkspaceAnimationItem, spec: Record<string, unknown>) => Promise<void>;
+  /** Something to know about a key before changing it. */
+  keyNote?: (key: Record<string, unknown>) => string | undefined;
 }
 
 export interface MotionWorkspaceConfig {
@@ -66,6 +82,8 @@ export interface MotionWorkspaceConfig {
     embeddedPrefix?: string;
     default?: string;
     items?: MotionWorkspaceAnimationItem[];
+    /** Lets the FPS Lab edit the weapon keys of embedded clips on the character that plays them. */
+    clipSpecs?: MotionWorkspaceClipSpecs;
   };
   packsUrl?: string;
   parahumanPacksUrl?: string;

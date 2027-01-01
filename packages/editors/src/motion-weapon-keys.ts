@@ -55,8 +55,10 @@ export interface WeaponKeysHost {
 }
 
 type DragMode = 'move' | 'aim' | 'turn';
-type FieldId = 'right' | 'up' | 'reach' | 'yaw' | 'pitch' | 'roll' | 'edge' | 'elbowDrop' | 'offHandRollDeg' | `part:${string}`;
-type KeyField = 'pos' | 'aim' | 'rollDeg' | 'edgeDir' | 'elbowDrop' | 'offHandRollDeg' | 'partPhases';
+/** Keys of a project's own arms say which way each forearm runs, hand to elbow: [right, up, forward]. */
+type ArmField = 'forearm' | 'offForearm';
+type FieldId = 'right' | 'up' | 'reach' | 'yaw' | 'pitch' | 'roll' | 'edge' | 'elbowDrop' | 'offHandRollDeg' | `part:${string}` | `${ArmField}:${'out' | 'down'}`;
+type KeyField = 'pos' | 'aim' | 'rollDeg' | 'edgeDir' | 'elbowDrop' | 'offHandRollDeg' | 'partPhases' | ArmField;
 
 interface Field {
   id: FieldId;
@@ -69,6 +71,23 @@ interface Field {
   step: number;
   digits: number;
   unit: string;
+}
+
+function armWayOf(key: object, field: ArmField): [number, number, number] | null {
+  const way = (key as Record<string, unknown>)[field];
+  return Array.isArray(way) && way.length === 3 ? (way as [number, number, number]) : null;
+}
+
+/** A forearm's way as degrees right of straight back, and degrees down. */
+export function armWayAngles([x, y, z]: readonly [number, number, number]): [number, number] {
+  return [(Math.atan2(x, -z) * 180) / Math.PI, (Math.asin(clamp(-y / Math.hypot(x, y, z), -1, 1)) * 180) / Math.PI];
+}
+
+export function turnedArmWay(way: readonly [number, number, number], rightDeg: number, downDeg: number): [number, number, number] {
+  const [right, down] = armWayAngles(way);
+  const a = ((right + rightDeg) * Math.PI) / 180;
+  const b = (clamp(down + downDeg, -89, 89) * Math.PI) / 180;
+  return [Math.sin(a) * Math.cos(b), -Math.sin(b), -Math.cos(a) * Math.cos(b)].map((v) => Math.round(v * 1e3) / 1e3) as [number, number, number];
 }
 
 /** An edit in progress. Each step is worked out from where it started, so rounding never adds up. */
@@ -159,10 +178,10 @@ export class WeaponKeysPanel {
     const spec = this.session.peekSpec();
     let layer = cur.layer;
     const linked = linkedWeaponKeys(layer, keyIndex, Boolean(spec.loop), spec.duration);
-    const having = layer.keys.flatMap((k, i) => (k[field] !== undefined ? [i] : []));
+    const having = layer.keys.flatMap((k, i) => ((k as unknown as Record<string, unknown>)[field] !== undefined ? [i] : []));
     const indices = this.allKeys && having.length ? [...new Set([...having, ...linked])] : linked;
-    const missing = indices.filter((i) => layer.keys[i][field] === undefined);
-    if (missing.length) {
+    const missing = field === 'forearm' || field === 'offForearm' ? [] : indices.filter((i) => layer.keys[i][field] === undefined);
+    if (missing.length && field !== 'forearm' && field !== 'offForearm') {
       const own = sampleWeaponLayer(layer, layer.keys[keyIndex].t, rig, spec);
       if (own[field] !== undefined) layer = patchWeaponKeys(layer, missing, { [field]: own[field] });
     }
@@ -237,6 +256,17 @@ export class WeaponKeysPanel {
       return;
     }
     const by = value - this.baseValue(g, id);
+    const [arm, turn] = id.split(':') as [ArmField, string];
+    if (turn) {
+      this.preview(g, {
+        ...g.layer,
+        keys: g.layer.keys.map((k, i) => {
+          const way = g.indices.includes(i) ? armWayOf(k, arm) : null;
+          return way ? { ...k, [arm]: turnedArmWay(way, turn === 'out' ? by : 0, turn === 'down' ? by : 0) } : k;
+        }),
+      });
+      return;
+    }
     const offsets: Record<string, WeaponKeyOffset> = {
       right: { pos: [by, 0, 0] },
       up: { pos: [0, by, 0] },
@@ -331,6 +361,13 @@ export class WeaponKeysPanel {
     this.host.onRefreshUI();
   }
 
+  /** Moves the playhead from outside the panel. */
+  public seek(t: number): void {
+    this.settle();
+    this.goTo(t);
+    this.renderDetail();
+  }
+
   private goTo(t: number): void {
     this.session.seek(t);
   }
@@ -398,6 +435,19 @@ export class WeaponKeysPanel {
     if (edgeLed && shown) {
       out.push({ id: 'edge', key: 'edgeDir', label: 'Edge turn', title: 'Which way the cutting edge faces about the blade: 0 is up, + turns it to the left. Edits edgeDir.', value: edgeTurnDeg(edge ?? [0, 0, 1], evaluatedAimDirection(shown)), range: [-180, 180], step: 1, digits: 1, unit: '°' });
     }
+    if (this.session.ownArms) {
+      for (const [arm, side] of [['forearm', ''], ['offForearm', layer.weaponIk === 'R' ? 'L ' : 'R ']] as const) {
+        const way = armWayOf(own, arm);
+        if (!way) continue;
+        const [turnedOut, turnedDown] = armWayAngles(way);
+        const name = (s: string) => (side ? side + s.toLowerCase() : s);
+        out.push(
+          { id: `${arm}:out`, key: arm, label: name('Elbow right'), title: `Which way the forearm runs from the hand: degrees right of straight back. It decides how much sleeve shows. Edits ${arm}.`, value: turnedOut, range: [-120, 120], step: 1, digits: 1, unit: '°' },
+          { id: `${arm}:down`, key: arm, label: name('Elbow down'), title: `How far the forearm runs down from the hand. It gives way where the wrist cannot bend that far. Edits ${arm}.`, value: turnedDown, range: [-30, 89], step: 1, digits: 1, unit: '°' },
+        );
+      }
+      return out;
+    }
     if (!edgeLed || roll) {
       out.push({ id: 'roll', key: 'rollDeg', label: 'Roll', title: 'Turns the weapon about its aim: + tips its top to the left', value: roll, range: add ? [-90, 90] : [-180, 180], step: 0.5, digits: 2, unit: '°' });
     }
@@ -418,7 +468,7 @@ export class WeaponKeysPanel {
     this.root = root;
     const s = this.session;
     if (!s.getRig()) {
-      root.innerHTML = `<div class="as-ed-meta">Load a Parahuman to edit weapon keys.</div>`;
+      root.innerHTML = `<div class="as-ed-meta">Load a Parahuman, or pick a clip that has a spec, to edit weapon keys.</div>`;
       return;
     }
     const layers = this.layers();
@@ -435,7 +485,7 @@ export class WeaponKeysPanel {
         <span style="flex:1;"></span>
         ${btn('undo', '↶', 'Undo (Ctrl+Z)', false, !s.canUndo)}
         ${btn('redo', '↷', 'Redo (Ctrl+Shift+Z)', false, !s.canRedo)}
-        ${btn('save', 'Save', 'Bake and save the clip and its spec to the project')}
+        ${btn('save', 'Save', s.ownArms ? "Write the clip's spec and bake it with the project's own tool" : 'Bake and save the clip and its spec to the project')}
       </div>
       <div class="as-ed-row" style="gap:4px;margin-top:5px;">
         ${
@@ -446,14 +496,14 @@ export class WeaponKeysPanel {
             : `<span class="as-ed-meta" style="flex:1;">This clip has no weapon keys yet.</span>`
         }
         ${
-          cur
+          cur && !s.ownArms
             ? `<select class="as-ed-select" data-wk="curve" title="Eased: every step between two keys has its own ease. Flow: one smooth path through all keys." style="width:74px;">
                 <option value="eased" ${cur.layer.curve !== 'flow' ? 'selected' : ''}>Eased</option>
                 <option value="flow" ${cur.layer.curve === 'flow' ? 'selected' : ''}>Flow</option>
               </select>`
             : ''
         }
-        ${btn('add-layer', '+ Layer', 'Add a weapon layer: offsets on top of the pose when there is one, or a ready pose to start from')}
+        ${s.ownArms ? '' : btn('add-layer', '+ Layer', 'Add a weapon layer: offsets on top of the pose when there is one, or a ready pose to start from')}
       </div>
       ${cur ? `<div data-wk-strip style="margin-top:7px;">${this.stripHtml(cur.layer)}</div><div data-wk-detail style="margin-top:6px;"></div>` : ''}
     `;
@@ -556,7 +606,7 @@ export class WeaponKeysPanel {
     const spec = s.peekSpec();
     const linked = !this.allKeys && linkedWeaponKeys(cur.layer, at, Boolean(spec.loop), spec.duration).length > 1;
     const rows = this.fields().map((f) => {
-      const has = key[f.key] !== undefined && (!f.id.startsWith('part:') || key.partPhases?.[f.id.slice(5)] !== undefined);
+      const has = (key as unknown as Record<string, unknown>)[f.key] !== undefined && (!f.id.startsWith('part:') || key.partPhases?.[f.id.slice(5)] !== undefined);
       const lo = Math.min(f.range[0], f.value);
       const hi = Math.max(f.range[1], f.value);
       return `
@@ -564,9 +614,10 @@ export class WeaponKeysPanel {
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.label)}${f.unit ? ` <span style="opacity:0.6;">${f.unit}</span>` : ''}</span>
           <input type="range" data-wk-field="${esc(f.id)}" min="${lo}" max="${hi}" step="any" value="${f.value}" style="width:100%;margin:0;" />
           <input type="number" class="as-ed-input" data-wk-number="${esc(f.id)}" step="${f.step}" value="${f.value.toFixed(f.digits)}" style="width:100%;padding:2px 4px;font-size:11px;" />
-          ${has ? `<button type="button" class="as-ed-btn" data-wk-clear="${esc(f.id)}" title="Take ${esc(f.key)} off this key, so the keys around it or the pose underneath decide" style="font-size:10px;padding:1px 4px;">×</button>` : '<span></span>'}
+          ${has && !s.ownArms ? `<button type="button" class="as-ed-btn" data-wk-clear="${esc(f.id)}" title="Take ${esc(f.key)} off this key, so the keys around it or the pose underneath decide" style="font-size:10px;padding:1px 4px;">×</button>` : '<span></span>'}
         </div>`;
     });
+    const note = s.keyNote?.(key);
     const option = (v: string, label: string, on: boolean) => `<option value="${esc(v)}" ${on ? 'selected' : ''}>${esc(label)}</option>`;
     const pick = (id: string, label: string, title: string, options: string) =>
       `<label title="${esc(title)}" style="font-size:10px;color:#b8c0cc;min-width:0;">${label}<select class="as-ed-select" data-wk="${id}" style="width:100%;font-size:11px;">${options}</select></label>`;
@@ -587,19 +638,20 @@ export class WeaponKeysPanel {
       ${this.host.lensRect() ? '' : `<div class="as-ed-row" style="gap:6px;margin-top:4px;"><span class="as-ed-meta" style="flex:1;">The first-person view is off.</span>${act('lens', 'Show it', 'Open the first-person view')}</div>`}
       ${add ? '<div class="as-ed-meta" style="margin-top:4px;">Offset layer: values add to the pose underneath.</div>' : ''}
       ${linked ? '<div class="as-ed-meta" style="margin-top:4px;">First and last key change together, so the loop stays seamless.</div>' : ''}
+      ${note ? `<div class="as-ed-meta" style="margin-top:4px;">${esc(note)}</div>` : ''}
       <div data-wk-solve style="font-size:11px;margin-top:4px;"></div>
       ${rows.join('')}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-top:6px;">
-        ${add ? '' : pick('aim-mode', 'Aim at', 'Crosshair points the weapon at the centre of the view: for aimed-down-sights poses only', option('angles', 'Set angles', key.aim !== 'crosshair') + option('crosshair', 'Crosshair', key.aim === 'crosshair'))}
+        ${add || s.ownArms ? '' : pick('aim-mode', 'Aim at', 'Crosshair points the weapon at the centre of the view: for aimed-down-sights poses only', option('angles', 'Set angles', key.aim !== 'crosshair') + option('crosshair', 'Crosshair', key.aim === 'crosshair'))}
         ${
           flow
             ? `<label title="How fast the weapon goes through this key: 0 stops on it, 1 is natural, 1.5 to 3 whips through" style="font-size:10px;color:#b8c0cc;">Speed through<input type="number" class="as-ed-input" data-wk="speed" min="0" step="0.1" value="${key.speed ?? 1}" style="width:100%;padding:2px 4px;font-size:11px;" /></label>
                <label title="Seconds to freeze on this key before going on" style="font-size:10px;color:#b8c0cc;">Hit pause (s)<input type="number" class="as-ed-input" data-wk="hitPause" min="0" step="0.01" value="${key.hitPause ?? 0}" style="width:100%;padding:2px 4px;font-size:11px;" /></label>`
             : pick('ease', 'Ease to next key', 'How the weapon travels from this key to the next', option('', `Layer (${typeof cur.layer.ease === 'string' ? cur.layer.ease : cur.layer.ease ? 'custom' : 'inOut'})`, key.ease === undefined) + (customEase ? option('custom', `Custom ${JSON.stringify(key.ease)}`, true) : '') + EASES.map((e) => option(e, e, key.ease === e)).join(''))
         }
-        ${pick('lead', 'Leads with', 'The part of the weapon that faces the way it travels. The edges use "Edge turn".', option('', 'As before', key.leadWith === undefined) + lead.map((l) => option(l, leadName[l], key.leadWith === l)).join(''))}
-        ${pick('lock', 'Support hand', 'From this key on', option('', 'As before', key.lockOffHand === undefined) + option('on', 'Holds the weapon', key.lockOffHand === true) + option('off', 'Free', key.lockOffHand === false))}
-        ${parts.length ? pick('off-part', 'Support hand holds', 'From this key on', option('', 'As before', !key.offHandPart) + parts.map((p) => option(p, p, key.offHandPart === p)).join('')) : ''}
+        ${s.ownArms ? '' : pick('lead', 'Leads with', 'The part of the weapon that faces the way it travels. The edges use "Edge turn".', option('', 'As before', key.leadWith === undefined) + lead.map((l) => option(l, leadName[l], key.leadWith === l)).join(''))}
+        ${s.ownArms ? '' : pick('lock', 'Support hand', 'From this key on', option('', 'As before', key.lockOffHand === undefined) + option('on', 'Holds the weapon', key.lockOffHand === true) + option('off', 'Free', key.lockOffHand === false))}
+        ${parts.length && !s.ownArms ? pick('off-part', 'Support hand holds', 'From this key on', option('', 'As before', !key.offHandPart) + parts.map((p) => option(p, p, key.offHandPart === p)).join('')) : ''}
       </div>`;
     this.syncSolve();
     this.bindDetail(el);
@@ -618,6 +670,11 @@ export class WeaponKeysPanel {
     const misses: string[] = [];
     if (got.posErrorMm > 10 || got.rotErrorDeg > 3) misses.push(`the arm stops ${got.posErrorMm.toFixed(0)} mm and ${got.rotErrorDeg.toFixed(0)}° short`);
     if ((got.offHandPosErrorMm ?? 0) > 10) misses.push(`the support hand is ${got.offHandPosErrorMm!.toFixed(0)} mm off`);
+    if ((got.forearmGaveDeg ?? 0) > 5) {
+      el.style.color = '#fbbf24';
+      el.textContent = `The forearm turns ${got.forearmGaveDeg!.toFixed(0)}° from where the key asks, to keep the wrist in range.`;
+      return;
+    }
     el.style.color = misses.length ? '#fbbf24' : '#6ee7b7';
     el.textContent = misses.length ? `Out of reach: ${misses.join(', ')}.` : 'The arms reach this pose.';
   }

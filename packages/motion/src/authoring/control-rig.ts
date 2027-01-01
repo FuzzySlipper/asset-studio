@@ -86,6 +86,25 @@ export interface ControlRig {
   boneCarry(name: string): Quaternion;
 }
 
+/** What compiling a spec needs of a rig. A {@link ControlRig} is one; `createSpecRig` makes one with no body behind it. */
+export type SpecRig = Pick<ControlRig, 'profile' | 'stance' | 'restBonePosition'>;
+
+/** Compiles specs for a profile where nothing is posed by its controls, such as first-person arms with clips of their own. */
+export function createSpecRig(profile: ControlProfile): SpecRig {
+  const neutral = Object.fromEntries(profile.controls.map((c) => [c.id, c.neutral]));
+  return {
+    profile,
+    stance(name) {
+      const s = name === 'rest' ? {} : profile.stances[name];
+      if (!s) throw new Error(`control profile ${profile.id}: unknown stance ${name}`);
+      return { ...neutral, ...s };
+    },
+    restBonePosition(name) {
+      throw new Error(`this clip needs a body: it measures ${name}`);
+    },
+  };
+}
+
 interface AxisTerm {
   axis: Vector3;
   primary: Array<{ control: string; weight: number }>;

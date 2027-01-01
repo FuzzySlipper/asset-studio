@@ -31,7 +31,9 @@ import {
   type PrimitiveLayer,
   type SolveWeaponCameraSpaceOptions,
   type SolveWeaponCameraSpaceResult,
+  type SpecRig,
   type TrackLayer,
+  type WeaponIkKey,
 } from '@asset-studio/motion';
 import { MotionSpecHistory } from './motion-spec-history.js';
 
@@ -39,7 +41,10 @@ import { MotionSpecHistory } from './motion-spec-history.js';
 export type WeaponSolveStatus = Pick<
   SolveWeaponCameraSpaceResult,
   'posErrorMm' | 'rotErrorDeg' | 'offHandPosErrorMm' | 'offHandRotErrorDeg'
->;
+> & {
+  /** How far a forearm turns away from the way its key asks, to keep the wrist in range. */
+  forearmGaveDeg?: number;
+};
 
 /** The open spec with its playhead and undo steps, shared by the Author tab and the FPS Lab. */
 export interface MotionSpecSession {
@@ -51,7 +56,12 @@ export interface MotionSpecSession {
   previewSpec(spec: MotionSpec): void;
   /** Finishes an edit of the open clip: checks it, adds an undo step and keeps the playhead. */
   replaceSpec(spec: MotionSpec): void;
-  getRig(): ControlRig | null;
+  /** What the spec's controls and stances are, or null while there is nothing to edit it on. */
+  getRig(): SpecRig | null;
+  /** The clip plays on a project's own arms, whose bake reads only what every key already says. */
+  readonly ownArms?: boolean;
+  /** Something to know about a key before changing it. */
+  readonly keyNote?: (key: WeaponIkKey) => string | undefined;
   getCurrentTime(): number;
   seek(t: number): void;
   isPlaying(): boolean;

@@ -4,7 +4,7 @@
  *
  * Camera space here is `[right, up, forward]` from the eye, as in `WeaponIkKey.edgeDir`.
  */
-import type { ControlRig } from './control-rig.js';
+import type { SpecRig } from './control-rig.js';
 import type { FpsCameraConfig } from './fps.js';
 import {
   compileMotion,
@@ -70,7 +70,7 @@ const HELD = ['leadWith', 'lockOffHand', 'offHandPart', 'ease'] as const;
 export function sampleWeaponLayer(
   layer: WeaponIkLayer,
   t: number,
-  rig: ControlRig,
+  rig: SpecRig,
   clip: Pick<MotionSpec, 'schema' | 'rig' | 'name' | 'duration' | 'loop'>,
 ): WeaponIkKey {
   const key: WeaponIkKey = { t: round(t) };
@@ -113,10 +113,11 @@ const OWN_FIELDS: ReadonlySet<string> = new Set([...BLENDED, ...HELD, 't', 'spee
 
 /**
  * Fields a project keeps on keys for its own tools (rusty-dagger's `forearm`): numbers blend between the keys around
- * `t`, anything else holds. A tool may need its field on every key, so a new key must not leave a gap.
+ * `t`, anything else holds. A tool may need its field on every key, so a new key must not leave a gap. A yes or no marks
+ * its own key only (rusty-dagger's `idle`), so a new key goes without.
  */
 function projectFields(layer: WeaponIkLayer, t: number): Partial<WeaponIkKey> {
-  const extra = (k: WeaponIkKey | undefined) => Object.entries(k ?? {}).filter(([f]) => !OWN_FIELDS.has(f));
+  const extra = (k: WeaponIkKey | undefined) => Object.entries(k ?? {}).filter(([f, v]) => !OWN_FIELDS.has(f) && typeof v !== 'boolean');
   const next = layer.keys.findIndex((k) => k.t > t);
   const b = layer.keys[next < 0 ? layer.keys.length - 1 : next];
   const a = next < 0 ? b : (layer.keys[next - 1] ?? b);

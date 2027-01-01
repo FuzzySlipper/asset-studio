@@ -20,7 +20,9 @@ import {
   type MotionSpec,
   type Side,
   type SocketLocalTransform,
+  type WeaponIkKey,
   type WeaponRigSpec,
+  type WristRange,
 } from '@asset-studio/motion';
 import {
   defineMotionEditorElement,
@@ -29,6 +31,7 @@ import {
   type MotionEditorHandle,
   type MotionEditorTab,
 } from './motion-editor.js';
+import type { ClipSpecSource } from './motion-arms-session.js';
 import type { FpsViewportMode } from './motion-fps-lab.js';
 import type { ParahumanRecipeInput } from './parahuman-recipe-loader.js';
 
@@ -65,6 +68,8 @@ export interface MotionWorkspaceWeapon {
   side?: Side;
   /** Grip recipe when auto-seating without an explicit socket (default `'rifle'`). */
   recipe?: GripRecipeId;
+  /** False keeps the hold in `weaponRig` as it is. Otherwise a rig with a primary grip is fitted to the character's hand. */
+  autoGrip?: boolean;
   /** Optional animation clip/spec id to select when switching to this weapon. */
   defaultAnimation?: string;
   default?: boolean;
@@ -82,6 +87,25 @@ export interface MotionWorkspaceAnimationItem {
   spec?: MotionSpec;
   /** Optional preferred weapon ID to pair with this animation. */
   weaponId?: string;
+  /** Other weapons that play it too: picking the clip leaves one of these in the hand. */
+  sharedWith?: string[];
+  /** For an `'embedded'` clip that was baked from a spec: what it takes to edit it where it plays (see `clipSpecs`). */
+  edit?: {
+    /** The `weapon-rig/1` of the weapon it was made with: a project-relative path, a URL or the rig itself. */
+    weaponRig: string | WeaponRigSpec;
+    /** How far a wrist may bend, in degrees. */
+    wrist?: Partial<WristRange>;
+  };
+}
+
+/** How a project's plugin reads and writes the specs behind its embedded clips, for items that have `edit`. */
+export interface MotionWorkspaceClipSpecs {
+  /** Answers the spec the clip was baked from, with every key filled in. */
+  open: (item: MotionWorkspaceAnimationItem) => Promise<MotionSpec>;
+  /** Writes the edited spec and bakes it into the character's GLB. */
+  save: (item: MotionWorkspaceAnimationItem, spec: MotionSpec) => Promise<void>;
+  /** Something to know about a key before changing it. */
+  keyNote?: (key: WeaponIkKey) => string | undefined;
 }
 
 export interface MotionWorkspaceAnimationsConfig {
@@ -95,8 +119,10 @@ export interface MotionWorkspaceAnimationsConfig {
   embeddedPrefix?: string;
   /** Default animation clip name or spec ID to select on open (e.g. `"FPS_Idle"`). */
   default?: string;
-  /** Explicit additional animation entries. */
+  /** Explicit additional animation entries. One of kind `'embedded'` adds to what is known of a clip in the character. */
   items?: MotionWorkspaceAnimationItem[];
+  /** Lets the FPS Lab edit the weapon keys of embedded clips on the character that plays them. */
+  clipSpecs?: MotionWorkspaceClipSpecs;
 }
 
 export interface MotionWorkspaceConfig {
@@ -199,6 +225,8 @@ export function mountMotionWorkspace(
   let activeViewportMode: FpsViewportMode = config.viewportMode ?? 'split';
   let isPlaying = true;
   let editorHandle: MotionEditorHandle | null = null;
+  /** Edits of embedded clips that are not saved, by clip. They outlast a look at another clip or other arms. */
+  const unsaved = new Map<string, MotionSpec>();
 
   const toast = (msg: string) => ctx.toast?.(msg);
 
@@ -314,6 +342,7 @@ export function mountMotionWorkspace(
     const prefix = (animCfg.embeddedPrefix ?? '').trim().toLowerCase();
 
     const entries: typeof allAnimEntries = [];
+    const known = new Map((animCfg.items ?? []).filter((i) => i.kind === 'embedded').map((i) => [i.clipName ?? i.id, i]));
 
     if (includeEmbedded && embeddedClips.length > 0) {
       const sorted = [...embeddedClips].sort((a, b) => {
@@ -327,9 +356,9 @@ export function mountMotionWorkspace(
       for (const c of sorted) {
         entries.push({
           key: `embedded:${c.name}`,
-          label: `${c.name} (${c.duration.toFixed(2)}s)`,
+          label: `${c.name} (${c.duration.toFixed(2)}s)${unsaved.has(c.name) ? ' · not saved' : ''}`,
           group: 'embedded',
-          item: { id: c.name, label: c.name, kind: 'embedded', clipName: c.name },
+          item: { ...known.get(c.name), id: c.name, label: c.name, kind: 'embedded', clipName: c.name },
         });
       }
     }
@@ -352,7 +381,7 @@ export function mountMotionWorkspace(
 
     for (const item of animCfg.items ?? []) {
       const key = `${item.kind}:${item.id}`;
-      if (item.kind === 'spec' && seenSpecIds.has(item.id)) continue;
+      if (item.kind === 'embedded' || (item.kind === 'spec' && seenSpecIds.has(item.id))) continue;
       entries.push({
         key,
         label: item.label || item.id,
@@ -423,6 +452,7 @@ export function mountMotionWorkspace(
       socket,
       muzzleAxis: w.muzzleAxis,
       recipe: w.recipe,
+      autoGrip: w.autoGrip,
     });
     setBarStatus('');
   };
@@ -470,6 +500,47 @@ export function mountMotionWorkspace(
     }
   };
 
+  /** Makes the keys of the clip that just started editable, when the project has its spec. */
+  const openEmbeddedSpec = async (item: MotionWorkspaceAnimationItem, clipName: string) => {
+    const specs = config.animations?.clipSpecs;
+    const arms = getActiveChar();
+    setBarStatus('');
+    if (!specs || !item.edit || !arms?.glb) return;
+    const key = activeAnimKey;
+    try {
+      const { weaponRig, wrist } = item.edit;
+      const rig = async () => {
+        if (typeof weaponRig !== 'string') return weaponRig;
+        const res = await fetch(resolveProjectUrl(ctx, weaponRig));
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${weaponRig}`);
+        return (await res.json()) as WeaponRigSpec;
+      };
+      const [spec, heldRig] = await Promise.all([specs.open(item), rig()]);
+      // Another clip or other arms may have been picked meanwhile.
+      if (disposed || !editorHandle || activeAnimKey !== key || getActiveChar() !== arms) return;
+      const source: ClipSpecSource = {
+        spec,
+        edited: unsaved.get(clipName),
+        weaponRig: heldRig,
+        wrist,
+        keyNote: specs.keyNote,
+        save: async (edited) => {
+          await specs.save(item, edited);
+          return `${resolveProjectUrl(ctx, arms.glb!)}?saved=${Date.now()}`;
+        },
+        onEdited: (edited) => {
+          if (Boolean(edited) !== unsaved.has(clipName)) setTimeout(rebuildAnimationEntries);
+          if (edited) unsaved.set(clipName, edited);
+          else unsaved.delete(clipName);
+        },
+      };
+      editorHandle.openClipSpec(clipName, source);
+      editorHandle.setPlaying(isPlaying);
+    } catch (err) {
+      setBarStatus(`Keys of ${clipName} cannot be edited: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const selectAnimationByKey = async (key: string) => {
     if (!editorHandle) return;
     const entry = allAnimEntries.find((e) => e.key === key);
@@ -477,7 +548,8 @@ export function mountMotionWorkspace(
     activeAnimKey = entry.key;
     animSelect.value = entry.key;
 
-    if (entry.item.weaponId && entry.item.weaponId !== activeWeaponId && weapons.some((w) => w.id === entry.item.weaponId)) {
+    const held = entry.item.sharedWith?.includes(activeWeaponId);
+    if (entry.item.weaponId && !held && entry.item.weaponId !== activeWeaponId && weapons.some((w) => w.id === entry.item.weaponId)) {
       activeWeaponId = entry.item.weaponId;
       weaponSelect.value = activeWeaponId;
       await mountActiveWeapon();
@@ -490,8 +562,8 @@ export function mountMotionWorkspace(
         isPlaying = true;
         playBtn.textContent = '⏸';
         editorHandle.setPlaying(true);
+        await openEmbeddedSpec(entry.item, clipName);
       }
-      setBarStatus('');
       return;
     }
 
@@ -568,7 +640,14 @@ export function mountMotionWorkspace(
 
   // Wire UI handlers
   charSelect.addEventListener('change', () => {
-    void loadCharacterById(charSelect.value, true);
+    void (async () => {
+      // Loading a model opens its clip list on its first clip. Stay with the clip and the tab that were open.
+      const inLab = editorHandle?.getState().tab === 'fps';
+      await loadCharacterById(charSelect.value, true);
+      if (disposed || !editorHandle) return;
+      if (inLab) editorHandle.setTab('fps');
+      if (allAnimEntries.find((e) => e.key === activeAnimKey)?.group === 'embedded') await selectAnimationByKey(activeAnimKey);
+    })();
   });
   weaponSelect.addEventListener('change', () => {
     activeWeaponId = weaponSelect.value;
@@ -646,6 +725,14 @@ export function mountMotionWorkspace(
   window.addEventListener('keydown', onKeyDown);
 
   // Intercept Save from Author tab -> write directly to configured specDir (+ optional bakedDir)
+  // The editor stops the clip by itself when a key is dragged or the clip runs out.
+  const onEditorChange = (ev: Event) => {
+    const playing = (ev as CustomEvent<{ playing?: boolean }>).detail?.playing;
+    if (playing === undefined || playing === isPlaying) return;
+    isPlaying = playing;
+    playBtn.textContent = isPlaying ? '⏸' : '▶';
+  };
+  editorEl.addEventListener('as-motion-change', onEditorChange);
   const onSave = (ev: Event) => {
     const ce = ev as CustomEvent<MotionAuthorSavePayload>;
     if (!ce.detail) return;
@@ -773,6 +860,7 @@ export function mountMotionWorkspace(
     disposed = true;
     window.removeEventListener('keydown', onKeyDown);
     editorEl.removeEventListener('as-motion-save', onSave);
+    editorEl.removeEventListener('as-motion-change', onEditorChange);
     container.innerHTML = '';
   };
 }
