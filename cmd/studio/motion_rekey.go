@@ -23,6 +23,9 @@ type rekeyReport struct {
 		WeaponMovedMm   float64 `json:"weaponMovedMm"`
 		WeaponTurnedDeg float64 `json:"weaponTurnedDeg"`
 		ForearmGaveDeg  float64 `json:"forearmGaveDeg"`
+		// The wrists of a changed clip, and the spec that came out of a job's `ease`.
+		Wrists    []wristReport   `json:"wrists,omitempty"`
+		EasedSpec json.RawMessage `json:"easedSpec,omitempty"`
 	} `json:"clips"`
 }
 
@@ -36,7 +39,7 @@ func runMotionRekey(args []string, worker *nodeworker.Client) error {
 	flags, pos := splitFlagsAndPositionals(args, takes)
 	fs := flag.NewFlagSet("motion rekey", flag.ExitOnError)
 	clipsGlb := fs.String("clips-glb", "", "GLB with the source clips, on the arms that play them")
-	jobsPath := fs.String("jobs", "", "JSON list of {clip, sourceSpec, spec, weaponRig, refit?, as?, camera?, wrist?}")
+	jobsPath := fs.String("jobs", "", "JSON list of {clip, sourceSpec, spec, weaponRig, refit?, as?, camera?, wrist?, ease?}")
 	out := fs.String("out", "", "Skeleton-only GLB to write, with one clip per job")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flags)
@@ -98,6 +101,7 @@ func runMotionRekey(args []string, worker *nodeworker.Client) error {
 			fmt.Printf(", forearm gave way %.0f deg", c.ForearmGaveDeg)
 		}
 		fmt.Println()
+		printWrists("    ", c.Wrists, false)
 	}
 	fmt.Printf("OK  motion rekey: %d clips, %d changed -> %s (%.1f KB)\n", len(report.Clips), changed, report.Out, report.Bytes/1024)
 	return nil

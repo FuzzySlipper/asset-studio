@@ -13,9 +13,11 @@ import {
   type WeaponIkKey,
   type WeaponRigSpec,
   type WristRange,
+  type WristSpell,
+  wristSpells,
 } from '@asset-studio/motion';
 import { PARAHUMAN_CONTROL_PROFILE_ID } from '@asset-studio/motion/parahuman';
-import type { MotionSpecSession, WeaponSolveStatus } from './motion-author-panel.js';
+import type { MotionSpecSession, WeaponSolveStatus, WristGuide } from './motion-author-panel.js';
 import { MotionSpecHistory } from './motion-spec-history.js';
 
 /** What a project says of a clip, so its weapon keys can be edited on the arms that play it. */
@@ -28,6 +30,8 @@ export interface ClipSpecSource {
   weaponRig: WeaponRigSpec;
   /** How far the project lets a wrist bend, in degrees. */
   wrist?: Partial<WristRange>;
+  /** The hands whose forearms this clip's own keys decide, when that is not both. Easing the wrists turns only these. */
+  easesSides?: ReadonlyArray<'L' | 'R'>;
   /** Writes the spec and bakes the clip. Answers where the arms with the new clip are. */
   save: (spec: MotionSpec) => Promise<string>;
   /** Told after every finished edit: the edited spec, or null when it is as saved. */
@@ -64,7 +68,29 @@ export class ArmsSpecSession implements MotionSpecSession {
   private playing = false;
   private saving = false;
   private revision = 0;
+  private unfinished = false;
   private solve: WeaponSolveStatus | null = null;
+
+  private strained: { spec: MotionSpec; spells: Record<'L' | 'R', WristSpell[]> } | null = null;
+
+  public readonly wrists: WristGuide = {
+    now: () => (this.solve ? (['R', 'L'] as const).map((side) => ({ side, ...this.arms.wristNow(side) })) : []),
+    ease: (side) => this.arms.wristEase(side),
+    spells: () => {
+      // Playing it all through takes too long for every step of a drag.
+      if (this.strained && (this.unfinished || this.strained.spec === this.spec)) return this.strained.spells;
+      const { R, L } = this.arms.wristsThrough(this.spec);
+      this.strained = { spec: this.spec, spells: { R: wristSpells(R), L: wristSpells(L) } };
+      this.pose();
+      return this.strained.spells;
+    },
+    eased: (keyIndex) => {
+      const sides = this.options.easesSides;
+      const out = keyIndex === undefined ? this.arms.easeWrists(this.spec, { sides }) : this.arms.easeKey(this.spec, keyIndex, sides);
+      this.pose();
+      return JSON.stringify(out) === JSON.stringify(this.spec) ? this.spec : out;
+    },
+  };
 
   constructor(options: ArmsSpecSessionOptions) {
     this.options = options;
@@ -91,6 +117,7 @@ export class ArmsSpecSession implements MotionSpecSession {
 
   public previewSpec(spec: MotionSpec): void {
     this.spec = spec;
+    this.unfinished = true;
     this.revision++;
     this.playing = false;
     this.pose();
@@ -201,6 +228,7 @@ export class ArmsSpecSession implements MotionSpecSession {
   }
 
   private changed(): void {
+    this.unfinished = false;
     this.revision++;
     this.time = Math.min(this.time, this.spec.duration);
     this.pose();

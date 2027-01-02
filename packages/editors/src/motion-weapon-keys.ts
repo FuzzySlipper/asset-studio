@@ -5,6 +5,7 @@
 import {
   aimAnglesOf,
   compileMotion,
+  describeWristBend,
   EASES,
   edgeTurnDeg,
   evaluatedAimDirection,
@@ -22,6 +23,7 @@ import {
   WEAPON_KEY_MIN_GAP_SEC,
   weaponKeyIndexAt,
   weaponScreenPath,
+  wristLevel,
   type EaseName,
   type EvaluatedWeaponIkTarget,
   type FpsCameraConfig,
@@ -33,6 +35,7 @@ import {
   type WeaponKeyOffset,
   type WeaponLeadWith,
   type WeaponPathPoint,
+  type WristLevel,
 } from '@asset-studio/motion';
 import type { MotionSpecSession } from './motion-author-panel.js';
 
@@ -104,6 +107,8 @@ interface Gesture {
 const WHEEL_STEP_M = 0.005;
 const WHEEL_SETTLE_MS = 350;
 const PATH_SAMPLES = 90;
+const WRIST_NAME: Record<Side, string> = { R: 'Right wrist', L: 'Left wrist' };
+const WRIST_COLOR: Record<WristLevel, string> = { easy: '#6ee7b7', tense: '#fbbf24', painful: '#f87171' };
 const RATES = [0.1, 0.25, 0.5, 1];
 
 /** Shared by every open editor, so a pose can be copied from one clip to another. */
@@ -505,7 +510,7 @@ export class WeaponKeysPanel {
         }
         ${s.ownArms ? '' : btn('add-layer', '+ Layer', 'Add a weapon layer: offsets on top of the pose when there is one, or a ready pose to start from')}
       </div>
-      ${cur ? `<div data-wk-strip style="margin-top:7px;">${this.stripHtml(cur.layer)}</div><div data-wk-detail style="margin-top:6px;"></div>` : ''}
+      ${cur ? `<div data-wk-strip style="margin-top:7px;">${this.stripHtml(cur.layer)}</div>${s.wrists ? this.wristsHtml() : ''}<div data-wk-detail style="margin-top:6px;"></div>` : ''}
     `;
     this.bindFrame(root);
     if (cur) {
@@ -531,6 +536,73 @@ export class WeaponKeysPanel {
       </div>`;
   }
 
+  /** One line for each hand: how its wrist is now, and where in the clip it is strained. */
+  private wristsHtml(): string {
+    const spells = this.session.wrists!.spells();
+    const lane = (side: Side) =>
+      spells[side]
+        .map((w) => {
+          const says = `${WRIST_NAME[side]} ${w.held ? 'stays' : 'passes through'} ${describeWristBend(w.worst.bend)}, ${w.from.toFixed(2)}-${w.to.toFixed(2)}s${w.held ? '' : ': fine, it is only for a moment'}${w.seen ? '' : ' (outside the picture)'}`;
+          return `<div title="${esc(says)}" style="position:absolute;left:${this.pct(w.from)}%;width:max(2px,${this.pct(w.to) - this.pct(w.from)}%);top:0;bottom:0;border-radius:2px;background:${WRIST_COLOR[w.level]};opacity:${w.held ? (w.seen ? 1 : 0.6) : 0.3};"></div>`;
+        })
+        .join('');
+    const held = (['R', 'L'] as const).some((side) => spells[side].some((w) => w.held));
+    const button = (act: string, label: string, title: string) =>
+      `<button type="button" class="as-ed-btn" data-wk="${act}" title="${esc(title)}" style="font-size:11px;padding:2px 6px;">${label}</button>`;
+    return `
+      <div data-wk-wrists style="margin-top:3px;font-size:11px;">
+        ${(['R', 'L'] as const)
+          .map(
+            (side) => `
+        <div data-wk-wrist-lane="${side}" title="Where the ${WRIST_NAME[side].toLowerCase()} is strained. Yellow is tense, red is painful. Faint stretches are short enough to pass through." style="position:relative;height:4px;margin:2px 7px;border-radius:2px;background:rgba(255,255,255,0.07);">${lane(side)}</div>`,
+          )
+          .join('')}
+        ${(['R', 'L'] as const).map((side) => `<div data-wk-wrist="${side}" style="margin-top:2px;"></div>`).join('')}
+        ${
+          held
+            ? `<div class="as-ed-row" style="gap:4px;margin-top:3px;">
+                 <span class="as-ed-meta" style="flex:1;">A wrist stays strained. Turn the elbows:</span>
+                 <span data-wk-ease-key>${button('ease-key', 'This key', "Turn this key's forearms until its wrists are easy, as far as an elbow goes")}</span>
+                 ${button('ease-clip', 'Whole clip', 'Turn the forearms of every key until no wrist stays strained, as far as elbows go')}
+               </div>`
+            : ''
+        }
+      </div>`;
+  }
+
+  private syncWrists(): void {
+    const guide = this.session.wrists;
+    if (!guide || !this.root?.querySelector('[data-wk-wrists]')) return;
+    for (const { side, bend, strain, seen } of guide.now()) {
+      const el = this.root.querySelector<HTMLElement>(`[data-wk-wrist="${side}"]`);
+      if (!el) continue;
+      const level = wristLevel(strain);
+      const help = level === 'easy' || this.session.isPlaying() ? '' : guide.ease(side).says;
+      el.style.color = WRIST_COLOR[level];
+      el.textContent = `${WRIST_NAME[side]}: ${describeWristBend(bend)}${level === 'easy' ? '' : `, ${level}`}${seen ? '' : ' (outside the picture)'}${help.startsWith('no elbow') ? `. ${help[0].toUpperCase()}${help.slice(1)}.` : ''}`;
+    }
+    const cur = this.current();
+    const one = this.root.querySelector<HTMLElement>('[data-wk-ease-key]');
+    if (one) one.style.display = cur && this.keyAtPlayhead(cur.layer) >= 0 ? '' : 'none';
+  }
+
+  private easeWrists(wholeClip: boolean): void {
+    this.settle();
+    const s = this.session;
+    const cur = this.current();
+    const at = cur ? this.keyAtPlayhead(cur.layer) : -1;
+    if (!s.wrists || (!wholeClip && at < 0)) return;
+    let spec = s.wrists.eased(wholeClip ? undefined : at);
+    if (!wholeClip && cur && spec !== s.peekSpec()) {
+      const layer = spec.layers[cur.index] as WeaponIkLayer;
+      const { forearm, offForearm } = layer.keys[at] as unknown as Partial<Record<ArmField, [number, number, number]>>;
+      const linked = linkedWeaponKeys(layer, at, Boolean(spec.loop), spec.duration);
+      spec = this.withLayer(spec, cur.index, patchWeaponKeys(layer, linked, { ...(forearm ? { forearm } : {}), ...(offForearm ? { offForearm } : {}) } as Partial<WeaponIkKey>));
+    }
+    if (spec !== s.peekSpec()) s.replaceSpec(spec);
+    this.refresh();
+  }
+
   /** Moves the keys and playhead without rebuilding them, so it can run during a drag and on every frame. */
   private syncStrip(): void {
     const track = this.root?.querySelector<HTMLElement>('[data-wk-track]');
@@ -549,6 +621,7 @@ export class WeaponKeysPanel {
     if (head) head.style.left = `${this.pct(this.session.getCurrentTime())}%`;
     const time = this.root?.querySelector('[data-wk-now]');
     if (time) time.textContent = `${this.session.getCurrentTime().toFixed(3)}s`;
+    this.syncWrists();
   }
 
   /** Called on every frame: follows playback, and shows the key again when it stops. */
@@ -689,6 +762,7 @@ export class WeaponKeysPanel {
       if (num && num !== document.activeElement) num.value = f.value.toFixed(f.digits);
     }
     this.syncSolve();
+    this.syncWrists();
   }
 
   /** Rebuilds the lab panel after an edit and puts the focus back, so arrow keys can go on nudging a number. */
@@ -730,6 +804,8 @@ export class WeaponKeysPanel {
       if (cur) this.commitLayer(cur.index, { ...cur.layer, curve: el.value === 'flow' ? 'flow' : 'eased' });
     });
     on('add-layer', 'click', () => this.addLayer());
+    on('ease-key', 'click', () => this.easeWrists(false));
+    on('ease-clip', 'click', () => this.easeWrists(true));
   }
 
   private bindDetail(el: HTMLElement): void {

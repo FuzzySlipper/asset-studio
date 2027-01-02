@@ -90,3 +90,42 @@ it('turns a forearm by degrees right and down', () => {
   expect(turned[0]).toBeCloseTo(right + 10, 0);
   expect(turned[1]).toBeCloseTo(down - 20, 0);
 });
+
+describe('the wrists of a clip on imported arms', () => {
+  const withForearms = (spec: MotionSpec, forearm: [number, number, number]) =>
+    ({ ...spec, layers: spec.layers.map((l) => ({ ...l, keys: (l as unknown as { keys: object[] }).keys.map((k) => ({ ...k, forearm })) })) }) as unknown as MotionSpec;
+  const KEYED = withForearms(SPEC, [0.45, -0.6, -0.66]);
+  const openKeyed = () => open({ spec: KEYED }).session;
+  const forearms = (spec: MotionSpec) => spec.layers.filter(isWeaponIkLayer).flatMap((l) => l.keys.map((k) => (k as unknown as { forearm: number[] }).forearm));
+
+  it('tells a strained wrist, and answers an easier one without touching the spec', () => {
+    const session = openKeyed();
+    // The elbow up in the air and ahead of the hand.
+    const before = withForearms(KEYED, [0.1, 0.5, 0.85]);
+    session.replaceSpec(before);
+    const right = session.wrists.now().find((w) => w.side === 'R')!;
+    expect(right.strain).toBeGreaterThan(2);
+    expect(session.wrists.spells().R).toMatchObject([{ level: 'painful', held: true }]);
+    const eased = session.wrists.eased();
+    expect(session.peekSpec()).toBe(before);
+    session.replaceSpec(eased);
+    expect(session.wrists.now().find((w) => w.side === 'R')!.strain).toBeLessThan(right.strain);
+  });
+
+  it('eases one key and leaves the others', () => {
+    const session = openKeyed();
+    session.replaceSpec(withForearms(KEYED, [0.1, 0.5, 0.85]));
+    const [was, now] = [forearms(session.peekSpec()), forearms(session.wrists.eased(1))];
+    expect([now[0], now[2]]).toEqual([was[0], was[2]]);
+    expect(now[1]).not.toEqual(was[1]);
+  });
+
+  it('does not look through the clip again during a drag', () => {
+    const session = openKeyed();
+    const spells = session.wrists.spells();
+    session.previewSpec(moved(KEYED, 3));
+    expect(session.wrists.spells()).toBe(spells);
+    session.replaceSpec(session.peekSpec());
+    expect(session.wrists.spells()).not.toBe(spells);
+  });
+});

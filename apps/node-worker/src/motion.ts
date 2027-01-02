@@ -54,6 +54,7 @@ import {
   inferWeaponAimFromObject,
   inlineAnchorPoseIntoSpec,
   isCreatureRigProfile,
+  ArmsClip,
   defaultFpsCameraConfig,
   firstPersonViewMatrix,
   gripForHandAxes,
@@ -79,6 +80,7 @@ import {
   offHandLockWarnings,
   postSolveTargetGlbOffHandLock,
   rekeyArmsClip,
+  checkWrists,
   resolveGripRecipeId,
   retargetCanonicalHumanoid,
   retargetClipBetweenSkeletons,
@@ -323,6 +325,8 @@ async function rekeyClips(params: Record<string, unknown>): Promise<unknown> {
     as?: string;
     camera?: Partial<FpsCameraConfig>;
     wrist?: Partial<WristRange>;
+    /** Turns the forearms of `spec` first, until no wrist stays strained. The report has the spec that came out. */
+    ease?: boolean | { sides?: Side[]; keep?: number[] };
   }
   const jobs = params.jobs as Job[] | undefined;
   if (typeof params.clipsGlb !== 'string' || typeof params.out !== 'string' || !Array.isArray(jobs) || !jobs.length) {
@@ -346,12 +350,14 @@ async function rekeyClips(params: Record<string, unknown>): Promise<unknown> {
       const sourceSpec = read<MotionSpec>(job.sourceSpec);
       const profile = sourceSpec.rig ?? 'parahuman-mpfb-123-v1';
       if (!rigs.has(profile)) rigs.set(profile, createSpecRig(loadControlProfile(profile)));
-      const made = rekeyArmsClip(
-        { root: pack.scene, skeleton: ext.skeleton, clip, spec: sourceSpec, rig: rigs.get(profile)!, weaponRig: read<WeaponRigSpec>(job.weaponRig), refit: job.refit ? read<WeaponRigSpec>(job.refit) : undefined, camera: job.camera, wrist: job.wrist },
-        read<MotionSpec>(job.spec),
-      );
+      const options = { root: pack.scene, skeleton: ext.skeleton, clip, spec: sourceSpec, rig: rigs.get(profile)!, weaponRig: read<WeaponRigSpec>(job.weaponRig), refit: job.refit ? read<WeaponRigSpec>(job.refit) : undefined, camera: job.camera, wrist: job.wrist };
+      const asked = read<MotionSpec>(job.spec);
+      const spec = job.ease ? new ArmsClip(options).easeWrists(asked, job.ease === true ? {} : job.ease) : asked;
+      const made = rekeyArmsClip(options, spec);
       made.clip.name = made.report.clip = job.as ?? job.clip;
-      return made;
+      const { fovDeg, aspect } = defaultFpsCameraConfig(job.camera);
+      const wrists = made.report.changed ? checkWrists(pack.scene, ext.skeleton, made.clip, { camera: { fovDeg, aspect } }) : [];
+      return { clip: made.clip, report: { ...made.report, wrists, ...(job.ease ? { easedSpec: spec } : {}) } };
     } catch (err) {
       throw new Error(`motion.rekey: ${job.clip}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -367,6 +373,27 @@ async function rekeyClips(params: Record<string, unknown>): Promise<unknown> {
   return { ok: true, out, bytes: glb.byteLength, clips: done.map(({ report }) => report) };
 }
 
+/** Reports the wrists that stay bent further than a person would keep them, in finished clips. */
+async function checkClipWrists(params: Record<string, unknown>): Promise<unknown> {
+  if (typeof params.clipsGlb !== 'string') throw new Error('motion.wristCheck needs a GLB with clips');
+  const { abs, buffer } = readFileArrayBuffer(params.clipsGlb);
+  const pack = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
+  const ext = extractSkeletonFromGlbScene(pack.scene, pack.skeletons, pack.animations);
+  if (!ext) throw new Error(`motion.wristCheck: ${abs} has no skeleton`);
+  const names = Array.isArray(params.clips) && params.clips.length ? (params.clips as string[]) : pack.animations.map((c) => c.name);
+  if (!names.length) throw new Error(`motion.wristCheck: ${path.basename(abs)} has no clips`);
+  // Only a rig that hangs from the eye says what the player sees.
+  const fromEye = ext.skeleton.bones.some((b) => b.name === 'weapon_r');
+  const camera = fromEye ? { fovDeg: typeof params.fovDeg === 'number' ? params.fovDeg : 75, aspect: typeof params.aspect === 'number' ? params.aspect : 16 / 9 } : undefined;
+  const wrists = names.flatMap((name) => {
+    const clip = pack.animations.find((c) => c.name === name);
+    if (!clip) throw new Error(`motion.wristCheck: ${path.basename(abs)} has no clip named ${name}`);
+    return checkWrists(pack.scene, ext.skeleton, clip, { camera });
+  });
+  if (!wrists.length) throw new Error(`motion.wristCheck: ${path.basename(abs)} has no UE5 hand joints (hand_r, middle_01_r, ...)`);
+  return { ok: wrists.every((w) => w.verdict === 'easy' || w.verdict === 'passing'), clips: names.length, fovDeg: camera?.fovDeg, wrists };
+}
+
 export const MOTION_METHODS = new Set([
   'motion.describe',
   'motion.initFps',
@@ -380,6 +407,7 @@ export const MOTION_METHODS = new Set([
   'motion.grip',
   'motion.gripCheck',
   'motion.rekey',
+  'motion.wristCheck',
   'motion.hands',
   'motion.sequence',
   'motion.finish',
@@ -1175,6 +1203,7 @@ export async function handleMotion(
 
   if (method === 'motion.gripCheck') return checkGrip(params);
   if (method === 'motion.rekey') return rekeyClips(params);
+  if (method === 'motion.wristCheck') return checkClipWrists(params);
 
   if (method === 'motion.auditGlb') {
     const glbPath = typeof params.glbPath === 'string' ? params.glbPath.trim() : '';

@@ -95,6 +95,8 @@ export interface MotionWorkspaceAnimationItem {
     weaponRig: string | WeaponRigSpec;
     /** How far a wrist may bend, in degrees. */
     wrist?: Partial<WristRange>;
+    /** The hands whose forearms this clip's own keys decide, when that is not both. */
+    easesSides?: ReadonlyArray<'L' | 'R'>;
   };
 }
 
@@ -513,7 +515,7 @@ export function mountMotionWorkspace(
     if (!specs || !item.edit || !arms?.glb) return;
     const key = activeAnimKey;
     try {
-      const { weaponRig, wrist } = item.edit;
+      const { weaponRig, wrist, easesSides } = item.edit;
       const rig = async () => {
         if (typeof weaponRig !== 'string') return weaponRig;
         const res = await fetch(resolveProjectUrl(ctx, weaponRig));
@@ -528,6 +530,7 @@ export function mountMotionWorkspace(
         edited: unsaved.get(item.id),
         weaponRig: heldRig,
         wrist,
+        easesSides,
         keyNote: specs.keyNote,
         save: async (edited) => {
           await specs.save(item, edited);

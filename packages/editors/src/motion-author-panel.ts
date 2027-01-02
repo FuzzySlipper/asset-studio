@@ -34,6 +34,9 @@ import {
   type SpecRig,
   type TrackLayer,
   type WeaponIkKey,
+  type WristBend,
+  type WristEase,
+  type WristSpell,
 } from '@asset-studio/motion';
 import { MotionSpecHistory } from './motion-spec-history.js';
 
@@ -45,6 +48,18 @@ export type WeaponSolveStatus = Pick<
   /** How far a forearm turns away from the way its key asks, to keep the wrist in range. */
   forearmGaveDeg?: number;
 };
+
+/** Says which wrists of the open clip a person would not keep bent like that, and eases them. */
+export interface WristGuide {
+  /** The wrists as the clip shows them now. */
+  now(): Array<{ side: 'L' | 'R'; bend: WristBend; strain: number; seen: boolean }>;
+  /** What would ease a wrist as it is now. */
+  ease(side: 'L' | 'R'): WristEase;
+  /** The strained stretches of the whole clip, as of its last finished edit. */
+  spells(): Record<'L' | 'R', WristSpell[]>;
+  /** The spec with its forearms turned to ease the wrists, at one key or through the clip. The same spec when that changes nothing. */
+  eased(keyIndex?: number): MotionSpec;
+}
 
 /** The open spec with its playhead and undo steps, shared by the Author tab and the FPS Lab. */
 export interface MotionSpecSession {
@@ -75,6 +90,8 @@ export interface MotionSpecSession {
   redo(): boolean;
   save(): Promise<void>;
   getWeaponSolve(side: 'L' | 'R'): WeaponSolveStatus | null;
+  /** Only on arms the session can read the wrists of. */
+  readonly wrists?: WristGuide;
 }
 
 export interface MotionAuthorWeaponIkProvider {

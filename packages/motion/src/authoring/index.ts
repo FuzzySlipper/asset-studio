@@ -20,6 +20,7 @@ export * from './weapon-track.js';
 export * from './weapon-keys.js';
 export * from './arms-bake.js';
 export * from './arms-clip.js';
+export * from './wrist-strain.js';
 export * from './preview.js';
 export * from './extract.js';
 export * from './fps.js';

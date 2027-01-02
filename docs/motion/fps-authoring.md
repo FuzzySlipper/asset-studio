@@ -64,7 +64,7 @@ Boxes are viewport fractions from the top left, measured from ready poses ([Firs
 - **The world zooms.** Narrow its field of view (70 to about 50 degrees) as the gun comes up, and slow the look by the same ratio.
 - **The gun has its own field of view.** Rusty Engine's `ViewmodelFovYDegrees` draws the arms and gun narrower than the world. About 45 degrees for a pistol makes the sights large and puts the forearm below the frame.
 - **Long guns too.** With no crosshair, a front sight 2 degrees off centre is a miss. Give each gun its own aimed clips with its front sight on the centre.
-- **The arm is almost never seen.** Show the back of the gun and at most the hand. Drop the elbow under the gun, past what a real wrist allows if need be: nobody sees the bend. Then carry the gun back toward the eye until the cuff leaves the frame.
+- **The arm is almost never seen.** Show the back of the gun and at most the hand. Drop the elbow under the gun as far as the wrist stays easy (see [Wrists](#wrists-studio-motion-wrist-check)). Then carry the gun back toward the eye until the cuff leaves the frame.
 
 Preview aimed poses with a second context file that has the aimed `fovDeg`.
 
@@ -567,6 +567,7 @@ A game's clips can also be edited on the arms that ship, in a project tab. rusty
 
 - The edited view follows the keys. Between them the next bake can land a few centimetres off it, and up to about 10 cm in the fastest swings, because the bake finds its own way from key to key. After **Save** the arms show the new bake.
 - **Elbow right** and **Elbow down** set a key's `forearm` (`offForearm` for the other hand), which decides how much sleeve shows. The panel says when the forearm gives way to keep the wrist in range.
+- Under the key strip, two lines show where each wrist is strained, and the text below says how it bends now. **This key** and **Whole clip** turn the forearms until the wrists are easy. See [Wrists](#wrists-studio-motion-wrist-check).
 - Everything the bake would not read is left out: layers, rolls, leading parts and support hand switches.
 - Edits that are not saved stay with the tab when you look at another clip or other arms, and the clip list marks them. They are gone when the page is reloaded.
 
@@ -577,6 +578,7 @@ animations: {
   items: [{
     id: 'Sword_Cut', kind: 'embedded', clipName: 'Sword_Cut',
     weaponId: 'sword', sharedWith: ['sword', 'katana'],         // picking the clip leaves any of these in the hand
+    // `easesSides: ['R']` when another clip's keys decide the left forearm.
     edit: { weaponRig: 'rigs/sword.weapon-rig.json', wrist: { flexion: 80, extension: 75, radial: 35, ulnar: 50 } },
   }],
   clipSpecs: {
@@ -601,11 +603,40 @@ A project can keep its shipped clips as sources and bake only what changed, with
 studio motion rekey --clips-glb source.clips.glb --jobs jobs.json --out clips.glb
 ```
 
-Each job is `{clip, sourceSpec, spec, weaponRig, refit?, as?, camera?, wrist?}`. `sourceSpec` says what the source clip does and `spec` what it should do now; the result is what the FPS Lab shows for that edit. A job that asks for nothing new gives the source back unchanged, so fingers, reloads and free hands survive. Give `sourceSpec` keys that lie on the clip's real path: a key's distance from it is kept as the clip's own stray.
+Each job is `{clip, sourceSpec, spec, weaponRig, refit?, as?, camera?, wrist?, ease?}`. `sourceSpec` says what the source clip does and `spec` what it should do now; the result is what the FPS Lab shows for that edit. A job that asks for nothing new gives the source back unchanged, so fingers, reloads and free hands survive. Give `sourceSpec` keys that lie on the clip's real path: a key's distance from it is kept as the clip's own stray.
 
 With `refit`, the clip is held by another weapon instead: grip on grip, or sights on sights between two guns, with that weapon's fingers. `as` names the new clip. Check an aimed gun afterwards: one whose sights sit far closer together than the first one's can end up half a degree off.
 
 Rusty Wandering's `authoring/tools/held/fps_clips.py` is a complete example: source clips, one spec per family, a copy per weapon, and holds that take their shots and reloads along.
+
+#### Wrists (`studio motion wrist-check`)
+
+Wrists are easy to get wrong, and they spoil a pose even when the grip is exact. A wrist bends easily toward the palm. Away from it there is tension, and sideways it hardly moves. People turn the whole forearm to keep out of the last two.
+
+| Bend of the hand against its forearm | Easy up to | Painful from |
+| --- | --- | --- |
+| toward the palm | 45° | 70° |
+| toward the back of the hand | 30° | 50° |
+| toward the little finger | 20° | 32° |
+| toward the thumb | 12° | 22° |
+
+Yellow is tense, between the two; red is painful. Bends in two directions add up. **A clip may pass through yellow and red, but never stay there**: a wrist is flagged when it is red for more than 0.25 s, past easy for more than 0.5 s, or strained for the whole clip. Nothing is blocked. The flags say what to fix.
+
+```bash
+# The clips as the game gets them, with the game's own vertical FOV. Worst first.
+studio motion wrist-check game/arms.glb --fov 75
+studio motion wrist-check game/arms.glb --clips rifle_idle,rifle_aim --all --strict
+```
+
+`--all` also lists what is only passed through. `--strict` exits 1 when a wrist the player sees stays red. It works on any GLB with UE5 hand joints.
+
+Each flag says what to change, and the order matters:
+
+1. **Turn the forearm.** It names the key `forearm` that eases the wrist. It only picks elbows a player could have: below the eye, within reach of the shoulder and out of the middle of the view.
+2. **Turn the hand on the weapon** when no elbow will do. The fingers stay where they are and the palm goes round the handle. Fingers allow about 20-30°. Every clip of that weapon gains from it, so do this before easing single clips.
+3. **Aim the weapon another way** when that is not enough either. A few degrees often do for a guard. A swing may need another path.
+
+`motion rekey` does the first step for you: a job with `"ease": true` turns the forearms of its `spec` before it bakes, and its report has the result as `easedSpec`. `"ease": {"sides": ["R"], "keep": [0, 4]}` eases one hand and leaves keys alone. Ease still poses first. Actions that start and end on one keep those keys, and the keys between have to follow its forearm, or the elbow whips back and forth. Look at the result: an eased elbow can still put too much sleeve in the picture.
 
 ### Creating a Project-Specific FPS Studio Tab (`ctx.mountMotionWorkspace`)
 Any game repo can add a preconfigured sidebar tab to Asset Studio Hub (already loaded with its character, weapon dropdown + `weapon-rig/1` sidecars, animation clip list, `+ Template…` Jam Bar, and FPS Lab) in ~25 lines using a Studio plugin (`studio-plugins/fps-anim.mjs` registered in `asset-studio.json`):
@@ -683,7 +714,8 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **DO** measure a pistol's handle from its mesh. `parts.primaryGrip.point` goes inside the wood and its `axis` runs up the handle, not along the barrel. Otherwise the hand closes on the trigger guard, and the fit score stays high because the fingers do touch the gun. `motion grip` warns about this.
 - **DO** seat the web of the thumb on the back of the handle, so the thumb crosses over the wood where the player sees it. A hand seated on the handle's centre line drives the wood through the thumb. Move `parts.primaryGrip.point` up the back of the handle (3-5 cm on the pistols in Rusty Wandering) until `motion grip` stops warning, and try seats with the same options the bake uses.
 - **DO** run `motion grip-check` on every solved grip and on the clips that use it, then look at the `--proof` close-ups. Numbers catch a thumb inside the wood; only the picture shows an unnatural wrist.
-- **DO** send an aimed pistol's elbow down, out of the frame. A true one-handed aim puts the sleeve across the sights.
+- **DO** run `motion wrist-check` on finished clips. No wrist may stay yellow or red; passing through is fine.
+- **DO** send an aimed pistol's elbow down, out of the frame, as far as the wrist stays easy. A true one-handed aim puts the sleeve across the sights.
 - **DON'T** kick an aimed gun straight back. It is already under the eye, so a few centimetres push its lock through the camera's near plane, and pieces of it hang in the air for a frame or two. Let the muzzle rise instead, and check that no triangle crosses the near plane inside the view on any frame of the hold or the shot. This only shows in a preview whose `eyeAnchorM` is right in depth: 6 cm too far back hid it on eleven guns.
 - **DO** hold a long gun close, and never lengthen an arm to reach it. Put the support hand just ahead of the trigger guard, further back than a real shooter would and tucked under the gun so only fingers show, with the stock behind the camera. Perspective shortens the barrel so much that a hand halfway along it looks as if it's at the muzzle. The forearm then rises from the bottom edge and only a short piece of it is seen, as in Counter-Strike 2. In tales-doom a hand 55 cm ahead of the eye needed forearms stretched to 3.2 times their length, which smeared their paint and looked like rubber. At 35 to 40 cm the real arm reached, but still looked over-extended to a blind critic. At 22 to 28 cm only the hand and cuff show.
 - **DO** seat the body low enough under the camera that shoulders and the support elbow are out of view, and turn the torso as little as the reach allows. Keep the upper arm in an arms-only model, without shoulder pads, so a throw or punch shows an elbow and not a cut end. A forearm wider than its hand can be slimmed by about a fifth.

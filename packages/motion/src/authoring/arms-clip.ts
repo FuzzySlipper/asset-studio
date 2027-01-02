@@ -12,6 +12,7 @@ import { defaultFpsCameraConfig, fpsCameraBasis, resolveFpsEyePositionFromBase, 
 import { compileMotion, evaluateWeaponIkAt, type CompiledMotion, type MotionSpec, type WeaponIkKey, type WeaponIkLayer } from './spec.js';
 import type { Side } from './types.js';
 import { scaleWeaponGeometry, socketScale, type WeaponRigSpec } from './weapon-rig.js';
+import { easedForearm, forearmForBend, handFrame, wristBendOf, wristEase, wristSpells, wristStrain, WristProbe, type ElbowView, type WristBend, type WristEase, type WristSample } from './wrist-strain.js';
 import { isWeaponIkLayer } from './weapon-keys.js';
 
 const DEG = Math.PI / 180;
@@ -23,6 +24,10 @@ const HOLD_FAR_M = 0.08;
 /** Seconds of retiming that cost as much as calling a key a new one. */
 const NEW_KEY_COST_SEC = 0.2;
 const CHANGED_KEY_COST_SEC = 0.05;
+/** Times the forearms are turned and looked at again. */
+const EASE_ROUNDS = 16;
+/** How much of the way to the easiest elbow one round goes. */
+const EASE_STEP = 0.7;
 /** Share of the hand's roll each forearm twist joint takes, and of its own roll each upper arm one turns back. */
 const FORE_TWISTS = [['lowerarm_twist_01', 0.8], ['lowerarm_twist_02', 0.2]] as const;
 const UPPER_TWISTS = [['upperarm_twist_01', -0.8], ['upperarm_twist_02', -0.2]] as const;
@@ -149,6 +154,7 @@ export class ArmsClip {
   private readonly carrier: string | null;
   private readonly refit: { socket: Rigid; from: Rigid; fingers: Array<[Bone, Quaternion]> } | null;
   private readonly wrist: WristRange;
+  private readonly probe: WristProbe;
   private camera: FpsCameraConfig;
   private tracks: Array<{ target: Vector3 | Quaternion; interpolant: Interpolant }> = [];
   private duration = 0;
@@ -171,6 +177,7 @@ export class ArmsClip {
     this.rig = options.rig;
     this.camera = defaultFpsCameraConfig(options.camera);
     this.wrist = { ...DEFAULT_WRIST_RANGE, ...options.wrist };
+    this.probe = new WristProbe(options.root, options.skeleton);
     const held = gripForHandAxes(options.weaponRig, options.skeleton);
     this.weaponRig = scaleWeaponGeometry(held, socketScale(held.socket));
     this.socket = seat(held);
@@ -274,6 +281,145 @@ export class ArmsClip {
   public weaponAsked(spec: MotionSpec, t: number): { position: Vector3; quaternion: Quaternion } | null {
     const target = this.target(this.editOf(spec).plan, t);
     return target ? { position: target.p, quaternion: target.q } : null;
+  }
+
+  // ---- The wrists ----------------------------------------------------------------------------------
+
+  /** How a wrist is bent as the arms are posed now, and how hard that is on it. */
+  public wristNow(side: Side): { bend: WristBend; strain: number; seen: boolean } {
+    const { bend, at } = this.probe.read(this.sideOf(side));
+    const { eye, right, up, forward } = this.view();
+    const from = at.sub(eye);
+    const half = Math.tan((this.camera.fovDeg * Math.PI) / 360) * from.dot(forward);
+    return { bend, strain: wristStrain(bend), seen: half > 0 && Math.abs(from.dot(up)) <= half && Math.abs(from.dot(right)) <= half * this.camera.aspect };
+  }
+
+  /** What would ease that wrist. */
+  public wristEase(side: Side): WristEase {
+    return wristEase(this.sideOf(side), this.probe.read(this.sideOf(side)), this.view());
+  }
+
+  private view(): ElbowView {
+    return { ...fpsCameraBasis(this.camera), eye: resolveFpsEyePositionFromBase(new Vector3(), this.camera) };
+  }
+
+  /** Both wrists through the whole of `spec`. Leaves the arms posed at its end. */
+  public wristsThrough(spec: MotionSpec, frames = Math.max(1, Math.round(spec.duration * 30))): Record<Side, WristSample[]> {
+    const out: Record<Side, WristSample[]> = { R: [], L: [] };
+    for (let i = 0; i <= frames; i++) {
+      const t = (spec.duration * i) / frames;
+      this.pose(spec, t);
+      for (const side of ['R', 'L'] as const) out[side].push({ t, ...this.wristNow(side) });
+    }
+    return out;
+  }
+
+  /** The key field that says which way this hand's forearm runs, when the clip was baked with one. */
+  public forearmField(side: Side): 'forearm' | 'offForearm' | null {
+    const field = this.sideOf(side) === this.mainSide() ? 'forearm' : 'offForearm';
+    const named = this.baked.layer?.keys.some((k) => Array.isArray((k as unknown as Record<string, unknown>)[field]));
+    return named && (field === 'forearm' || this.support) ? field : null;
+  }
+
+  /**
+   * The same spec with its forearms turned, as little as it takes, until no wrist stays strained. Only the elbows move. An
+   * elbow is never sent where a player's own could not be, so a hand that is turned badly on its weapon stays strained.
+   * Keys in `keep` stay as they are, such as those that stand in a pose other clips share. A turn that strains the wrists more
+   * between the keys, or whips the forearm about, is not taken.
+   */
+  public easeWrists(spec: MotionSpec, options: { sides?: readonly Side[]; keep?: readonly number[] } = {}): MotionSpec {
+    const keep = new Set(options.keep);
+    let out = structuredClone(spec);
+    for (const side of options.sides ?? (['R', 'L'] as const)) {
+      const field = this.forearmField(side);
+      if (!field) continue;
+      const s = this.sideOf(side);
+      // What a clip costs: the strain past easy on average, its worst moment, and how much faster than it was its forearm turns.
+      let [best, least, pace] = [out, Infinity, Infinity];
+      const asked = out;
+      for (let round = 0; round <= EASE_ROUNDS; round++) {
+        const keys = placingLayer(out)!.keys as unknown as Array<{ t: number } & Record<string, unknown>>;
+        const named = keys.flatMap((k, i) => (Array.isArray(k[field]) ? [i] : []));
+        const more = new Map(named.map((i) => [i, { by: new Vector3(), weight: 0 }]));
+        const samples = this.wristsThrough(out)[side];
+        const held = wristSpells(samples).filter((w) => w.held);
+        const fastest = this.forearmPace(out, s);
+        if (!round) pace = fastest;
+        const cost = samples.reduce((sum, w) => sum + Math.max(0, w.strain - 1), 0) / samples.length + Math.max(0, ...samples.map((w) => w.strain - 2)) / 4 + Math.max(0, fastest - pace * 1.25) / 600;
+        // Moving an elbow has to be worth it.
+        if (cost < least * (best === asked ? 0.8 : 1)) [best, least] = [out, cost];
+        if (!held.length || round === EASE_ROUNDS) break;
+        for (const { t, strain } of samples) {
+          if (strain <= 1 || !held.some((w) => t >= w.from && t <= w.to)) continue;
+          this.pose(out, t);
+          const by = this.towardEase(s);
+          const next = named.findIndex((i) => keys[i].t > t);
+          const a = named[next < 0 ? named.length - 1 : Math.max(0, next - 1)];
+          const b = next < 0 ? a : named[next];
+          const u = keys[b].t > keys[a].t ? clamp((t - keys[a].t) / (keys[b].t - keys[a].t), 0, 1) : 0;
+          for (const [i, w] of [[a, 1 - u], [b, u]] as const) {
+            const share = more.get(i)!;
+            share.by.addScaledVector(by, w);
+            share.weight += w;
+          }
+        }
+        out = structuredClone(out);
+        const edited = placingLayer(out)!.keys as unknown as Array<Record<string, unknown>>;
+        for (const [i, { by, weight }] of more) {
+          if (weight < 1e-6 || keep.has(i)) continue;
+          const way = new Vector3(...(edited[i][field] as [number, number, number])).normalize().addScaledVector(by, EASE_STEP / weight).normalize();
+          edited[i][field] = way.toArray().map((n) => Math.round(n * 1000) / 1000);
+        }
+      }
+      out = best;
+    }
+    return out;
+  }
+
+  /** The same spec with the forearms of one key turned so that its own pose is easy, as far as an elbow goes. */
+  public easeKey(spec: MotionSpec, index: number, sides: readonly Side[] = ['R', 'L']): MotionSpec {
+    let out = spec;
+    for (const side of sides) {
+      const field = this.forearmField(side);
+      const s = this.sideOf(side);
+      const at = placingLayer(out)?.keys[index];
+      if (!field || !at || !Array.isArray((at as unknown as Record<string, unknown>)[field])) continue;
+      const strainOf = (next: MotionSpec) => (this.pose(next, at.t), this.wristNow(side).strain);
+      let [best, least, now] = [out, strainOf(out), out];
+      for (let round = 0; round < EASE_ROUNDS && least > 1; round++) {
+        this.pose(now, at.t);
+        const by = this.towardEase(s);
+        now = structuredClone(now);
+        const key = placingLayer(now)!.keys[index] as unknown as Record<string, [number, number, number]>;
+        key[field] = new Vector3(...key[field]).normalize().addScaledVector(by, EASE_STEP).normalize().toArray().map((n) => Math.round(n * 1000) / 1000) as [number, number, number];
+        const strain = strainOf(now);
+        if (strain < least) [best, least] = [now, strain];
+      }
+      out = best;
+    }
+    return out;
+  }
+
+  /** From where a forearm runs now to where it would ease the wrist, seen as right, up and ahead. */
+  private towardEase(side: 'l' | 'r'): Vector3 {
+    const view = this.view();
+    const hand = this.probe.read(side);
+    const now = forearmForBend(side, hand.frame, hand.bend).negate();
+    return easedForearm(side, hand, view).way.sub(new Vector3(now.dot(view.right), now.dot(view.up), now.dot(view.forward)));
+  }
+
+  /** The fastest a forearm turns in `spec`, in degrees a second. */
+  private forearmPace(spec: MotionSpec, side: 'l' | 'r'): number {
+    const frames = Math.max(1, Math.round(spec.duration * 30));
+    let [last, fastest] = [null as Vector3 | null, 0];
+    for (let i = 0; i <= frames; i++) {
+      this.pose(spec, (spec.duration * i) / frames);
+      const { frame, bend } = this.probe.read(side);
+      const way = forearmForBend(side, frame, bend);
+      if (last) fastest = Math.max(fastest, (last.angleTo(way) * 180 * frames) / (Math.PI * Math.max(1e-6, spec.duration)));
+      last = way;
+    }
+    return fastest;
   }
 
   // ---- The spec ------------------------------------------------------------------------------------
@@ -429,17 +575,12 @@ export class ArmsClip {
 
   /** The forearm (elbow to wrist) nearest to the one asked for that the hand can keep its turn on. */
   private inReach(fore: Vector3, hand: Quaternion, s: 'l' | 'r'): Vector3 {
-    const at = (n: string) => this.rest.get(`${n}_${s}`)!.p;
-    // The hand's axes at rest: across it, along it, and out of its back or palm.
-    const y = direction(at('hand'), at('middle_01'));
-    const x = s === 'l' ? at('index_01').clone().sub(at('pinky_01')) : at('pinky_01').clone().sub(at('index_01'));
-    x.addScaledVector(y, -x.dot(y)).normalize();
-    const frame = this.turned(`hand_${s}`, hand).multiply(new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, new Vector3().crossVectors(x, y))));
-    const v = fore.clone().applyQuaternion(frame.clone().invert());
-    const out = s === 'l' ? -1 : 1;
-    const flexion = clamp(Math.atan2(v.z, v.y) / DEG, WRIST_SPARE - this.wrist.extension, this.wrist.flexion - WRIST_SPARE) * DEG;
-    const ulnar = clamp(-Math.asin(clamp(v.x * out, -1, 1)) / DEG, WRIST_SPARE - this.wrist.radial, this.wrist.ulnar - WRIST_SPARE) * DEG;
-    return new Vector3(-Math.sin(ulnar) * out, Math.cos(ulnar) * Math.cos(flexion), Math.cos(ulnar) * Math.sin(flexion)).applyQuaternion(frame);
+    const frame = this.turned(`hand_${s}`, hand).multiply(handFrame(s, (n) => this.rest.get(`${n}_${s}`)!.p));
+    const { flexion, ulnar } = wristBendOf(s, frame, fore);
+    return forearmForBend(s, frame, {
+      flexion: clamp(flexion, WRIST_SPARE - this.wrist.extension, this.wrist.flexion - WRIST_SPARE),
+      ulnar: clamp(ulnar, WRIST_SPARE - this.wrist.radial, this.wrist.ulnar - WRIST_SPARE),
+    });
   }
 
   private roll(turn: Quaternion, axis: Vector3): number {
