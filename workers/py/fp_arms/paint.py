@@ -55,7 +55,7 @@ def lattice_noise(points, cell, seed):
 
 def paint(materials, kinds, light, detail, along):
     """
-    The painted sheet, sRGB 0-1, and its occlusion, roughness and metal, empty texels filled from their neighbours. `kinds`
+    The painted sheet, sRGB 0-1, and its occlusion, roughness and metal, empty texels filled in. `kinds`
     names each texel's material (empty where no mesh is), `light` is how squarely it faces the light (-1 to 1), `detail` its
     own texture's value (0 to 1) and `along` where it lies on its limb, the last axis down it (metres).
     """
@@ -98,4 +98,7 @@ def paint(materials, kinds, light, detail, along):
             out[near], maps[near] = np.roll(out, shift, axis)[near], np.roll(maps, shift, axis)[near]
             grown |= near
         filled = grown
+    # The rest takes the sheet's average: a game that shrinks the sheet mixes it into the islands.
+    if filled.any():
+        out[~filled], maps[~filled] = out[filled].mean(axis=0), maps[filled].mean(axis=0)
     return out, maps

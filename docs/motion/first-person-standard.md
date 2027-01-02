@@ -33,7 +33,7 @@ studio motion arms authoring/specs/arms/arms.json --out-dir build/arms          
 studio motion arms authoring/specs/arms/arms.json --out-dir build/arms --set mail # one
 ```
 
-It needs `rusty-parahuman` beside asset-studio, or `RUSTY_PARAHUMAN`. Each set becomes `<set>.glb`: skeleton, mesh, one material with base colour and ORM (occlusion, roughness, metal) sheets, no clips. The command exports the body, puts it on the rig, cuts it to arms and the legs a kick shows, grows sleeves on it, and paints everything on one sheet of even texels.
+It needs `rusty-parahuman` beside asset-studio, or `RUSTY_PARAHUMAN`. Each set becomes `<set>.glb`: skeleton, mesh, one material with a painted sheet, no clips. The command exports the body, puts it on the rig, cuts it to arms and the legs a kick shows, grows sleeves on it, and paints everything on one sheet of even texels.
 
 ```json
 {
@@ -52,6 +52,7 @@ It needs `rusty-parahuman` beside asset-studio, or `RUSTY_PARAHUMAN`. Each set b
 | --- | --- |
 | `skeleton` | The set whose proportions all sets take. Changing it, or its body, means the clips no longer fit. |
 | `scale` | Size of the arms in the view. |
+| `stance`, `eye` | Only for clips made on a body that stood differently: a GLB whose skeleton every body stands as, and where its camera is (metres, from the floor). A new game leaves both out. |
 | `sheet` | Pixels along the square sheet. At 1024 a texel is under 1 mm. |
 | `base` | The Parahuman spec. A set's `params` and `wardrobe` go over it. |
 
@@ -60,7 +61,7 @@ A set:
 | Field | Meaning |
 | --- | --- |
 | `paint` | Which material each part takes: `skin`, `garment`, `bracers`, `legs`, `boots`. A part that is not named is left out. |
-| `glove` | `paint`; `to`: how far past the wrist, metres; `lift`: thickness; `"fingers": "cut"` for bare fingertips. |
+| `glove` | `paint`; `to`: how far past the wrist, metres; `lift`: thickness; `"fingers": "cut"` for bare fingertips; `bands`, as on a sleeve. |
 | `sleeves.<name>` | A sleeve grown on the arm itself. Parahuman's own stop mid-forearm. |
 
 A sleeve:
@@ -70,7 +71,7 @@ A sleeve:
 | `paint` | Its material. |
 | `profile` | Pairs of metres up the arm from the wrist, and metres off the skin. A step makes a cuff. |
 | `plain`, `wrinkle` | Where the folds start, and how deep they are. |
-| `bands` | `from`, `to`, `paint`: trim round the sleeve. |
+| `bands` | `from`, `to`, `paint`: trim round the sleeve. `dash` breaks it into stitches of that length, metres. |
 | `spots` | `at`, `round` (degrees), `radius`, `paint`: buttons. |
 
 A material:
@@ -81,7 +82,7 @@ A material:
 | `tone` | Its middle, 0 darkest to 1 lightest. |
 | `light` | Painted-in light. Keep it low where the game lights the arms. |
 | `detail`, `folds`, `foldCell`, `grain`, `grainCell`, `dither`, `rings` | How strongly, and how finely, a texel moves from there. |
-| `rough`, `metal` | For the ORM sheet. |
+| `rough`, `metal` | The surface, 0 to 1. Arms with any metal also carry an ORM sheet (occlusion, roughness, metal). The Engine does not read that from a model, so the game must take it out and pass it as `MaterialRequest.OrmMap`, as Chaos does; otherwise the whole arm draws as metal. |
 
 **To add a skin**, add a set and build. Nothing else changes: same clips, same grips, same rigs. Keep a glove's `lift` under a millimetre or two, or fingers sink into handles that fitted before.
 
@@ -145,7 +146,7 @@ Wrists bend easily towards the palm, a little towards the back, and hardly at al
 | Game | Rig and clips | Arms | Weapons |
 | --- | --- | --- | --- |
 | Chaos | standard | `studio motion arms` | plain meshes, painted by the game's `held.wgsl` |
-| Dagger | standard rig; bought clips, replaced one by one | Parahuman, own builder (`authoring/tools/fp-arms`), which this command was made from | plain meshes |
-| Wandering | standard rig, own keys | Parahuman, own builder (`authoring/tools/held`) | plain meshes |
+| Dagger | standard rig; bought clips, replaced one by one | `studio motion arms`; its claw arms are its own (`authoring/tools/fp-arms`) | plain meshes |
+| Wandering | standard rig, own keys | `studio motion arms`, by `authoring/tools/held/fps_clips.py body` | plain meshes |
 
 Dagger's bought clips and the arms files that carry them must never be committed or reused in another game: see its `authoring/tools/fp-arms/README.md`.

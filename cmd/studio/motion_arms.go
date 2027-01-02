@@ -26,10 +26,14 @@ The recipe is described in docs/motion/first-person-standard.md.`
 
 // armsRecipe is the part of the recipe this command needs. workers/py/fp_arms reads the rest.
 type armsRecipe struct {
-	Schema   string         `json:"schema"`
-	Skeleton string         `json:"skeleton"`
-	Base     map[string]any `json:"base"`
-	Sets     map[string]struct {
+	Schema   string `json:"schema"`
+	Skeleton string `json:"skeleton"`
+	// Stance is the GLB whose skeleton every body stands as, and Eye where its camera is (metres, from the floor): for clips
+	// made on a body that did not stand as Parahuman does now. A relative path starts at the recipe.
+	Stance string         `json:"stance"`
+	Eye    []float64      `json:"eye"`
+	Base   map[string]any `json:"base"`
+	Sets   map[string]struct {
 		Params   map[string]any `json:"params"`
 		Wardrobe map[string]any `json:"wardrobe"`
 	} `json:"sets"`
@@ -74,6 +78,17 @@ func readArmsRecipe(path string) (armsRecipe, error) {
 	if _, ok := recipe.Sets[recipe.Skeleton]; !ok {
 		return recipe, fmt.Errorf("%s: skeleton %q is not one of its sets", path, recipe.Skeleton)
 	}
+	if recipe.Eye != nil && len(recipe.Eye) != 3 {
+		return recipe, fmt.Errorf("%s: eye needs three numbers", path)
+	}
+	if recipe.Stance != "" {
+		if !filepath.IsAbs(recipe.Stance) {
+			recipe.Stance = filepath.Join(filepath.Dir(path), recipe.Stance)
+		}
+		if _, err := os.Stat(recipe.Stance); err != nil {
+			return recipe, fmt.Errorf("%s: stance: %w", path, err)
+		}
+	}
 	return recipe, nil
 }
 
@@ -105,7 +120,11 @@ func exportArmsBody(ctx context.Context, worker *nodeworker.Client, recipe armsR
 	if err := os.WriteFile(config, raw, 0o644); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, tool, "export", filepath.Join(root, "data"), config, body, "--headless", "--profile", "first-person")
+	export := []string{"export", filepath.Join(root, "data"), config, body, "--headless", "--profile", "first-person"}
+	if recipe.Stance != "" {
+		export = append(export, "--clip-pack", recipe.Stance)
+	}
+	cmd := exec.CommandContext(ctx, tool, export...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -125,9 +144,13 @@ func exportArmsBody(ctx context.Context, worker *nodeworker.Client, recipe armsR
 	if len(said.EyeAnchorRest) != 3 {
 		return fmt.Errorf("%s: parahuman export gave no eye anchor", set)
 	}
+	eye := said.EyeAnchorRest
+	if recipe.Eye != nil {
+		eye = recipe.Eye
+	}
 	var report map[string]any
 	return worker.Call(ctx, "motion.convertRig", map[string]any{
-		"inGlb": body, "out": filepath.Join(dir, set+".glb"), "rig": "fp-view-68", "eyeAnchorM": said.EyeAnchorRest,
+		"inGlb": body, "out": filepath.Join(dir, set+".glb"), "rig": "fp-view-68", "eyeAnchorM": eye,
 	}, &report)
 }
 

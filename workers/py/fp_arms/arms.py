@@ -39,6 +39,8 @@ COARSER = {"legs": 3, "boots": 2.5}
 KIND_OF = (("skin", "skin"), ("garment/trousers", "legs"), ("garment/", "garment"), ("bracers/", "bracers"), ("boots/", "boots"))
 # A grown sleeve's sides round the limb and the longest step between its rings (metres).
 SIDES, STEP = 18, .018
+# About how far it is round a gloved wrist (metres), for a band's dashes.
+WRIST_ROUND = .18
 
 
 def unit(v):
@@ -264,8 +266,30 @@ def pieces_of(body, chosen):
             up = np.where(left, body.up_arm(piece["at"], "l"), body.up_arm(piece["at"], "r"))
             worn = (*PALM, *FORE, *(f"{f}_0{i}" for f in FINGERS for i in ((1,) if glove.get("fingers") == "cut" else (1, 2, 3))))
             piece["glove"] = body.share(piece, worn) * (up < glove.get("to", 9))
+            # How far up the arm, and how far round it at the wrist, for its bands.
+            piece["ring"] = np.stack([up, around(body, piece["at"])], axis=1)
             piece["at"] = piece["at"] + piece["normal"] * (glove.get("lift", 0) * (piece["glove"] > .5))[:, None]
     return [p for p in pieces if len(p["faces"])]
+
+
+def around(body, at):
+    """How far round its forearm each point lies, in degrees."""
+    out = np.zeros(len(at))
+    for side, here in (("l", at[:, 0] > 0), ("r", at[:, 0] <= 0)):
+        wrist, elbow = body.at[f"hand_{side}"], body.at[f"lowerarm_{side}"]
+        x = unit(np.cross(elbow - wrist, (0, 0, 1)))
+        off = at[here] - wrist
+        out[here] = np.degrees(np.arctan2(off @ np.cross(unit(elbow - wrist), x), off @ x))
+    return out
+
+
+def banded(bands, up, along):
+    """Which texels each band covers, by metres up the limb and round it: (texels, the band's material)."""
+    for band in bands:
+        on = (up >= band["from"]) & (up < band["to"])
+        if band.get("dash"):
+            on &= along % (band["dash"] * 2) < band["dash"]
+        yield on, band["paint"]
 
 
 def charts(piece):
@@ -359,11 +383,16 @@ def painted_sheet(pieces, chosen, materials, side, light_of):
             if piece.get("glove") is not None:
                 gloved = shares @ piece["glove"][face] > .5
                 kinds[rows[gloved], columns[gloved]] = chosen["glove"]["paint"]
+                if bands := chosen["glove"].get("bands"):
+                    ring = piece["ring"][face].copy()
+                    ring[:, 1] += np.round((ring[0, 1] - ring[:, 1]) / 360) * 360  # A face over the seam, unrolled.
+                    up, turn = (shares @ ring).T
+                    for on, material in banded(bands, up, turn / 360 * WRIST_ROUND):
+                        kinds[rows[on & gloved], columns[on & gloved]] = material
             if sleeve:
                 up, turn = (shares @ piece["ring"][face]).T
-                for band in sleeve.get("bands", []):
-                    on = (up >= band["from"]) & (up < band["to"])
-                    kinds[rows[on], columns[on]] = band["paint"]
+                for on, material in banded(sleeve.get("bands", []), up, turn / 360 * np.ptp(piece["uv"][:, 0])):
+                    kinds[rows[on], columns[on]] = material
                 for spot in sleeve.get("spots", []):
                     off = np.abs((turn - spot["round"] + 180) % 360 - 180) / 360 * np.ptp(piece["uv"][:, 0])
                     on = np.hypot(off, up - spot["at"]) < spot["radius"]
@@ -430,11 +459,19 @@ def write_arms(out, skeleton, mesh, image, maps, name):
                   "WEIGHTS_0": builder.add(weights, "VEC4")}
     doc["meshes"] = [{"name": name, "primitives": [{"attributes": attributes, "indices": builder.add(mesh["faces"].astype(np.uint32).ravel(), "SCALAR"), "material": 0}]}]
     doc["nodes"].append({"name": name, "mesh": 0, "skin": 0})
-    doc["images"] = [{"name": n, "mimeType": "image/png", "bufferView": builder.view(png(i))} for n, i in ((name, image), (f"{name}-orm", maps))]
+    # The Engine reads a model's own surface from its two numbers and not from a map, and would draw a map's 1 as solid
+    # metal. So only arms with metal on them carry the map, which their game hands over as an OrmMap.
+    rough, metal = maps[..., 1:].mean(axis=(0, 1)).tolist()
+    sheets, surface = [(name, image)], {"metallicFactor": 0, "roughnessFactor": round(rough, 2)}
+    if metal:
+        sheets.append((f"{name}-orm", maps))
+        surface = {"metallicRoughnessTexture": {"index": 1}, "metallicFactor": 1, "roughnessFactor": 1}
+    doc["images"] = [{"name": n, "mimeType": "image/png", "bufferView": builder.view(png(i))} for n, i in sheets]
     doc["samplers"] = [{"magFilter": 9728, "minFilter": 9728}]
-    doc["textures"] = [{"sampler": 0, "source": 0}, {"sampler": 0, "source": 1}]
-    doc["materials"] = [{"name": name, "doubleSided": True, "occlusionTexture": {"index": 1},
-                         "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 1}, "metallicFactor": 1, "roughnessFactor": 1}}]
+    doc["textures"] = [{"sampler": 0, "source": i} for i in range(len(sheets))]
+    doc["materials"] = [{"name": name, "doubleSided": True, "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, **surface}}]
+    if metal:
+        doc["materials"][0]["occlusionTexture"] = {"index": 1}
     doc["scenes"] = [{"nodes": [skeleton.order.index(n) for n in skeleton.order if n not in skeleton.parent] + [len(doc["nodes"]) - 1]}]
     doc["bufferViews"], doc["accessors"] = builder.views, builder.accessors
     glb.write(out, doc, builder.blob)
