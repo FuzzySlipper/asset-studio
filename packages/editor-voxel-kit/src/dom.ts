@@ -58,6 +58,27 @@ export function options(select: HTMLSelectElement, names: readonly (string | { v
   select.value = value;
 }
 
+/** Populates a `<select>` with top-level options and `<optgroup>` sections. */
+export function groupedOptions(
+  select: HTMLSelectElement,
+  items: readonly ({ value: string; label: string; disabled?: boolean } | { label: string; options: readonly { value: string; label: string; disabled?: boolean }[] })[],
+  value: string,
+): void {
+  fill(
+    select,
+    items.map((item) =>
+      'options' in item
+        ? h(
+            'optgroup',
+            { label: item.label },
+            item.options.map((opt) => h('option', { value: opt.value, disabled: opt.disabled ?? false }, opt.label)),
+          )
+        : h('option', { value: item.value, disabled: item.disabled ?? false }, item.label),
+    ),
+  );
+  select.value = value;
+}
+
 /** Sets a field's text, unless it is that already: setting it would move the caret to its end. */
 export function keepText(field: HTMLTextAreaElement, text: string): void {
   if (field.value !== text) field.value = text;

@@ -18,6 +18,7 @@ import {
   type ResolvedClump,
   type WoodExportSpec,
 } from './tree-foliage.js';
+import { resolveSlopes } from './slopes.js';
 import { boundsOf, type ModelBody } from './voxel-model.js';
 
 export interface GlbOptions {
@@ -57,6 +58,8 @@ export interface ModelGlb {
   prunedVoxels?: number;
   /** Count of foliage leaf-spray cards generated in Primitive 1. */
   foliageCards?: number;
+  /** Count of cubes resolved to 45° slope or corner shapes. */
+  slopedCubes?: number;
 }
 
 const FLOAT = 5126;
@@ -173,6 +176,8 @@ export async function modelGlb(body: ModelBody, set: SurfaceSetSpec | null, pict
   );
 
   const rig: Rig | null = options.rigged ? rigOf(workBody) : null;
+  const resolvedShapes = resolveSlopes(workBody);
+  const slopedCubes = resolvedShapes ? resolvedShapes.reduce((sum, s) => sum + (s !== 0 ? 1 : 0), 0) : 0;
   const baked = bakeModel(workBody, set, pictures, {
     texels: options.texels ?? texelsFor(workBody, options.images),
     jointOf: rig?.jointOf,
@@ -416,6 +421,7 @@ export async function modelGlb(body: ModelBody, set: SurfaceSetSpec | null, pict
     size,
     ...(prunedVoxels > 0 ? { prunedVoxels } : {}),
     ...(foliageCards > 0 ? { foliageCards } : {}),
+    ...(slopedCubes > 0 ? { slopedCubes } : {}),
   };
 }
 

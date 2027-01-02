@@ -107,6 +107,8 @@ func (c checker) checkModel(d *Document, model Definition) {
 	drawn := map[string]bool{} // parts with cubes
 	partOf := map[string]string{}
 	fixes := map[string]bool{} // marks that hold it
+	pictures, _ := spec["pictures"].(map[string]any)
+	hasPictures := len(pictures) > 0
 	legend, _ := c.object(spec, "legend", "", true)
 	for _, mark := range names(legend) {
 		at := fmt.Sprintf(".legend['%s']", mark)
@@ -115,6 +117,7 @@ func (c checker) checkModel(d *Document, model Definition) {
 			continue
 		}
 		surface, part := "", body
+		hasSlope := false
 		switch entry := legend[mark].(type) {
 		case string:
 			surface = entry
@@ -130,11 +133,27 @@ func (c checker) checkModel(d *Document, model Definition) {
 				}
 				fixes[mark] = is
 			}
+			if rawSlope, there := entry["slope"]; there {
+				if _, _, _, errMsg := ParseSlopeSpec(rawSlope); errMsg != "" {
+					c.problem(at+".slope", "%s", errMsg)
+				} else {
+					hasSlope = true
+				}
+			}
 			if turn, there := c.integer(entry, "turn", at, false); there && (turn < 0 || turn > 3) {
 				c.problem(at+".turn", "turn is how many quarter turns a picture is given, 0 to 3, not %d.", turn)
 			}
-			if variant, there := c.integer(entry, "variant", at, false); there && (variant < 0 || variant > mostVariant) {
-				c.problem(at+".variant", "variant is one of a surface's looks in the game, 0 to %d, not %d.", mostVariant, variant)
+			if variant, there := c.integer(entry, "variant", at, false); there {
+				switch {
+				case variant < 0 || variant > mostVariant:
+					c.problem(at+".variant", "variant is one of a surface's looks in the game, 0 to %d, not %d.", mostVariant, variant)
+				case hasSlope && variant > MostCutVariant:
+					c.problem(at+".variant", "A mark with a slope may use variant 0 to %d, not %d.", MostCutVariant, variant)
+				case !hasSlope && variant >= FirstCutVariant && variant <= LastCutVariant:
+					c.problem(at+".variant", "variant %d to %d are reserved for cubes with a slope.", FirstCutVariant, LastCutVariant)
+				case hasPictures && variant >= FirstPicturedVariant:
+					c.problem(at+".variant", "In a model with pictures, variant is at most %d, not %d.", FirstCutVariant-1, variant)
+				}
 			}
 		default:
 			c.problem(at, "A mark is the name of a surface, or an object with a \"surface\" and a \"part\".")
@@ -157,7 +176,11 @@ func (c checker) checkModel(d *Document, model Definition) {
 		c.warn(".legend", "No cube is \"held\", so in a game nothing holds it to its %s.", stands)
 	}
 	lit := c.checkLamps(spec, legend, used)
-	c.checkPictures(spec, legend, used)
+	var slopes *SlopeAnalysis
+	if hasSize && hasPictures {
+		slopes = ResolveModelSlopes(spec, size)
+	}
+	c.checkPictures(spec, legend, used, slopes)
 	c.checkHybridTreeLayers(spec, legend)
 	c.checkReferences(spec)
 	c.checkOverlays(d, spec)
@@ -334,7 +357,7 @@ func (c checker) checkLamps(spec, legend map[string]any, used map[string]bool) m
 }
 
 // checkPictures checks the places for pictures. Images are the lab's only, so one that is not there is no problem of the model.
-func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool) {
+func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool, slopes *SlopeAnalysis) {
 	pictures, _ := c.object(spec, "pictures", "", false)
 	on := map[string]string{} // side and mark to the picture that is there
 	type laid struct {
@@ -362,6 +385,7 @@ func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool
 			c.problem(at+".turn", "Only a picture on the top or under is turned. Turn the image instead.")
 		}
 		shown := false
+		var shownMarks []string
 		marks, _ := c.list(picture, "marks", at, true)
 		for i, value := range marks {
 			mark, _ := value.(string)
@@ -369,6 +393,7 @@ func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool
 				c.problem(fmt.Sprintf("%s.marks[%d]", at, i), "'%v' is not a mark of the model's legend.", value)
 				continue
 			}
+			shownMarks = append(shownMarks, mark)
 			shown = shown || used[mark]
 			if other, taken := on[side+mark]; taken && other != name && used[mark] {
 				c.problem(fmt.Sprintf("%s.marks[%d]", at, i), "The cubes of '%s' show '%s' on that side already.", mark, other)
@@ -377,6 +402,11 @@ func (c checker) checkPictures(spec, legend map[string]any, used map[string]bool
 		}
 		if used != nil && !shown {
 			c.problem(at+".marks", "No cube of the model shows it.")
+		}
+		if slopes != nil && shown {
+			if xyz, conflict := slopes.OutermostSloped(side, shownMarks); conflict {
+				c.problem(at, "Picture '%s' lies on the cube at %v, which has a slope: a cube has one or the other.", name, xyz)
+			}
 		}
 		if level && shown {
 			flat[side] = append(flat[side], laid{name, turn, firstCubes(spec, marks, side == "top")})

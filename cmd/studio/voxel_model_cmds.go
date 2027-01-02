@@ -86,6 +86,7 @@ type voxelGlbResult struct {
 	Size         [3]float64        `json:"size"`
 	PrunedVoxels int               `json:"prunedVoxels,omitempty"`
 	FoliageCards int               `json:"foliageCards,omitempty"`
+	SlopedCubes  int               `json:"slopedCubes,omitempty"`
 	Asset        json.RawMessage   `json:"asset"`
 	Notes        []string          `json:"notes"`
 }
@@ -204,9 +205,16 @@ func runVoxelExportGlb(args []string) error {
 	for _, note := range result.Notes {
 		fmt.Fprintln(os.Stderr, "note:", note)
 	}
-	extra := ""
+	var extras []string
+	if result.SlopedCubes > 0 {
+		extras = append(extras, fmt.Sprintf("%d sloped", result.SlopedCubes))
+	}
 	if result.FoliageCards > 0 || result.PrunedVoxels > 0 {
-		extra = fmt.Sprintf(", %d primitives, %d foliage cards, %d pruned", result.Primitives, result.FoliageCards, result.PrunedVoxels)
+		extras = append(extras, fmt.Sprintf("%d primitives, %d foliage cards, %d pruned", result.Primitives, result.FoliageCards, result.PrunedVoxels))
+	}
+	extra := ""
+	if len(extras) > 0 {
+		extra = ", " + strings.Join(extras, ", ")
 	}
 	fmt.Printf("%s -> %s: %d cubes, %d triangles, %d materials%s, %dx%d picture, %.1f kB, %.3f m high\n",
 		result.Subject, outAbs, result.Cubes, result.Triangles, len(result.Materials), extra, result.Atlas[0], result.Atlas[1], float64(result.Bytes)/1000, result.Size[2])
@@ -727,7 +735,7 @@ func voxelSetOf(command string, doc *voxelkit.Document, id string) (string, erro
 }
 
 func runVoxelNew(args []string) error {
-	flags, pos := splitFlagsAndPositionals(args, takesValues("id", "size", "cube", "set", "surfaces", "surface"))
+	flags, pos := splitFlagsAndPositionals(args, takesValues("id", "size", "cube", "set", "surfaces", "surface", "slope"))
 	set := flag.NewFlagSet("voxel new", flag.ExitOnError)
 	id := set.String("id", "", "Id of the first model (default: the file's name)")
 	size := set.String("size", "16,16,16", "Cubes to the east, the south and up")
@@ -735,6 +743,7 @@ func runVoxelNew(args []string) error {
 	setID := set.String("set", "", "surface_set to use where the file has several")
 	surfaces := set.String("surfaces", "", "File with the surface set (required)")
 	surface := set.String("surface", "", "Surface of the block to start from (default: the set's first)")
+	slope := set.String("slope", "", "Optional slope rule for the starter mark (e.g. \"top\", \"top south\", \"top north, top south\")")
 	asJSON := set.Bool("json", false, "Emit JSON output")
 	_ = set.Parse(flags)
 	if len(pos) != 1 {
@@ -742,6 +751,13 @@ func runVoxelNew(args []string) error {
 	}
 	if *surfaces == "" {
 		return fmt.Errorf("new: --surfaces FILE is required, the file with the surface_set the model is made of")
+	}
+	var parsedSlope any
+	if strings.TrimSpace(*slope) != "" {
+		var err error
+		if parsedSlope, err = voxelkit.ParseSlopeInput(*slope); err != nil {
+			return fmt.Errorf("new: --slope: %w", err)
+		}
 	}
 	var edges [3]int
 	parts := strings.Split(*size, ",")
@@ -806,15 +822,208 @@ func runVoxelNew(args []string) error {
 		}
 		layers = append(layers, map[string]any{"times": edges[2] - high, "rows": blank})
 	}
-	model := map[string]any{"type": "voxel_model", "id": name, "surfaces": chosen, "cube": *cube, "size": edges, "legend": map[string]string{"#": made}, "layers": layers}
+	var legend any = map[string]string{"#": made}
+	if parsedSlope != nil {
+		legend = map[string]any{"#": map[string]any{"surface": made, "slope": parsedSlope}}
+	}
+	model := map[string]any{"type": "voxel_model", "id": name, "surfaces": chosen, "cube": *cube, "size": edges, "legend": legend, "layers": layers}
 	if err := writeVoxelModel(outAbs, model, *surfaces); err != nil {
 		return err
 	}
 	if *asJSON {
-		return writeJSON(map[string]any{"ok": true, "out": outAbs, "id": name, "size": edges, "cube": *cube, "surfaces": chosen})
+		payload := map[string]any{"ok": true, "out": outAbs, "id": name, "size": edges, "cube": *cube, "surfaces": chosen}
+		if parsedSlope != nil {
+			payload["slope"] = parsedSlope
+		}
+		return writeJSON(payload)
 	}
-	fmt.Printf("%s -> %s: %d by %d by %d cubes of %g m, made of %s\n", name, outAbs, edges[0], edges[1], edges[2], *cube, made)
+	extra := ""
+	if parsedSlope != nil {
+		extra = fmt.Sprintf(", slope %v", parsedSlope)
+	}
+	fmt.Printf("%s -> %s: %d by %d by %d cubes of %g m, made of %s%s\n", name, outAbs, edges[0], edges[1], edges[2], *cube, made, extra)
 	return nil
+}
+
+func runVoxelSlope(args []string) error {
+	const command = "slope"
+	flags, pos := splitFlagsAndPositionals(args, takesValues("model", "mark", "set", "surfaces"))
+	fs := flag.NewFlagSet("voxel slope", flag.ExitOnError)
+	modelID := fs.String("model", "", "voxel_model to inspect or edit (default: first model in file)")
+	mark := fs.String("mark", "", "Legend mark to update when using --set or --clear")
+	setSlope := fs.String("set", "", "Slope rule to set (e.g. \"top\", \"top south\", \"top north, top south\")")
+	clearSlope := fs.Bool("clear", false, "Clear slope from --mark")
+	surfaces := fs.String("surfaces", "", "File with the surface set, where it is not found by itself")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(flags)
+	explicit := flagSetExplicit(fs)
+	if len(pos) != 1 {
+		return fmt.Errorf("%s: expected one voxel_model JSON file", command)
+	}
+	editing := explicit["set"] || *clearSlope
+	if explicit["set"] && *clearSlope {
+		return fmt.Errorf("%s: pass either --set or --clear, not both", command)
+	}
+	if editing && *mark == "" {
+		return fmt.Errorf("%s: --mark is required with --set or --clear", command)
+	}
+	if !editing && *mark != "" {
+		return fmt.Errorf("%s: --mark requires --set or --clear", command)
+	}
+	doc, err := voxelkit.LoadWith(pos[0], voxelkit.Options{Surfaces: *surfaces})
+	if err != nil {
+		return err
+	}
+	var target *voxelkit.Definition
+	for i := range doc.Models {
+		if *modelID == "" || doc.Models[i].ID == *modelID {
+			target = &doc.Models[i]
+			break
+		}
+	}
+	if target == nil {
+		if *modelID != "" {
+			return fmt.Errorf("%s: no voxel_model %q in %s", command, *modelID, pos[0])
+		}
+		return fmt.Errorf("%s: %s has no voxel_model", command, pos[0])
+	}
+	size := modelSizeOf(target.JSON)
+	if editing {
+		legend, _ := target.JSON["legend"].(map[string]any)
+		rawEntry, ok := legend[*mark]
+		if !ok {
+			return fmt.Errorf("%s: model %q has no legend mark %q", command, target.ID, *mark)
+		}
+		var parsed any
+		if !*clearSlope {
+			parsed, err = voxelkit.ParseSlopeInput(*setSlope)
+			if err != nil {
+				return fmt.Errorf("%s: --set: %w", command, err)
+			}
+			if entryMap, isMap := rawEntry.(map[string]any); isMap {
+				if vNum, ok := entryMap["variant"].(json.Number); ok {
+					if v, err := vNum.Int64(); err == nil && v > voxelkit.MostCutVariant {
+						return fmt.Errorf("%s: mark %q has variant %d; sloped cubes support variants 0 to %d", command, *mark, v, voxelkit.MostCutVariant)
+					}
+				}
+			}
+			// Check for picture-on-sloped-cube conflict against candidate legend before mutating.
+			if pics, _ := target.JSON["pictures"].(map[string]any); len(pics) > 0 {
+				candSpec := map[string]any{}
+				for k, v := range target.JSON {
+					candSpec[k] = v
+				}
+				candLegend := map[string]any{}
+				for k, v := range legend {
+					candLegend[k] = v
+				}
+				candEntry := map[string]any{}
+				switch e := rawEntry.(type) {
+				case string:
+					candEntry["surface"] = e
+				case map[string]any:
+					for k, v := range e {
+						candEntry[k] = v
+					}
+				}
+				candEntry["slope"] = parsed
+				candLegend[*mark] = candEntry
+				candSpec["legend"] = candLegend
+				candAnalysis := voxelkit.ResolveModelSlopes(candSpec, size)
+				for picName, rawPic := range pics {
+					picMap, _ := rawPic.(map[string]any)
+					side, _ := picMap["side"].(string)
+					rawMarks, _ := picMap["marks"].([]any)
+					var picMarks []string
+					for _, rm := range rawMarks {
+						if s, ok := rm.(string); ok {
+							picMarks = append(picMarks, s)
+						}
+					}
+					if xyz, conflict := candAnalysis.OutermostSloped(side, picMarks); conflict {
+						return fmt.Errorf("%s: picture %q lies on the cube at %v, which would have a slope", command, picName, xyz)
+					}
+				}
+			}
+		}
+		params := map[string]any{"subject": target.ID, "mark": *mark}
+		if !*clearSlope {
+			params["slope"] = parsed
+		}
+		var result struct {
+			ID    string `json:"id"`
+			Mark  string `json:"mark"`
+			Slope any    `json:"slope"`
+			Text  string `json:"text"`
+		}
+		if err := callVoxelWorker("voxel.setSlope", doc, params, &result); err != nil {
+			return err
+		}
+		if err := replaceVoxelFile(doc, doc.Files[target.File].Path, result.Text); err != nil {
+			return err
+		}
+		doc, err = voxelkit.LoadWith(pos[0], voxelkit.Options{Surfaces: *surfaces})
+		if err != nil {
+			return err
+		}
+		for i := range doc.Models {
+			if doc.Models[i].ID == target.ID {
+				target = &doc.Models[i]
+				break
+			}
+		}
+		size = modelSizeOf(target.JSON)
+	}
+	analysis := voxelkit.ResolveModelSlopes(target.JSON, size)
+	if analysis == nil {
+		return fmt.Errorf("%s: model %q has invalid size", command, target.ID)
+	}
+	if *asJSON {
+		payload := map[string]any{
+			"ok":          true,
+			"id":          target.ID,
+			"totalCubes":  analysis.TotalCubes,
+			"slopedCubes": analysis.SlopedCubes,
+			"marks":       analysis.ByMark,
+		}
+		if editing {
+			payload["editedMark"] = *mark
+			payload["cleared"] = *clearSlope
+		}
+		return writeJSON(payload)
+	}
+	fmt.Printf("%s: %d/%d cubes sloped\n", target.ID, analysis.SlopedCubes, analysis.TotalCubes)
+	for _, rep := range analysis.ByMark {
+		if rep.Slope == nil {
+			fmt.Printf("  %s (%s): whole (%d cubes)\n", rep.Mark, rep.Surface, rep.Cubes)
+			continue
+		}
+		var parts []string
+		for _, name := range voxelkit.SortedShapeNames(rep.Shapes) {
+			parts = append(parts, fmt.Sprintf("%s=%d", name, rep.Shapes[name]))
+		}
+		breakdown := ""
+		if len(parts) > 0 {
+			breakdown = " [" + strings.Join(parts, ", ") + "]"
+		}
+		fmt.Printf("  %s (%s): slope %v (%d/%d sloped)%s\n", rep.Mark, rep.Surface, rep.Slope, rep.Sloped, rep.Cubes, breakdown)
+	}
+	return nil
+}
+
+func modelSizeOf(spec map[string]any) [3]int {
+	var out [3]int
+	list, _ := spec["size"].([]any)
+	for i := range 3 {
+		if len(list) == 3 {
+			if n, ok := list[i].(json.Number); ok {
+				if f, err := n.Float64(); err == nil {
+					out[i] = int(f)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func containsText(list []string, sought string) bool {

@@ -431,8 +431,17 @@ button.as-vk-chip {
 
 .as-vk-legend-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.as-vk-slope-select {
+  max-width: 145px;
+}
+
+.as-vk-slope-list {
+  width: 18ch;
 }
 
 .as-vk-layers {

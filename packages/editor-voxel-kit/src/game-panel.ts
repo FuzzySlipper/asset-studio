@@ -6,6 +6,7 @@ import { partNames, pivotOf } from './motions.js';
 import { referenceFor } from './picture-cut.js';
 import type { ReferencesSpec } from './references.js';
 import { BODY, placeOf, shapeOf, type HingeSpec, type JointSpec, type LampSpec, type Mark, type ModelBody, type PartSpec, type PictureSpec, type Side, type Stands } from './voxel-model.js';
+import { FIRST_CUT_VARIANT, LAST_CUT_VARIANT, MOST_CUT_VARIANT, resolveSlopes } from './slopes.js';
 
 export interface GameEvents {
   onStands: (stands: Stands) => void;
@@ -73,14 +74,15 @@ export class GamePanel {
   private readonly rows = h('div', { class: 'as-vk-clips' });
 
   constructor(private readonly events: GameEvents) {
-    this.element.append(this.summary, h('p', { class: 'as-vk-quiet' }, 'How it stands, holds together and shines where a game breaks, pushes and burns it. A GLB has only its pictures, and prop boxes have none of this.'), this.rows);
+    this.element.append(this.summary, h('p', { class: 'as-vk-quiet' }, 'How it stands, holds together, slopes and shines where a game breaks, pushes and burns it. A GLB has its slopes and pictures, and prop boxes have none of this.'), this.rows);
   }
 
   show(body: ModelBody): void {
     const hinges = Object.values(body.parts).filter(({ joint }) => jointName(joint) === 'hinge').length;
+    const sloped = body.marks.filter(({ slope }) => slope !== undefined).length;
     const lamps = Object.keys(body.lamps ?? {}).length;
     const pictures = Object.keys(body.pictures ?? {}).length;
-    const told = [body.stands && body.stands !== 'floor' && `on a ${body.stands}`, hinges && `${hinges} hinged`, lamps && `${lamps} lit`, pictures && `${pictures} pictured`].filter(Boolean);
+    const told = [body.stands && body.stands !== 'floor' && `on a ${body.stands}`, sloped && `${sloped} sloped`, hinges && `${hinges} hinged`, lamps && `${lamps} lit`, pictures && `${pictures} pictured`].filter(Boolean);
     this.summary.textContent = told.length ? `In the game (${told.join(', ')})` : 'In the game';
     rebuilt(this.rows, () => fill(this.rows, this.stands(body), this.marks(body), this.joints(body), this.lamps(body), this.pictures(body)));
   }
@@ -97,6 +99,17 @@ export class GamePanel {
       h('h4', {}, 'Cubes'),
       body.marks.map((mark) => {
         const put = (change: Partial<Mark>) => this.events.onMark({ ...mark, ...change });
+        const hasSlope = mark.slope !== undefined;
+        const slopeLabel = Array.isArray(mark.slope) ? mark.slope.join(', ') : mark.slope;
+        const variantTitle = hasSlope
+          ? `Which of the looks that the game gives the surface (0–${MOST_CUT_VARIANT} on sloped cubes)`
+          : `Which of the looks that the game gives the surface (0–${FIRST_CUT_VARIANT - 1}; ${FIRST_CUT_VARIANT}–${LAST_CUT_VARIANT} reserved for slopes)`;
+        const variantField = this.number(`game/${mark.mark}/variant`, variantTitle, mark.variant ?? 0, 1, (variant) => {
+          let next = Math.max(0, Math.min(hasSlope ? MOST_CUT_VARIANT : 8191, Math.round(variant ?? 0)));
+          if (!hasSlope && next >= FIRST_CUT_VARIANT && next <= LAST_CUT_VARIANT) next = FIRST_CUT_VARIANT - 1;
+          put({ variant: next });
+        });
+        if (hasSlope) variantField.max = String(MOST_CUT_VARIANT);
         return h(
           'div',
           { class: 'as-vk-row' },
@@ -104,7 +117,8 @@ export class GamePanel {
           h('span', { class: 'as-vk-field-name' }, mark.surface),
           this.keyed(check('Held', 'Where these lie against the floor, the wall or the ceiling, the thing is fixed to it', mark.held ?? false, (held) => put({ held })), `game/${mark.mark}/held`),
           this.select(`game/${mark.mark}/turn`, 'How its picture is turned, clockwise from above', TURNS, String(mark.turn ?? 0), (turn) => put({ turn: Number(turn) })),
-          h('label', { class: 'as-vk-field' }, 'Look', this.number(`game/${mark.mark}/variant`, 'Which of the looks that the game gives the surface', mark.variant ?? 0, 1, (variant) => put({ variant: Math.max(0, Math.min(8191, Math.round(variant ?? 0))) }))),
+          h('label', { class: 'as-vk-field' }, 'Look', variantField),
+          slopeLabel && h('span', { class: 'as-vk-quiet', title: 'Slope rule set in the legend above' }, `slope: ${slopeLabel}`),
         );
       }),
     );
@@ -235,6 +249,13 @@ export class GamePanel {
     const put = (change: Partial<PictureSpec>) => this.events.onPicture(name, { ...picture, ...change });
     const upright = picture.side !== 'top' && picture.side !== 'under';
     const place = placeOf(body, picture);
+    const resolvedShapes = place ? resolveSlopes(body) : undefined;
+    const [width, height] = body.grid.size;
+    const onSlopedCube = Boolean(
+      place &&
+        resolvedShapes &&
+        place.cubes.some(([x, y, z]) => resolvedShapes[x + width * (y + height * z)] !== 0),
+    );
     const text = (field: 'shows' | 'image', title: string, blank: string): HTMLInputElement => {
       const input = h('input', {
         class: 'as-vk-input', value: picture[field] ?? '', placeholder: blank, title, 'aria-label': title, 'data-key': `picture/${name}/${field}`,
@@ -273,6 +294,7 @@ export class GamePanel {
         referenceFor(picture.side, this.events.references()) && button('From the reference', 'The part of the reference art that lies over its cubes', () => this.events.onReference(name)),
       ),
       ...(picture.image ? [h('div', { class: 'as-vk-row' }, h('label', { class: 'as-vk-field' }, 'its part', part), check('Mirror', 'Left to right', picture.flip ?? false, (flip) => put({ flip: flip || undefined })))] : []),
+      ...(onSlopedCube ? [h('p', { class: 'as-vk-report bad' }, 'Sloped cubes cannot show a picture: clear the slope on those cubes or pick another mark.')] : []),
     ];
   }
 

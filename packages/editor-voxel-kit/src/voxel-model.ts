@@ -9,6 +9,9 @@ import type { Region } from './pixels.js';
 import type { OverlaySpec } from './overlays.js';
 import type { ReferencesSpec } from './references.js';
 import type { FoliageLayerSpec, GroundSkirtSpec, WoodExportSpec } from './tree-foliage.js';
+import type { SlopeSpec } from './slopes.js';
+
+export type { SlopeSpec } from './slopes.js';
 
 /** [east, south, up], as `prop_shapes` have it. */
 export type East = [number, number, number];
@@ -23,6 +26,8 @@ export interface LegendEntry {
   turn?: number;
   /** Which of the looks that a game gives the surface. */
   variant?: number;
+  /** How its cubes are cut at 45 degrees (drawing only), matching upstream `rusty-engine`. */
+  slope?: SlopeSpec;
 }
 
 /** What a thing's origin lies on: the floor, a wall to its north, or the ceiling above it. */
@@ -205,9 +210,24 @@ export function legendEntry(entry: string | LegendEntry): LegendEntry {
   return typeof entry === 'string' ? { surface: entry } : isObject(entry) ? entry : { surface: '' };
 }
 
+function soundSlope(value: unknown): SlopeSpec | undefined {
+  if (typeof value === 'string') return value.trim() ? value : undefined;
+  if (Array.isArray(value) && value.length > 0 && value.every((one) => typeof one === 'string')) {
+    return value.length === 1 ? (value[0].trim() ? value[0] : undefined) : value.slice();
+  }
+  return undefined;
+}
+
 /** What the legend says of a mark, in as few words as it takes. */
-export function entryOf({ surface, part, held, turn, variant }: LegendEntry): string | LegendEntry {
-  const more = { ...(part && part !== BODY ? { part } : {}), ...(held ? { held } : {}), ...(turn ? { turn } : {}), ...(variant ? { variant } : {}) };
+export function entryOf({ surface, part, held, turn, variant, slope }: LegendEntry): string | LegendEntry {
+  const cleanSlope = soundSlope(slope);
+  const more = {
+    ...(part && part !== BODY ? { part } : {}),
+    ...(held ? { held } : {}),
+    ...(turn ? { turn } : {}),
+    ...(variant ? { variant } : {}),
+    ...(cleanSlope !== undefined ? { slope: cleanSlope } : {}),
+  };
   return Object.keys(more).length ? { surface, ...more } : surface;
 }
 
@@ -284,8 +304,17 @@ function soundClips(clips: unknown): Record<string, ClipSpec> {
 export function readModel(spec: VoxelModelSpec, cube = spec.cube ?? DEFAULT_CUBE): ModelBody {
   const [east, south, up] = spec.size;
   const marks = Object.entries(spec.legend).map(([mark, entry]) => {
-    const { surface, part, held, turn, variant } = legendEntry(entry);
-    return { mark, surface: text(surface) ?? '', part: text(part) ?? BODY, ...(held ? { held } : {}), ...(turn ? { turn } : {}), ...(variant ? { variant } : {}) };
+    const { surface, part, held, turn, variant, slope } = legendEntry(entry);
+    const cleanSlope = soundSlope(slope);
+    return {
+      mark,
+      surface: text(surface) ?? '',
+      part: text(part) ?? BODY,
+      ...(held ? { held } : {}),
+      ...(turn ? { turn } : {}),
+      ...(variant ? { variant } : {}),
+      ...(cleanSlope !== undefined ? { slope: cleanSlope } : {}),
+    };
   });
   const slots = new Map(marks.map(({ mark }, at) => [mark, at + 1]));
   const grid = new VoxelGrid([east, up, south]);

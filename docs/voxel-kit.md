@@ -160,7 +160,7 @@ The list has the file's `voxel_model`s and the props of its areas. The two are d
   anything else, at Paint. A click with `Alt` picks at any time, and `Escape` leaves Pick. The swatch beside the buttons is what you draw with now.
 - **Mirror** draws east to west, north to south, both, or in four turns about the middle.
 
-The marks above the slices are the surfaces in use; under "Surfaces" are the rest of the set. The ground has 1 m cells,
+The marks above the slices are the surfaces in use; under "Surfaces" are the rest of the set. For a `voxel_model`, each mark also has a **Slope** selector (`Whole cube`, auto by neighbours such as `top` / `under` / `sides`, explicit 45° slopes, outer/inner corners, or `Custom list…` for comma-separated first-match rules). The ground has 1 m cells,
 and the ruler a tick every 6.25 cm.
 
 The swatches under "Surfaces" show what a surface comes out as: the mean colour of its texture times its `color`. One with a `!` is mud, a bright tint over a texture
@@ -186,7 +186,7 @@ pushed, breaks and burns:
   go with it, and what hangs on a wall is mirrored only from east to west.
 - *Cubes*: "Held" is for those that fix it to what it stands on, such as the plate of a wall lamp. A thing with none stands
   free. A turn and a look are for games that give a surface pictures with a way, such as the grain of planks, or several of
-  them; the view shows neither, and mirroring keeps them as they are. "Split" beside a mark makes another one of the same surface.
+  them; the view shows neither, and mirroring keeps them as they are. Look/variant values `2048` to `4095` are reserved for sloped cubes (which may use `0` to `63`). "Split" beside a mark makes another one of the same surface (for example, to slope only part of it).
 - *Parts*: of one piece with their parent, glued to it with a share of the strength that its cubes have, lying loose on it, as books
   on a shelf, or on a hinge. A part needs cubes; name it beside a mark. A new name for a part takes its joint and its motions along.
 - *Lights*: which cubes shine, and how. A light goes out when those are gone, and what is left of them becomes what "out" says.
@@ -197,7 +197,7 @@ pushed, breaks and burns:
 
 While this is open, the view shows the axis of each hinge in green and the place of each light in yellow.
 
-A GLB has the pictures baked into it and leaves out the rest. Prop boxes leave out all of it. For a game, `rusty asset cube-objects` packs the file.
+A GLB has the slopes and pictures baked into it and leaves out the rest. Prop boxes leave out all of it. For a game, `rusty asset cube-objects` packs the file.
 
 **Overlays** show what a game puts on or about a model as a prefab of its own, such as a quill on a desk or the leaves of a tree, so that you can see whether it sits right. Choose a prefab
 or an effect of the module and press "Add"; "Show overlays" above the view hides them. The lab lists those of the JSON files in the file's folder and in its module's root. Saving keeps them in the
@@ -251,6 +251,8 @@ The Rusty Engine reads what `rusty asset cube-objects` packs of it, with these b
   "legend": {
     "p": { "surface": "brass", "held": true },
     "w": { "surface": "oak", "part": "door", "turn": 1, "variant": 2 },
+    "r": { "surface": "terracotta", "slope": "top south" },
+    "c": { "surface": "oak", "slope": ["top north", "top south"] },
     "t": "oak",
     "l": "lamp_glass",
     "d": "dark_glass"
@@ -271,7 +273,7 @@ The Rusty Engine reads what `rusty asset cube-objects` packs of it, with these b
 ```
 
 `min`, `pivot` and `at` are east, south, up in cubes from the origin, which lies on the floor under the middle, on the wall (where south is 0) or at the
-ceiling (where up is 0). A joint is to the part's `parent`, the body where none is given: `"glued"` (as usual), `"loose"`, `{ "glue": 0 to 1 }` or
+ceiling (where up is 0). A mark's `slope` cuts its cubes at 45° for drawing only (collision, shots, fire, and saves keep whole cubes): two orthogonal sides for a slope (`"top south"`, `"under east"`, `"north west"`), three for an outer corner (`"top south east"`), `"inner"` with three for an inner corner (`"inner top south east"`), one side alone (`"top"`, `"under"`, `"east"`, …) or `"sides"` to resolve automatically by neighbours, or a list taking the first rule that matches empty neighbours. Sloped marks support `variant` `0` to `63`; plain marks must keep off `2048` to `4095` (reserved for slopes), and models with pictures must keep all mark variants at `0` to `2047`. No picture may lie on a sloped cube. A joint is to the part's `parent`, the body where none is given: `"glued"` (as usual), `"loose"`, `{ "glue": 0 to 1 }` or
 a hinge, whose axis goes `east`, `south` or `up` through the `pivot`. Its angles are in degrees from how the model is drawn, by the right hand
 about the axis, with x to the east, y up and z to the south. A lamp shines every way without an `aim`, and from amid its cubes without an `at`; `angle` is the
 whole cone.
@@ -295,6 +297,7 @@ models run in Node, so they need `apps/node-worker` built (`pnpm build`).
 ```bash
 studio voxel validate modules/art/source/props/props.json
 studio voxel new modules/art/source/props/crate.json --surfaces modules/art/relief.json --size 14,14,14
+studio voxel slope modules/art/source/props/crate.json --mark '#' --set 'top north, top south'
 studio voxel export-glb props.json --model acid_drum --rigged --out meshes/props/drum.glb --file meshes/props/drum.glb
 studio voxel export-props props.json --model supply_crate --out boxes.json
 studio voxel export-prop-set modules/art/source/props/props.json --output modules/art
@@ -314,6 +317,7 @@ An image on the command line is a path, `PATH#2/4` for the second of four frames
   Each cube is of the surface nearest to its colour, out of `--only` these, and of `--most` so many in all (8). `--ignore '#000000'` clears a colour from the outside in, such as the shadow
   under a sprite. It takes black things at the edge with it, such as an ink bottle, so use it only where there is such a shadow. Specks are left out and loose parts tied to the rest, so that it packs as one body; `--loose` leaves them. `--pictures` lays the art itself over the cubes, as images in `pictures/` beside
   the model. The model keeps the images as its reference art.
+- `slope` inspects resolved 45° slopes, outer corners, and inner corners per mark (no Node worker needed), or updates a mark's `slope` rule with `--mark M --set SPEC` (comma-separated for a first-match list) or `--mark M --clear`. `new --slope SPEC` sets a slope rule on the starter `#` mark.
 - `cut-pictures` writes every picture that shows a part of an image as an image of its own, and has the model name that.
 - `export-glb` writes a static mesh, or with `--rigged` one with a skin and the model's clips. `--scale` is metres across a
   cube in place of the model's own, and `--texels` pixels across a cube (4, or as many as its pictures need, up to 16). It prints the asset entry for the module:

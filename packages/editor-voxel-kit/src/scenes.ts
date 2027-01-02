@@ -14,7 +14,8 @@ import {
 import type { OverlayLayer } from './overlays.js';
 import { VoxelPiece } from './piece.js';
 import type { Region } from './pixels.js';
-import { Reliefs, carveRelief, cubeRelief } from './relief.js';
+import { Reliefs, carveReliefWithShapes, cubeRelief } from './relief.js';
+import { resolveSlopes } from './slopes.js';
 import { FACES, besideFile, placeOf, trimmed, type ModelBody, type PicturePlace, type Side, type Stands } from './voxel-model.js';
 
 export interface SceneLamp {
@@ -40,6 +41,8 @@ export interface VoxelScene {
   grid: VoxelGrid;
   /** The surface of each slot, from 1. */
   surfaces: string[];
+  /** Per-cell shape ids (0 = cube, 1..28 = slope/corner), present only when any cell is cut. */
+  shapes?: Uint8Array;
   cubeMetres: number;
   lamps: SceneLamp[];
   pictures?: ScenePicture[];
@@ -76,6 +79,7 @@ export interface SceneThing {
 /** A model or a prop on the ground. Props of an area wear at their edges as its walls do. `file` is the model's, for its images. */
 export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options: { worn?: boolean; uncut?: boolean; file?: string; overlays?: OverlayLayer[] } = {}): VoxelScene {
   const { grid, corner, marks } = trimmed(body);
+  const shapes = resolveSlopes({ grid, marks });
   const palette = new Palette();
   const slots = marks.map(({ surface }) => palette.slot(surface));
   const shown = new VoxelGrid(grid.size, grid.cells.map((slot) => (slot ? slots[slot - 1] : 0)));
@@ -90,7 +94,7 @@ export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options:
     };
     return [{ ...place, cubes: place.cubes.filter((cube) => !covered(cube)), side: picture.side, image: picture.image && besideFile(options.file ?? '', picture.image), region: picture.region, flip: picture.flip }];
   });
-  return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], pictures, focus: corner.map((edge) => -edge) as Size3, free: true, stands: body.stands, uncut: options.uncut, overlays: options.overlays };
+  return { grid: shown, surfaces: palette.names, ...(shapes ? { shapes } : {}), cubeMetres: body.cube, lamps: [], pictures, focus: corner.map((edge) => -edge) as Size3, free: true, stands: body.stands, uncut: options.uncut, overlays: options.overlays };
 }
 
 export type ReliefWall = 'wide' | 'strip' | 'blast';
@@ -153,6 +157,15 @@ export function wearEdges(grid: VoxelGrid, palette: Palette, set: SurfaceSetSpec
 
 /** The scene's grid in half cubes, its materials' relief cut, or only halved when `relief` is off. */
 export function sceneHalves(scene: VoxelScene, set: SurfaceSetSpec | null, relief: boolean): VoxelGrid {
+  return sceneHalvesWithShapes(scene, set, relief).grid;
+}
+
+/** Like {@link sceneHalves}, also returning subdivided half-cell slope shapes when the scene has cut cells. */
+export function sceneHalvesWithShapes(
+  scene: VoxelScene,
+  set: SurfaceSetSpec | null,
+  relief: boolean,
+): { grid: VoxelGrid; shapes?: Uint8Array } {
   const reliefs = new Reliefs();
   if (relief && set) {
     scene.surfaces.forEach((name, index) => {
@@ -161,7 +174,7 @@ export function sceneHalves(scene: VoxelScene, set: SurfaceSetSpec | null, relie
       if (cut) reliefs.add(index + 1, cut);
     });
   }
-  return carveRelief(scene.grid, reliefs);
+  return carveReliefWithShapes(scene.grid, reliefs, scene.shapes);
 }
 
 /** Whether a cube of the blast wall is shot out: a ragged crater, deepest in its middle and through there. */

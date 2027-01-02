@@ -22,4 +22,5 @@ export * from './lab.js';
 export * from './export-coordinator.js';
 export * from './element.js';
 export * from './workspace.js';
+export * from './slopes.js';
 export * from './models.js';

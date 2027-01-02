@@ -998,3 +998,83 @@ func TestVoxelRenderMultiKitAutoMatch(t *testing.T) {
 		t.Fatalf("expected auto-matched kit32/marble for --style street32, got %+v", sRes)
 	}
 }
+
+func TestVoxelSlopeCommands(t *testing.T) {
+	bin, repoRoot := buildStudioForParabotTest(t)
+	if _, err := os.Stat(filepath.Join(repoRoot, "apps", "node-worker", "dist", "main.js")); err != nil {
+		t.Skip("the Node worker is not built")
+	}
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	run := func(wantOK bool, args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"voxel"}, append(args, "--json")...)...)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "ASSET_STUDIO_ROOT="+repoRoot)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if (err == nil) != wantOK {
+			t.Fatalf("voxel %v: %v\n%s%s", args, err, out, stderr.String())
+		}
+		if !wantOK {
+			return nil
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatalf("voxel %v JSON: %v\n%s", args, err, out)
+		}
+		return doc
+	}
+
+	if err := os.WriteFile(at("set.json"), []byte(`[{"type":"surface_set","id":"set","surfaces":{"oak":{"color":"#9c6e44"}}}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// new --slope creates a valid sloped starter model.
+	created := run(true, "new", at("roof.json"), "--surfaces", at("set.json"), "--size", "6,6,4", "--slope", "top")
+	if created["slope"] != "top" {
+		t.Fatalf("new --slope: %+v", created)
+	}
+	run(true, "validate", at("roof.json"))
+
+	// inspect mode works and reports resolved sloped cubes.
+	inspected := run(true, "slope", at("roof.json"))
+	if inspected["slopedCubes"].(float64) == 0 {
+		t.Fatalf("expected sloped cubes > 0: %+v", inspected)
+	}
+
+	// export-glb includes slopedCubes count.
+	glb := run(true, "export-glb", at("roof.json"), "--out", at("roof.glb"))
+	if glb["slopedCubes"].(float64) != inspected["slopedCubes"].(float64) {
+		t.Fatalf("export-glb slopedCubes=%v, inspect=%v", glb["slopedCubes"], inspected["slopedCubes"])
+	}
+
+	// export-props notes that slopes are left out on box props.
+	props := run(true, "export-props", at("roof.json"), "--out", at("roof.props.json"))
+	foundNote := false
+	for _, n := range props["notes"].([]any) {
+		if strings.Contains(n.(string), "slopes are left out") {
+			foundNote = true
+		}
+	}
+	if !foundNote {
+		t.Fatalf("expected export-props slope note, got %+v", props["notes"])
+	}
+
+	// slope --mark --set with a comma-separated list, then --clear.
+	setList := run(true, "slope", at("roof.json"), "--mark", "#", "--set", "top north, top south")
+	if setList["editedMark"] != "#" || setList["cleared"] != false {
+		t.Fatalf("unexpected set list response: %+v", setList)
+	}
+	run(true, "validate", at("roof.json"))
+
+	cleared := run(true, "slope", at("roof.json"), "--mark", "#", "--clear")
+	if cleared["slopedCubes"].(float64) != 0 || cleared["cleared"] != true {
+		t.Fatalf("expected 0 sloped cubes after clear: %+v", cleared)
+	}
+
+	// Invalid slope rejected.
+	run(false, "slope", at("roof.json"), "--mark", "#", "--set", "top top")
+	run(false, "new", at("bad.json"), "--surfaces", at("set.json"), "--slope", "bogus")
+}

@@ -1,7 +1,7 @@
 /** Models and props: cubes sculpted in 3D or drawn layer by layer, seen on the ground and as the GLB they export to. */
 import type { PixelPicture } from './bake.js';
 import { SurfaceColors, imagesOf, picturesOf, pixelReader } from './colors.js';
-import { button, check, coalesced, download, fill, h, options, rebuilt, segmented } from './dom.js';
+import { button, check, coalesced, download, fill, groupedOptions, h, options, rebuilt, segmented } from './dom.js';
 import { freeName, isId } from './edits.js';
 import { GamePanel } from './game-panel.js';
 import { imageList } from './image-list.js';
@@ -24,6 +24,7 @@ import { GridPainter } from './painter.js';
 import type { Symmetry } from './picture.js';
 import { modelScene } from './scenes.js';
 import { SLICE_AXES, alongSide, cutAway, pick, reached, sameCells, sculpted, sliceCube, sliceSize, type CubeRange, type SculptAction, type SculptReach, type SculptTool, type SliceAxis } from './sculpt.js';
+import { MOST_CUT_VARIANT, SLOPE_GROUPS, canonicalSlopeInput, resolveSlopes, type SlopeSpec } from './slopes.js';
 import type { Outline, Ray, VoxelStage } from './stage.js';
 import { findSubject, setNamed } from './subject.js';
 import { paintTools } from './tools.js';
@@ -146,6 +147,8 @@ export class ModelTab implements LabTab {
   private slot = 1;
   /** Surfaces chosen for a prop that none of its boxes has yet. */
   private extra: string[] = [];
+  /** Marks currently toggled into custom comma-separated slope list editing. */
+  private customSlopeMarks = new Set<string>();
   private axis: SliceAxis = 'up';
   private level = 0;
   private cut = false;
@@ -331,6 +334,7 @@ export class ModelTab implements LabTab {
     if (key !== this.work?.key) {
       this.lab.prefabs.anew();
       this.extra = [];
+      this.customSlopeMarks.clear();
       this.slot = 1;
       this.level = -1;
       this.playing = null;
@@ -444,12 +448,14 @@ export class ModelTab implements LabTab {
     }
     const { body, model, shape } = work;
     const count = body.grid.cells.reduce((sum, slot) => sum + (slot ? 1 : 0), 0);
+    const resolvedShapes = model ? resolveSlopes(body) : undefined;
+    const cutCount = resolvedShapes ? resolvedShapes.reduce((sum, s) => sum + (s !== 0 ? 1 : 0), 0) : 0;
     const bounds = boundsOf(body.grid);
     const metres = bounds ? [0, 2, 1].map((axis) => ((bounds.to[axis] - bounds.from[axis]) * body.cube).toFixed(2)).join(' × ') : '0';
     this.title.textContent = model ? (model.spec.name ?? model.spec.id) : shape.name;
     this.told.textContent = [
       model ? 'Voxel model' : `Prop of ${shape.key === shape.name ? 'an area' : shape.key.slice(0, -shape.name.length - 1)}`,
-      `${count} cubes of ${body.cube * 100} cm`,
+      `${count} cubes of ${body.cube * 100} cm${cutCount ? ` (${cutCount} sloped)` : ''}`,
       `${metres} m`,
       !work.set && `the surface set ${model ? model.spec.surfaces : (shape.surfaces ?? '')} is not here`,
       this.fileOf(work).readonly && 'read only',
@@ -538,6 +544,64 @@ export class ModelTab implements LabTab {
           'data-key': `${mark.mark}/part`,
           onchange: () => this.repart(mark, part.value.trim() || BODY),
         });
+        const isCustomList = Array.isArray(mark.slope) || this.customSlopeMarks.has(mark.mark);
+        const slopeValue = isCustomList ? '__custom__' : (mark.slope ?? '');
+        let slopeSelect: HTMLSelectElement | null = null;
+        if (model) {
+          const selectEl = h('select', {
+            class: 'as-vk-select as-vk-slope-select',
+            title: 'How its cubes are cut at 45° (drawing only)',
+            'aria-label': `Slope of ${mark.mark}`,
+            'data-key': `${mark.mark}/slope`,
+            onchange: () => {
+              const chosen = selectEl.value;
+              if (chosen === '__custom__') {
+                this.customSlopeMarks.add(mark.mark);
+                rebuilt(this.palette, () => this.buildPalette(work));
+                this.palette.querySelector<HTMLInputElement>(`[data-key="${CSS.escape(`${mark.mark}/slope-list`)}"]`)?.focus();
+                return;
+              }
+              this.customSlopeMarks.delete(mark.mark);
+              this.reslope(mark, chosen ? chosen : undefined);
+            },
+          });
+          groupedOptions(
+            selectEl,
+            [
+              { value: '', label: 'Whole cube' },
+              ...SLOPE_GROUPS,
+              { value: '__custom__', label: 'Custom list…' },
+            ],
+            typeof slopeValue === 'string' ? slopeValue : '__custom__',
+          );
+          if (typeof mark.slope === 'string' && !isCustomList && selectEl.value !== mark.slope) {
+            this.customSlopeMarks.add(mark.mark);
+            selectEl.value = '__custom__';
+          }
+          slopeSelect = selectEl;
+        }
+        let slopeListInput: HTMLInputElement | null = null;
+        if (model && (isCustomList || (mark.slope && slopeSelect?.value === '__custom__'))) {
+          const listEl = h('input', {
+            class: 'as-vk-input as-vk-slope-list',
+            value: Array.isArray(mark.slope) ? mark.slope.join(', ') : (mark.slope ?? ''),
+            placeholder: 'top north, top south',
+            title: 'Comma-separated list of slope rules; each cube picks the first that fits its neighbours',
+            'aria-label': `Slope list of ${mark.mark}`,
+            'data-key': `${mark.mark}/slope-list`,
+            onchange: () => {
+              const parsed = canonicalSlopeInput(listEl.value);
+              if (parsed === null) {
+                this.lab.refuse('Slope must be side pairs (top south), outer/inner corners, a single side, or "sides", separated by commas.');
+                listEl.value = Array.isArray(mark.slope) ? mark.slope.join(', ') : (mark.slope ?? '');
+                return;
+              }
+              if (parsed === undefined) this.customSlopeMarks.delete(mark.mark);
+              this.reslope(mark, parsed);
+            },
+          });
+          slopeListInput = listEl;
+        }
         return h(
           'div',
           { class: 'as-vk-legend-row' },
@@ -548,8 +612,10 @@ export class ModelTab implements LabTab {
           ),
           surface,
           model && part,
+          slopeSelect,
+          slopeListInput,
           h('span', { class: 'as-vk-quiet as-vk-count' }, `× ${counts[at + 1]}`),
-          model && button('Split', `Another mark of ${mark.surface}, for cubes that are of another part, turned, or held`, () => this.addMark(mark)),
+          model && button('Split', `Another mark of ${mark.surface}, for cubes that are of another part, turned, held, or sloped`, () => this.addMark(mark)),
           model && !counts[at + 1] && !named.has(mark.mark) && button('Delete', 'Nothing is drawn with it', () => this.editable() && this.lab.apply(putMark(this.lab.document, model, mark.mark, null), work.key)),
         );
       }),
@@ -818,11 +884,12 @@ export class ModelTab implements LabTab {
     const picture = work?.body.pictures?.[name];
     if (!work?.model || !picture || !this.editable()) return;
     const like = work.body.marks.find(({ mark }) => picture.marks.includes(mark)) ?? work.body.marks[0];
+    const { slope: _slope, ...plainLike } = like;
     const mark = freeMark(like.surface, work.body.marks.map((one) => one.mark));
     this.slot = work.body.marks.length + 1;
     this.setTool({ action: 'paint' });
     const { document } = this.lab;
-    const files = putMark(document, work.model, mark, like);
+    const files = putMark(document, work.model, mark, plainLike);
     this.lab.apply(putNamed({ ...document, files }, work.model, 'pictures', name, { ...picture, marks: [mark] }), work.key);
     this.lab.refuse(`Paint the cubes that show ${name} with ${mark}.`);
   }
@@ -1063,6 +1130,18 @@ export class ModelTab implements LabTab {
       return this.refresh();
     }
     this.lab.apply(putPart(this.lab.document, work.model, mark.mark, part), work.key);
+  }
+
+  private reslope(mark: Mark, slope: SlopeSpec | undefined): void {
+    const { work } = this;
+    if (!work?.model || !this.editable()) return;
+    if (slope !== undefined && (mark.variant ?? 0) > MOST_CUT_VARIANT) {
+      this.lab.refuse(`Mark "${mark.mark}" has look/variant ${mark.variant}; sloped cubes support variants 0 to ${MOST_CUT_VARIANT}.`);
+      return this.refresh();
+    }
+    const { slope: _old, ...rest } = mark;
+    const next: LegendEntry = slope !== undefined ? { ...rest, slope } : rest;
+    this.lab.apply(putMark(this.lab.document, work.model, mark.mark, next), work.key);
   }
 
   private resize(size: number[]): void {

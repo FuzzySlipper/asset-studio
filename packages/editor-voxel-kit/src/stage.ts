@@ -9,7 +9,7 @@ import type { SurfaceSetSpec } from './model.js';
 import type { Size3 } from './grid.js';
 import { OverlayGroup, type FileSource } from './overlay-stage.js';
 import { reliefDistances, reliefReach } from './relief.js';
-import { sceneHalves, type ScenePicture, type VoxelScene } from './scenes.js';
+import { sceneHalvesWithShapes, type ScenePicture, type VoxelScene } from './scenes.js';
 import { FACES } from './voxel-model.js';
 
 /** The screen the game is judged on, by which distances mean what they do there. */
@@ -286,11 +286,31 @@ export class VoxelStage implements ViewportHandle {
     const origin = scene.focus.map((edge) => edge * 2) as Size3;
     const group = new THREE.Group();
     const build = (relief: boolean) => {
-      const faces = !scene.large
-        ? meshFaces(sceneHalves(scene, set, relief), scene.cubeMetres / 2, 0.5, origin, scene.tilesFrom ? (scene.tilesFrom.map((edge) => edge * 2) as Size3) : scene.free ? origin : undefined)
-        : relief
-          ? meshRooms(sceneHalves(scene, set, true), scene.cubeMetres / 2, 0.5, origin)
+      const tilesFrom = scene.tilesFrom
+        ? (scene.tilesFrom.map((edge) => edge * 2) as Size3)
+        : scene.free
+          ? origin
+          : undefined;
+      let faces;
+      if (!scene.large) {
+        if (scene.shapes && !relief) {
+          faces = meshFaces(
+            scene.grid,
+            scene.cubeMetres,
+            1,
+            scene.focus,
+            scene.tilesFrom ?? (scene.free ? scene.focus : [0, 0, 0]),
+            scene.shapes,
+          );
+        } else {
+          const halved = sceneHalvesWithShapes(scene, set, relief);
+          faces = meshFaces(halved.grid, scene.cubeMetres / 2, 0.5, origin, tilesFrom, halved.shapes);
+        }
+      } else {
+        faces = relief
+          ? meshRooms(sceneHalvesWithShapes(scene, set, true).grid, scene.cubeMetres / 2, 0.5, origin)
           : meshRooms(scene.grid, scene.cubeMetres, 1, scene.focus);
+      }
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(faces.positions, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(faces.normals, 3));

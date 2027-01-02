@@ -1,4 +1,5 @@
 /** Models and props without a page or three.js: what the CLI's worker runs, and the lab with it. */
+export * from './slopes.js';
 export * from './voxel-model.js';
 export * from './model-edits.js';
 export * from './motions.js';

@@ -50,8 +50,11 @@ const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
             [--tile-world-m 1.0] [--atlas-px 64] [--cluster 2] [--clip-threshold 5.0] [--title TEXT] [--json]
       Compose a side-by-side pixel-art calibration contact sheet with texel-density ruler and histogram/clipping lints.
 
-  new <file.json> --id ID [--size E,S,U] [--cube METRES] [--set ID] [--surfaces FILE]
+  new <file.json> --id ID [--size E,S,U] [--cube METRES] [--set ID] [--surfaces FILE] [--slope SPEC]
       Start a file of voxel models.
+  slope <file.json> [--model ID] [--mark M (--set SPEC | --clear)] [--surfaces FILE] [--json]
+      Inspect resolved 45° slopes, outer corners, and inner corners per mark, or set/clear a mark's "slope" rule.
+      SPEC is a single rule (e.g. "top south", "inner top south east", "top", "sides") or comma-separated list.
   export-glb <file.json> --out prop.glb [--model ID] [--rigged] [--scale METRES] [--texels N] [--file PATH]
              [--prune-floating] [--outward-normals F] [--foliage-atlas PNG] [--foliage-style cascading|domed]
              [--ground-skirt] [--seed N] [--json]
@@ -113,6 +116,8 @@ func runVoxelKit(args []string) error {
 		return runVoxelKitRender(args[1:])
 	case "new":
 		return runVoxelNew(args[1:])
+	case "slope":
+		return runVoxelSlope(args[1:])
 	case "export-glb":
 		return runVoxelExportGlb(args[1:])
 	case "build-tree":

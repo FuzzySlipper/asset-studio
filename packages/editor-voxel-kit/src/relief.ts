@@ -6,6 +6,7 @@
 import { VoxelGrid, type Size3 } from './grid.js';
 import type { ReliefSpec } from './model.js';
 import { MAX_BORDER, effectiveBorder, readPicture } from './picture.js';
+import { isCube, shapeHalf } from './slopes.js';
 
 /** How many cubes about the box a patch is followed into. */
 const REACH = MAX_BORDER / 2 + 2;
@@ -78,16 +79,53 @@ export const FACE_AXES: readonly (readonly [number, number])[] = [
  * its first cube in the world, by which a middle repeats.
  */
 export function carveRelief(grid: VoxelGrid, reliefs: Reliefs, first: Size3 = [0, 0, 0]): VoxelGrid {
+  return carveReliefWithShapes(grid, reliefs, undefined, first).grid;
+}
+
+/**
+ * Like {@link carveRelief}, but also subdivides sloped cells using `shapeHalf` matching `svc_mesh::relief`.
+ * Cut cells receive no relief and keep their `open` flag 0 so adjacent whole cubes keep their sides intact.
+ */
+export function carveReliefWithShapes(
+  grid: VoxelGrid,
+  reliefs: Reliefs,
+  shapes?: Uint8Array,
+  first: Size3 = [0, 0, 0],
+): { grid: VoxelGrid; shapes?: Uint8Array } {
   const [width, height, depth] = grid.size;
   const halves = new VoxelGrid([2 * width, 2 * height, 2 * depth]);
-  for (let z = 0; z < 2 * depth; z += 1) {
-    for (let y = 0; y < 2 * height; y += 1) {
-      for (let x = 0; x < 2 * width; x += 1) {
-        halves.cells[x + 2 * width * (y + 2 * height * z)] = grid.get(x >> 1, y >> 1, z >> 1);
+  const hasShapes = Boolean(shapes && shapes.some((s) => s !== 0));
+  const halfShapes = hasShapes ? new Uint8Array(halves.cells.length) : undefined;
+  for (let z = 0; z < depth; z += 1) {
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const cellIdx = x + width * (y + height * z);
+        const slot = grid.cells[cellIdx];
+        if (!slot) continue;
+        const shape = hasShapes ? shapes![cellIdx] : 0;
+        if (!isCube(shape)) {
+          for (let part = 0; part < 8; part += 1) {
+            const sub = shapeHalf(shape, part);
+            if (sub === null) continue;
+            const hx = 2 * x + (part & 1);
+            const hy = 2 * y + ((part >> 1) & 1);
+            const hz = 2 * z + ((part >> 2) & 1);
+            const hIdx = hx + 2 * width * (hy + 2 * height * hz);
+            halves.cells[hIdx] = slot;
+            if (sub !== 0) halfShapes![hIdx] = sub;
+          }
+          continue;
+        }
+        for (let part = 0; part < 8; part += 1) {
+          const hx = 2 * x + (part & 1);
+          const hy = 2 * y + ((part >> 1) & 1);
+          const hz = 2 * z + ((part >> 2) & 1);
+          halves.cells[hx + 2 * width * (hy + 2 * height * hz)] = slot;
+        }
       }
     }
   }
-  if (!reliefs.pictures.length) return halves;
+  if (!reliefs.pictures.length) return { grid: halves, shapes: halfShapes };
 
   // The box with room about it, so that no step along a patch leaves it.
   const edges = grid.size.map((edge) => edge + 2 * REACH);
@@ -98,10 +136,14 @@ export function carveRelief(grid: VoxelGrid, reliefs: Reliefs, first: Size3 = [0
   for (let z = 0; z < depth; z += 1) {
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
-        const slot = grid.get(x, y, z);
+        const cellIdx = x + width * (y + height * z);
+        const slot = grid.cells[cellIdx];
         if (!slot) continue;
-        picture[index(x, y, z)] = reliefs.of(slot);
-        open[index(x, y, z)] = 0;
+        const shape = hasShapes ? shapes![cellIdx] : 0;
+        const at = index(x, y, z);
+        // Sloped cells get no relief cut, and remain solid (`open = 0`) so neighbours keep their sides whole.
+        picture[at] = isCube(shape) ? reliefs.of(slot) : 0;
+        open[at] = 0;
       }
     }
   }
@@ -194,7 +236,7 @@ export function carveRelief(grid: VoxelGrid, reliefs: Reliefs, first: Size3 = [0
       }
     }
   }
-  return halves;
+  return { grid: halves, shapes: halfShapes };
 }
 
 /** Each cube as eight, for drawing a grid without relief beside one with. */

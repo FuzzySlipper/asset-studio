@@ -21,12 +21,15 @@ import {
   printJson,
   propSetFiles,
   putField,
+  putMark,
   putPiece,
   putPieceReferences,
   putTexturedSurface,
   readBoxes,
   readKitDocument,
   readModel,
+  legendEntry,
+  parseSlopeSpec,
   setNamed,
   resolutionFor,
   samplePalette,
@@ -42,6 +45,7 @@ import {
   type PictureSpec,
   type PixelPicture,
   type ReferencesSpec,
+  type SlopeSpec,
   type SurfaceSetSpec,
   type ViewName,
   type VoxelModelSpec,
@@ -162,6 +166,7 @@ function exportProps(job: Job & { cellMetres?: number; resolution?: number; name
   const resolution = job.resolution ?? 16;
   const notes: string[] = [];
   if (!onCubes(boxes, resolution)) notes.push(`Its cubes of ${body.cube * 100} cm do not fit an area of ${resolution} cubes to a cell, which would move its edges.`);
+  if (body.marks.some((mark) => mark.slope !== undefined)) notes.push('Props of boxes are whole cubes, so its slopes are left out.');
   if (Object.keys(body.clips).length) notes.push('Props do not move, so its clips are left out.');
   return { subject: key, ...told(body), name: job.name ?? body.id, resolution: resolutionFor(boxes, cell / body.cube, job.resolution), boxes, notes };
 }
@@ -330,8 +335,27 @@ function palette(job: Job & { source: Given; colors: number; ignore?: string[]; 
   return { colors: samplePalette(picture, job.colors, job.texture && { ...job.texture, picture: job.texture.picture && received(job.texture.picture) }) };
 }
 
+function setSlope(job: Job & { mark: string; slope?: SlopeSpec | null }) {
+  const document = documentOf(job);
+  const model = document.models.find((one) => !job.subject || one.spec.id === job.subject);
+  if (!model) throw new Error(job.subject ? `no voxel_model "${job.subject}"` : 'the file has no voxel_model');
+  const raw = model.spec.legend[job.mark];
+  if (raw === undefined) throw new Error(`no mark "${job.mark}" in legend of "${model.spec.id}"`);
+  const entry = { ...legendEntry(raw) };
+  if (job.slope === undefined || job.slope === null) {
+    delete entry.slope;
+  } else {
+    if (!parseSlopeSpec(job.slope)) {
+      throw new Error(`invalid slope "${Array.isArray(job.slope) ? job.slope.join(', ') : job.slope}"`);
+    }
+    entry.slope = job.slope;
+  }
+  const files = putMark(document, model, job.mark, entry);
+  return { id: model.spec.id, mark: job.mark, slope: entry.slope ?? null, text: files[model.file].text };
+}
+
 export const VOXEL_METHODS = new Set([
-  'voxel.exportGlb', 'voxel.exportProps', 'voxel.exportPropSet', 'voxel.importProps', 'voxel.importVox', 'voxel.importViews', 'voxel.importPiece', 'voxel.cutPictures', 'voxel.palette',
+  'voxel.exportGlb', 'voxel.exportProps', 'voxel.exportPropSet', 'voxel.importProps', 'voxel.importVox', 'voxel.importViews', 'voxel.importPiece', 'voxel.cutPictures', 'voxel.palette', 'voxel.setSlope',
 ]);
 
 export async function handleVoxel(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -355,6 +379,8 @@ export async function handleVoxel(method: string, params: Record<string, unknown
       return cutPictures(job as Parameters<typeof cutPictures>[0]);
     case 'voxel.palette':
       return palette(job as Parameters<typeof palette>[0]);
+    case 'voxel.setSlope':
+      return setSlope(job as Parameters<typeof setSlope>[0]);
     default:
       throw new Error(`Unknown voxel method: ${method}`);
   }
