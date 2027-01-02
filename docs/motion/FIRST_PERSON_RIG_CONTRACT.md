@@ -44,6 +44,8 @@ The weapon and hands already agree, so no runtime IK is needed. To add sway or r
 
 ## Making arms and clips
 
+[The first-person standard](first-person-standard.md) is the whole process for a game, from arms and skins to checks. These are the single steps.
+
 ```bash
 # Arms from any Parahuman (MetaHuman, GNM or MPFB) exported with --headless
 studio motion convert-rig headless.glb --rig fp-view-68 --out arms.glb

@@ -4,6 +4,7 @@ This directory contains **only** stateless, typed-I/O compute kernels for ML/DCC
 
 - `workers/py/blender/` — 4 minimal headless `blender -b -P` scripts (`remesh.py`, `rig_scaffold.py`, `uv_bake.py`, `render_orbit.py`).
 - `workers/py/vdtm_math/` — Sparse `scipy` Laplacian skinning, cloth chains, and 6-axis UV texture bake kernels.
+- `workers/py/fp_arms/` — Cuts, dresses, paints and fits Parahuman bodies into first-person arms (`studio motion arms`).
 - `workers/py/gsplat/` — PyTorch/`gsplat`/Solv3R bound 3DGS training, distillation, checks, and the 15 special-handling splat rig/geometry repair scripts.
 
 ## Quarantine Rules

@@ -177,6 +177,7 @@ When `bodies[id].recipe` is declared (and `--motions-only` is not passed), `stud
 | --- | --- |
 | **Wiring a game's cast, animations, props & engine loaders** | **This guide** (`docs/motion/PIPELINE.md`) + [`village_starter.bank.json`](specs/banks/village_starter.bank.json) |
 | **Authoring or generating new third-person NPC clips/packs** | [`docs/motion/AGENT_HAPPY_PATH.md`](AGENT_HAPPY_PATH.md) |
+| **Giving a game first-person arms, skins, weapons and clips** | [`docs/motion/first-person-standard.md`](first-person-standard.md) |
 | **Authoring first-person (FPS) viewmodel weapon animations & grips** | [`docs/motion/fps-authoring.md`](fps-authoring.md) + [first-person rig](FIRST_PERSON_RIG_CONTRACT.md) |
 | **Adding finger overlays, persistent hand intent, or two-actor handoffs** | [`docs/motion/hand-layer.md`](hand-layer.md) |
 | **Deep-diving Clip Finisher, SOMA/SMPL-X retargeting, MuJoCo physics, or Kimodo** | [`docs/motion/foundry.md`](foundry.md) |

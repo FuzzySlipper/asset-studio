@@ -2,6 +2,8 @@
 
 > **Agent Handoff & Best-Practices Reference** for authoring game-ready first-person animations, weapon rigs, two-handed (2H) grips, edge-leading melee swings, and articulated weapon parts across game repositories (`tales-*`, `rusty-wandering`, `rusty-riders`, `rusty-dagger`, etc.) using `asset-studio`.
 
+> Setting up a game, or adding a skin or a weapon? Start with [the first-person standard](first-person-standard.md). This guide is about composing and keying the view.
+
 **Core design principle:** **Author the weapon in camera space, not individual arm bone angles — and bake all IK offline into normal clips.** All 6-DOF weapon IK, two-handed off-hand locking, and wide-shoulder retarget polishing happen at authoring/bake time inside `asset-studio`, exporting ordinary skeletal animation clips so game runtimes need **zero runtime weapon IK**.
 
 ---

@@ -31,7 +31,7 @@ const fpsFramingGuidance = `Before placing a first-person weapon:
   Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
 
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|convert-rig|library|build-pack|build-bank|extract|compare|grip|grip-check|wrist-check|rekey|weapon-init|export-prop|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|arms|validate|bake|preview|critique|generate|capture|physics|physics-audit|finish|merge|convert-rig|library|build-pack|build-bank|extract|compare|grip|grip-check|wrist-check|rekey|weapon-init|export-prop|hands|sequence|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -110,6 +110,8 @@ func runMotion(args []string) error {
       Combine multiple skeleton-only clip GLBs into one runtime multi-clip pack GLB (+ merged .marks.json).
   convert-rig <in.glb> --out <out.glb> [--rig ue5-core-82|fp-view-68|ue5-fps-72] [--eye-anchor x,y,z] [--json]
       Losslessly re-rig any humanoid character GLB (MetaHuman 342, GNM 125, MPFB2 125, or UE5) onto the locked humanoid-v2 skeleton (ue5-core-82), or onto the eye-rooted first-person rig (fp-view-68), with identity Y-up root, strict max-4 skin weights, preserved textures/morphs/sockets, and 0.00 mm rest drift.
+  arms <arms.json> --out-dir DIR [--set NAME ...] [--json]
+      Build a game's first-person arms, every skin and outfit on one fp-view-68 skeleton, from a Parahuman recipe (docs/motion/first-person-standard.md).
   library <list|describe|verify> [--category C] [--quality Q] [--tag T] [--offline] [--json]
       Browse, inspect, and verify the Golden Motion Seed Library (docs/motion/library/index.json).
   build-pack <pack.json> --out-dir <dir> [--reference-rig char.glb] [--only id1,id2] [--force] [--dry-run] [--critique] [--critique-sequences] [--host gpu-lab|colab|local] [--json]
@@ -1237,6 +1239,9 @@ func runMotion(args []string) error {
 		return runMotionRekey(subArgs, worker)
 	case "grip-check":
 		return runMotionGripCheck(subArgs, worker)
+	case "arms":
+		return runMotionArms(subArgs, worker)
+
 	case "wrist-check":
 		return runMotionWristCheck(subArgs, worker)
 	case "audit-glb":

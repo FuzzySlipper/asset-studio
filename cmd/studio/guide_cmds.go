@@ -88,6 +88,7 @@ var studioGuideDomains = []guideDomain{
 		},
 		DocFiles: []string{
 			"docs/motion/authoring-v1.md",
+			"docs/motion/first-person-standard.md",
 			"docs/motion/fps-authoring.md",
 			"docs/pipelines/motion.md",
 		},
