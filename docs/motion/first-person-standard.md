@@ -146,7 +146,5 @@ Wrists bend easily towards the palm, a little towards the back, and hardly at al
 | Game | Rig and clips | Arms | Weapons |
 | --- | --- | --- | --- |
 | Chaos | standard | `studio motion arms` | plain meshes, painted by the game's `held.wgsl` |
-| Dagger | standard rig; bought clips, replaced one by one | `studio motion arms`; its claw arms are its own (`authoring/tools/fp-arms`) | plain meshes |
+| Dagger | standard rig, own keys | `studio motion arms`; its claw arms are its own (`authoring/tools/fp-arms`) | plain meshes |
 | Wandering | standard rig, own keys | `studio motion arms`, by `authoring/tools/held/fps_clips.py body` | plain meshes |
-
-Dagger's bought clips and the arms files that carry them must never be committed or reused in another game: see its `authoring/tools/fp-arms/README.md`.
