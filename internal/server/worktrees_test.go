@@ -367,3 +367,60 @@ func TestWorktreeDefaultsInFlightProtectionCapAndDeletedPrune(t *testing.T) {
 		t.Fatal("expected deleted worktree to be pruned immediately by ReapWorktreesOnce")
 	}
 }
+
+func TestWorktreeListsItsOwnPlugins(t *testing.T) {
+	_, wt1Dir, _, _, ts := setupGitWorktreeFixture(t, 2)
+	manifest := `{"schema":"` + config.ProjectSchema + `","project":"wandering-wt","plugins":[{"id":"world","label":"World"},{"id":"branch-only","label":"Branch only","uiModule":"tab.mjs"}]}`
+	if err := os.WriteFile(filepath.Join(wt1Dir, "asset-studio.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, out any) {
+		t.Helper()
+		res, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: %d", path, res.StatusCode)
+		}
+		if err := json.NewDecoder(res.Body).Decode(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var list struct {
+		Worktrees []struct {
+			ID   string `json:"id"`
+			Path string `json:"path"`
+		} `json:"worktrees"`
+	}
+	get("/api/v1/p/wandering-wt/worktrees", &list)
+	wtID := ""
+	for _, w := range list.Worktrees {
+		if filepath.Base(w.Path) == filepath.Base(wt1Dir) {
+			wtID = w.ID
+		}
+	}
+	if wtID == "" {
+		t.Fatalf("worktree not listed: %+v", list)
+	}
+	ids := func(project string) string {
+		var got struct {
+			Plugins []struct {
+				ID string `json:"id"`
+			} `json:"plugins"`
+		}
+		get("/api/v1/p/"+project+"/plugins", &got)
+		out := make([]string, 0, len(got.Plugins))
+		for _, p := range got.Plugins {
+			out = append(out, p.ID)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := ids("wandering-wt"); got != "world" {
+		t.Errorf("main plugins = %q, want world", got)
+	}
+	if got := ids("wandering-wt@" + wtID); got != "world,branch-only" && got != "branch-only,world" {
+		t.Errorf("worktree plugins = %q, want world and branch-only", got)
+	}
+}

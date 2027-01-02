@@ -956,6 +956,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		serveConfinedFile(w, r, rt.Config.ResolvePath(rt.Config.Stores.ConceptImages), rel)
 	case sub == "reload" && r.Method == http.MethodPost:
 		s.handleReloadProject(rt, w, r)
+	case sub == "plugins" && r.Method == http.MethodGet:
+		// The checkout's own manifest: a worktree may declare tabs main does not have yet.
+		writeJSON(w, http.StatusOK, map[string]any{"project": rt.Config.Project, "plugins": rt.Config.Plugins})
 	case sub == "plugins/status" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"plugins": rt.Plugins.Statuses()})
 	case strings.HasPrefix(sub, "plugins/") && strings.HasSuffix(sub, "/restart") && r.Method == http.MethodPost:

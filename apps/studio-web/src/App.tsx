@@ -8,6 +8,7 @@ import {
   apiBase,
   apiJson,
   effectiveProjectId,
+  type PluginSummary,
   findParahumanAssetDir,
   mediaUrl,
   type AnnotationItem,
@@ -366,6 +367,7 @@ export function App() {
     collections: DataCollectionConfig[];
     linkifiers: LinkifierRule[];
   } | null>(null);
+  const [wtPlugins, setWtPlugins] = useState<{ project: string; plugins: PluginSummary[] } | null>(null);
   const [wtArgsOpen, setWtArgsOpen] = useState<boolean>(false);
   const [wtBusy, setWtBusy] = useState<boolean>(false);
 
@@ -565,7 +567,15 @@ export function App() {
     }
   };
 
-  const activeProjectSummary = projectsMeta?.projects.find((p) => p.id === route.project);
+  const mainProjectSummary = projectsMeta?.projects.find((p) => p.id === route.project);
+  // A worktree shows the tabs of its own asset-studio.json; main's stand in until they arrive.
+  const activeProjectSummary = useMemo(
+    () =>
+      mainProjectSummary && wtPlugins?.project === effectiveProject
+        ? { ...mainProjectSummary, plugins: wtPlugins.plugins }
+        : mainProjectSummary,
+    [mainProjectSummary, wtPlugins, effectiveProject],
+  );
   useEffect(() => {
     setFreshnessDismissed(false);
     if (!effectiveProject || !activeProjectSummary?.freshnessCount) {
@@ -602,6 +612,23 @@ export function App() {
       })
       .catch(() => {
         if (alive) setWtDataMeta(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [effectiveProject, route.wt, projectsMeta]);
+  useEffect(() => {
+    if (!effectiveProject || !route.wt || route.wt === 'main') {
+      setWtPlugins(null);
+      return;
+    }
+    let alive = true;
+    void apiJson<{ plugins?: PluginSummary[] }>(`${apiBase(effectiveProject)}/plugins`)
+      .then((res) => {
+        if (alive) setWtPlugins({ project: effectiveProject, plugins: res.plugins ?? [] });
+      })
+      .catch(() => {
+        if (alive) setWtPlugins(null);
       });
     return () => {
       alive = false;
