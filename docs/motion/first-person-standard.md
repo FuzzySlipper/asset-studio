@@ -148,3 +148,4 @@ Wrists bend easily towards the palm, a little towards the back, and hardly at al
 | Chaos | standard | `studio motion arms` | plain meshes, painted by the game's `held.wgsl` |
 | Dagger | standard rig, own keys | `studio motion arms`; its claw arms are its own (`authoring/tools/fp-arms`) | plain meshes |
 | Wandering | standard rig, own keys | `studio motion arms`, by `authoring/tools/held/fps_clips.py body` | plain meshes |
+| Riders | standard | `studio motion arms`, by `authoring/tools/arms/bake.py arms` | plain meshes, built from bought models and kept out of git |
